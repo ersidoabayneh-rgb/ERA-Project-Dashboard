@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Calculator, CheckCircle2, Info } from 'lucide-react';
+import { Calculator, CheckCircle2 } from 'lucide-react';
 import { EacScenarioId, EvmMetrics } from '../lib/evmCalculations';
 
 interface EacScenariosPanelProps {
@@ -82,13 +82,13 @@ export default function EacScenariosPanel({
   const getExhaustedWhenToUse = (id: EacScenarioId): string => {
     switch (id) {
       case 'cpi_continues':
-        return 'Cost-Trend Warning: Projects overrun trajectory if spending discipline is not tightened. Enforce strict cost monitoring whenever EAC nears or breaches the 120% Budget Threshold.';
+        return 'Projects current overrun trend; tighten spend if exceeding 120% threshold.';
       case 'original_plan_resumes':
-        return 'Unit-Rate Cost Control: Assumes strict IPC vetting and BOQ rate enforcement halt unit-cost leakage so remaining work stays controlled toward the 120% Budget Threshold.';
+        return 'Strict BOQ rate & IPC control keeps remaining work near baseline.';
       case 'cost_and_schedule':
-        return 'High-Risk Compounding Alert: Highlights severe escalation if both cost and schedule slip. Reject costly acceleration and enforce non-cost schedule recovery to protect the 120% ceiling.';
+        return 'Compounding cost & schedule risk; avoid costly acceleration.';
       case 'bottom_up_etc':
-        return 'Strict Cost Control Plan: Set a line-by-line audited Bottom-up ETC capped within remaining 120% threshold headroom via value engineering and strict variation control.';
+        return 'Manual audited ETC capped within 120% threshold headroom.';
     }
   };
 
@@ -103,13 +103,13 @@ export default function EacScenariosPanel({
           <div>
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight">
               {isOriginalBudgetExhausted
-                ? 'Estimate at Completion (EAC) Scenarios — 120% Budget Threshold Cost Control'
+                ? 'Estimate at Completion (EAC) Scenarios — 120% Threshold Control'
                 : 'Estimate at Completion (EAC) Scenarios'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isOriginalBudgetExhausted
-                ? `Original budget (BAC) is exhausted. Every forecast scenario is governed by strict cost monitoring and tested against the 120% Budget Threshold (Original Contract + 20% = ${formatBr(budgetThreshold)}).`
-                : 'Calculated using the four standard earned value management formulas depending on how future project costs are expected to behave. Select a scenario to update active EAC, VAC, and TCPI (EAC).'}
+                ? `120% Budget Threshold: ${formatBr(budgetThreshold)} (Original + 20%)`
+                : 'Select a forecast model to update active EAC, VAC, and TCPI (EAC).'}
             </p>
           </div>
         </div>
@@ -288,8 +288,16 @@ export default function EacScenariosPanel({
                     {sc.formula}
                   </td>
 
-                  <td className="p-3 align-top text-slate-600 dark:text-slate-300 leading-relaxed">
-                    {isOriginalBudgetExhausted ? getExhaustedWhenToUse(sc.id) : sc.whenToUse}
+                  <td className="p-3 align-top text-slate-600 dark:text-slate-300">
+                    {isOriginalBudgetExhausted
+                      ? getExhaustedWhenToUse(sc.id)
+                      : sc.id === 'cpi_continues'
+                      ? 'Past cost trend continues to completion.'
+                      : sc.id === 'original_plan_resumes'
+                      ? 'Future work proceeds at planned rate.'
+                      : sc.id === 'cost_and_schedule'
+                      ? 'Both cost and schedule affect remaining work.'
+                      : 'Manual estimate replaces baseline assumptions.'}
                   </td>
 
                   <td
@@ -400,20 +408,6 @@ export default function EacScenariosPanel({
             })}
           </tbody>
         </table>
-      </div>
-
-      {/* Contextual guidance note */}
-      <div className="flex items-start gap-2 text-[11.5px] text-slate-600 dark:text-slate-300">
-        <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-        {isOriginalBudgetExhausted ? (
-          <span>
-            <strong className="text-slate-800 dark:text-slate-100">Strict Cost Monitoring Guidance (120% Budget Threshold):</strong> Because Original Contract Amount ({formatBr(BAC)}) is exhausted, every spending decision must enforce strict cost monitoring and efficient project cost control to hold final EAC within the 120% Budget Threshold ({formatBr(budgetThreshold)}). Reject non-essential variations, audit every IPC measurement, and use Scenario 4 to enforce a strict cost-controlled ETC capped at {formatBr(Math.max(0, remainingFundsThreshold))}.
-          </span>
-        ) : (
-          <span>
-            <strong className="text-slate-800 dark:text-slate-100">Scenario Guidance:</strong> When SPI ({SPI.toFixed(3)}) and CPI ({CPI.toFixed(3)}) are both below 1.000 under a strict completion deadline, Scenario 3 (<span className="font-mono">AC + (BAC &minus; EV)/(CPI &times; SPI)</span>) captures schedule-driven acceleration costs; if baseline assumptions are obsolete, enter a revised manual Bottom-up ETC in Scenario 4.
-          </span>
-        )}
       </div>
     </section>
   );

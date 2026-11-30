@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { TrendingUp, AlertTriangle, CheckCircle2, Info, Target } from 'lucide-react';
+import { TrendingUp, AlertTriangle, CheckCircle2, Target } from 'lucide-react';
 import { Project } from '../types';
 import { EacScenarioId, EvmMetrics } from '../lib/evmCalculations';
 
@@ -254,72 +254,71 @@ export default function TcpiAnalysisPanel({
     if (isOriginalBudgetExhausted) {
       if (isBudgetThresholdExceeded) {
         return {
-          headline: '120% Budget Threshold Breached — Emergency Cost Freeze & Strict Control',
+          headline: '120% Budget Threshold Breached — Freeze Spend',
           tone: 'critical' as const,
-          narrative: `Original Contract Amount (${formatBr(BAC)}) is exhausted and Actual Cost (${formatBr(AC)}) has exceeded the 120% Budget Threshold (${formatBr(budgetThreshold)}) by ${formatBr(AC - budgetThreshold)}. Enforce immediate strict cost monitoring: freeze non-essential spending, reject unapproved variation orders, audit every certified IPC rate and quantity, and institute maximum project cost control to limit further escalation.`,
+          narrative: `Actual Cost exceeds the 120% Budget Threshold (${formatBr(budgetThreshold)}) by ${formatBr(AC - budgetThreshold)}. Freeze unapproved variations and audit all IPCs.`,
         };
       }
       if (primaryEval.thresholdRule === 'complete') {
         return {
-          headline: 'Original Budget Exhausted — Strict Closeout Cost Control Within 120% Threshold',
+          headline: 'Scope Earned — Closeout Cost Control Within 120% Cap',
           tone: 'caution' as const,
-          narrative: `Baseline physical scope is earned while Original BAC (${formatBr(BAC)}) is exhausted. Enforce strict cost monitoring over final account settlements, variations, retention, and price adjustments so final expenditure stays inside the remaining ${formatBr(Math.max(0, remainingFundsThreshold))} headroom under the 120% Budget Threshold (${formatBr(budgetThreshold)}).`,
+          narrative: `${formatBr(Math.max(0, remainingFundsThreshold))} headroom remains under the 120% Budget Threshold (${formatBr(budgetThreshold)}) for closeout settlements.`,
         };
       }
       if (activeEacExceedsThreshold) {
         return {
-          headline: 'Original Budget Exhausted — Strict Cost Control Required to Hold 120% Threshold',
+          headline: 'Strict Cost Control Required to Hold 120% Threshold',
           tone: 'critical' as const,
-          narrative: `Original BAC (${formatBr(BAC)}) is exhausted and active EAC (${formatBr(activeEac)}) projects a breach above the 120% Budget Threshold (${formatBr(budgetThreshold)}). Enforce strict cost monitoring, eliminate non-essential scope/variations, optimize resource productivity, and target TCPI (120%) = ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'} to complete within the ${formatBr(Math.max(0, remainingFundsThreshold))} remaining threshold headroom.`,
+          narrative: `Active EAC (${formatBr(activeEac)}) breaches the 120% cap (${formatBr(budgetThreshold)}). Target TCPI (120%) = ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'} to stay within ${formatBr(Math.max(0, remainingFundsThreshold))} headroom.`,
         };
       }
       return {
-        headline: 'Original Budget Exhausted — Active Strict Cost Monitoring Within 120% Threshold',
+        headline: 'Strict Cost Monitoring Active Within 120% Threshold',
         tone: primaryEval.judgmentTone,
-        narrative: `Original BAC (${formatBr(BAC)}) is exhausted; ${formatBr(Math.max(0, remainingFundsThreshold))} remains before reaching the 120% Budget Threshold (${formatBr(budgetThreshold)}). Enforce strict cost monitoring, rigorous IPC/BOQ verification, zero unapproved variations, and disciplined resource control (TCPI 120% = ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}) to keep final cost under the 120% cap.`,
+        narrative: `${formatBr(Math.max(0, remainingFundsThreshold))} remains under the 120% Budget Threshold (${formatBr(budgetThreshold)}); required efficiency TCPI (120%) = ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}.`,
       };
     }
 
     if (primaryEval.thresholdRule === 'complete') {
       return {
-        headline: 'Baseline Scope Achieved — Monitor Final Closeout Settlement',
+        headline: 'Baseline Scope Achieved',
         tone: 'favorable' as const,
-        narrative:
-          'Earned Value matches Budget at Completion. TCPI no longer constrains ongoing baseline production; focus shifts to finalizing claims, retention, and Price Adjustment reconciliation.',
+        narrative: 'Earned Value matches BAC; focus shifts to final closeout reconciliation.',
       };
     }
     if (primaryEval.value === null) {
       return {
-        headline: 'Original BAC Exhausted — Enforce Strict Cost Control Within 120% Threshold',
+        headline: 'Original BAC Exhausted — Govern Within 120% Threshold',
         tone: 'critical' as const,
-        narrative: `Actual Cost (${formatBr(AC)}) already exceeds Original BAC (${formatBr(BAC)}). Enforce strict cost monitoring and govern all remaining work to stay within the 120% Budget Threshold (${formatBr(budgetThreshold)}).`,
+        narrative: `Actual Cost exceeds BAC (${formatBr(BAC)}). Enforce strict cost control within ${formatBr(budgetThreshold)} (120% cap).`,
       };
     }
     if (primaryEval.value <= 1.0) {
       return {
-        headline: 'On Track — Remaining Efficiency Supports Original Budget (BAC)',
+        headline: 'On Track — Supports Original Budget (BAC)',
         tone: 'favorable' as const,
-        narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) is at or below the 1.000 planned baseline. Remaining work enjoys budget breathing room and can meet the approved BAC without extraordinary cost cuts.`,
+        narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) ≤ 1.000; remaining work fits within approved BAC.`,
       };
     }
     if (primaryEval.judgmentTone === 'realistic') {
       return {
-        headline: 'Realistic Target — Sustain Cost Discipline to Hold BAC',
+        headline: 'Realistic Target — Sustain Cost Discipline',
         tone: 'realistic' as const,
-        narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) closely tracks the 1.000 planned baseline. Holding current productivity and preventing unapproved variations keeps BAC achievable.`,
+        narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) tracks near 1.000; maintain current cost controls.`,
       };
     }
     if (primaryEval.judgmentTone === 'caution') {
       return {
-        headline: 'Efficiency Recovery Required — Tighten Cost Control or Track EAC',
+        headline: 'Efficiency Recovery Required',
         tone: 'caution' as const,
-        narrative: `Meeting BAC requires achieving ${primaryEval.value.toFixed(3)} cost efficiency on remaining work. If recovery measures cannot close this gap, use the revised EAC (${formatBr(activeEac)}, TCPI ${eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}) as the realistic funding baseline.`,
+        narrative: `BAC requires ${primaryEval.value.toFixed(3)} efficiency; revised EAC is ${formatBr(activeEac)} (TCPI ${eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}).`,
       };
     }
     return {
-      headline: 'Critical Alert — Original BAC Unlikely Without Re-Baselining',
+      headline: 'Critical Alert — BAC Unlikely Without Re-Baselining',
       tone: 'critical' as const,
-      narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) exceeds the 1.000 baseline by +${(primaryEval.value - 1.0).toFixed(3)}. Under PMI EVM principles, reversing an overrun of this magnitude without scope revision is unrealistic; re-baseline governance around EAC (${formatBr(activeEac)}, TCPI ${eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}).`,
+      narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) exceeds baseline; govern around revised EAC (${formatBr(activeEac)}, TCPI ${eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}).`,
     };
   }, [
     isOriginalBudgetExhausted,
@@ -390,13 +389,13 @@ export default function TcpiAnalysisPanel({
           <div>
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight">
               {isOriginalBudgetExhausted
-                ? 'To-Complete Performance Index (TCPI) & Strict Cost Control Judgment (120% Threshold)'
-                : 'To-Complete Performance Index (TCPI) & Cost Efficiency Judgment'}
+                ? 'To-Complete Performance Index (TCPI) — 120% Threshold'
+                : 'To-Complete Performance Index (TCPI)'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isOriginalBudgetExhausted
-                ? `Original BAC is exhausted. Evaluates strict cost efficiency required on remaining work (BAC − EV) to hold total spend within the 120% Budget Threshold (Original Contract + 20% = ${formatBr(budgetThreshold)}).`
-                : 'Measures cost efficiency required on remaining work (BAC − EV) relative to remaining funds available against the 1.000 planned baseline.'}
+                ? `Required efficiency on remaining work to hold spend ≤ ${formatBr(budgetThreshold)} (120% cap).`
+                : 'Required efficiency on remaining work (BAC − EV) vs. available funds.'}
             </p>
           </div>
         </div>
@@ -535,13 +534,10 @@ export default function TcpiAnalysisPanel({
             </div>
           </div>
 
-          <div className={`p-3 rounded-lg border text-xs space-y-1.5 ${primaryStyle.surface}`}>
+          <div className={`p-2.5 rounded-lg border text-xs ${primaryStyle.surface}`}>
             <div className={`font-semibold ${primaryStyle.text}`}>
               {primaryEval.thresholdText}
             </div>
-            <p className="text-slate-700 dark:text-slate-200 leading-relaxed text-[11.5px]">
-              {primaryEval.judgmentDetail}
-            </p>
           </div>
         </div>
 
@@ -584,13 +580,10 @@ export default function TcpiAnalysisPanel({
             </div>
           </div>
 
-          <div className={`p-3 rounded-lg border text-xs space-y-1.5 ${eacStyle.surface}`}>
+          <div className={`p-2.5 rounded-lg border text-xs ${eacStyle.surface}`}>
             <div className={`font-semibold ${eacStyle.text}`}>
               {eacEval.thresholdText}
             </div>
-            <p className="text-slate-700 dark:text-slate-200 leading-relaxed text-[11.5px]">
-              {eacEval.judgmentDetail}
-            </p>
           </div>
         </div>
       </div>
@@ -684,8 +677,8 @@ export default function TcpiAnalysisPanel({
           </div>
         </div>
 
-        {/* Executive Judgment & Cost Control Guide */}
-        <div className="lg:col-span-7 p-4 rounded-xl border border-slate-200 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/35 flex flex-col justify-between space-y-3">
+        {/* Executive Judgment */}
+        <div className="lg:col-span-7 p-4 rounded-xl border border-slate-200 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/35 flex flex-col justify-center">
           <div className={`p-3.5 rounded-xl border space-y-1.5 ${execStyle.surface}`}>
             <div className="flex items-center gap-2">
               {executiveSummary.tone === 'favorable' || executiveSummary.tone === 'realistic' ? (
@@ -694,59 +687,12 @@ export default function TcpiAnalysisPanel({
                 <AlertTriangle className={`w-4 h-4 shrink-0 ${execStyle.val}`} />
               )}
               <span className={`text-xs font-bold ${execStyle.text}`}>
-                Executive Judgment: {executiveSummary.headline}
+                {executiveSummary.headline}
               </span>
             </div>
             <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
               {executiveSummary.narrative}
             </p>
-          </div>
-
-          {/* Cost Control Interpretation Reference */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] pt-1">
-            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60">
-              <div className="font-mono font-bold text-blue-600 dark:text-blue-400">
-                {isOriginalBudgetExhausted ? 'TCPI (120%) = 1.0' : 'TCPI = 1.0'}
-              </div>
-              <div className="text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                {isOriginalBudgetExhausted
-                  ? 'Strict cost discipline must sustain planned efficiency to stay inside the 120% threshold.'
-                  : 'Remaining work must be executed at exact planned cost efficiency.'}
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60">
-              <div className="font-mono font-bold text-rose-600 dark:text-rose-400">
-                {isOriginalBudgetExhausted ? 'TCPI (120%) > 1.0' : 'TCPI > 1.0'}
-              </div>
-              <div className="text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                {isOriginalBudgetExhausted
-                  ? 'Aggressive cost containment and IPC vetting are mandatory to avoid breaching the 120% ceiling.'
-                  : 'Higher cost efficiency than planned is required to hit the target.'}
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60">
-              <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                {isOriginalBudgetExhausted ? 'TCPI (120%) < 1.0' : 'TCPI < 1.0'}
-              </div>
-              <div className="text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                {isOriginalBudgetExhausted
-                  ? 'Remaining 120% threshold headroom is protected only with strict cost monitoring.'
-                  : 'Lower cost efficiency is needed; budget breathing room exists.'}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
-            <Info className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
-            {isOriginalBudgetExhausted ? (
-              <span>
-                <strong className="text-slate-700 dark:text-slate-300">Strict Cost Control Mandate (120% Threshold):</strong> Once Original BAC is exhausted, the 120% Budget Threshold (Original Contract + 20% = {formatBr(budgetThreshold)}) is the absolute ceiling. Every project control action must focus on strict cost monitoring, eliminating unapproved variations, auditing IPC quantities, and efficient resource execution to finish within threshold.
-              </span>
-            ) : (
-              <span>
-                <strong className="text-slate-700 dark:text-slate-300">PMI Forecasting Context:</strong> Compare TCPI against the 1.000 planned baseline and revised EAC targets to judge realism. If TCPI significantly exceeds 1.000, meeting the budget target without formal scope or EAC adjustment becomes improbable.
-              </span>
-            )}
           </div>
         </div>
       </div>

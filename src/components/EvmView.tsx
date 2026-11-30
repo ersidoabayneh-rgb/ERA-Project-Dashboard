@@ -156,13 +156,11 @@ export default function EvmView({
               <div>
                 <h3 className="text-sm sm:text-base font-bold tracking-tight">
                   {isBudgetThresholdExceeded
-                    ? '120% Budget Threshold Breached — Emergency Cost Freeze & Strict Cost Control'
-                    : 'Original Budget Exhausted — Strict Cost Monitoring & 120% Threshold Control Active'}
+                    ? '120% Budget Threshold Breached — Cost Freeze Active'
+                    : 'Original Budget Exhausted — Strict Cost Monitoring (120% Threshold)'}
                 </h3>
-                <p className="text-xs opacity-90 mt-0.5 leading-relaxed">
-                  Actual Cost ({formatBr(AC)}) has exhausted the Original Contract Amount ({formatBr(BAC)}). Project governance is locked to{' '}
-                  <strong>strict cost monitoring and efficient project cost control</strong> with the{' '}
-                  <strong>Budget Threshold capped at Original Contract + 20% ({formatBr(budgetThreshold)})</strong>.
+                <p className="text-xs opacity-90 mt-0.5">
+                  Actual Cost ({formatBr(AC)}) &ge; Original Contract ({formatBr(BAC)}). Ceiling capped at <strong>{formatBr(budgetThreshold)}</strong> (Original + 20%).
                 </p>
               </div>
             </div>
@@ -179,22 +177,20 @@ export default function EvmView({
               <div className="text-[11px] font-semibold opacity-75">Original Contract (BAC)</div>
               <div className="text-xs sm:text-sm font-bold font-mono tabular-nums mt-0.5">{formatBr(BAC)}</div>
               <div className="text-[10.5px] text-rose-600 dark:text-rose-400 font-semibold">
-                Exhausted (+{formatBr(AC - BAC)})
+                +{formatBr(AC - BAC)} over BAC
               </div>
             </div>
             <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/50 border border-black/10 dark:border-white/10">
-              <div className="text-[11px] font-semibold opacity-75">+20% Cost Control Allowance</div>
+              <div className="text-[11px] font-semibold opacity-75">+20% Allowance</div>
               <div className="text-xs sm:text-sm font-bold font-mono tabular-nums mt-0.5">{formatBr(budgetThresholdAllowance)}</div>
-              <div className="text-[10.5px] opacity-75">Maximum statutory margin</div>
             </div>
             <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/50 border border-black/10 dark:border-white/10">
               <div className="text-[11px] font-semibold opacity-75">Budget Threshold (120%)</div>
               <div className="text-xs sm:text-sm font-bold font-mono tabular-nums mt-0.5">{formatBr(budgetThreshold)}</div>
-              <div className="text-[10.5px] opacity-75">Original Contract + 20%</div>
             </div>
             <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/50 border border-black/10 dark:border-white/10">
               <div className="text-[11px] font-semibold opacity-75">
-                {remainingFundsThreshold >= 0 ? 'Remaining Threshold Headroom' : 'Over-Threshold Excess'}
+                {remainingFundsThreshold >= 0 ? 'Remaining Headroom' : 'Over-Threshold Excess'}
               </div>
               <div
                 className={`text-xs sm:text-sm font-bold font-mono tabular-nums mt-0.5 ${
@@ -203,16 +199,7 @@ export default function EvmView({
               >
                 {formatBr(remainingFundsThreshold)}
               </div>
-              <div className="text-[10.5px] opacity-75">
-                {remainingFundsThreshold > 0 ? 'Protected by strict cost control' : 'Immediate containment required'}
-              </div>
             </div>
-          </div>
-
-          <div className="pt-1 border-t border-black/10 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11.5px]">
-            <span className="font-semibold">
-              Mandatory Cost Control Directives: (1) Freeze unapproved variations &amp; non-essential dayworks · (2) Audit every IPC quantity &amp; unit rate · (3) Enforce efficient resource &amp; site cost control to hold total spend &le; {formatBr(budgetThreshold)}.
-            </span>
           </div>
         </div>
       )}
@@ -229,18 +216,9 @@ export default function EvmView({
               {statusFlag.label}
             </span>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {isOriginalBudgetExhausted ? (
-              <>
-                Original budget is exhausted. Strict cost monitoring is enforced against the{' '}
-                <strong className="text-slate-700 dark:text-slate-200">120% Budget Threshold ({formatBr(budgetThreshold)})</strong>{' '}
-                with {formatBr(Math.max(0, remainingFundsThreshold))} remaining headroom ({evm.actualPct.toFixed(1)}% actual vs {evm.plannedPct.toFixed(1)}% {evm.planLabel || 'Original Plan'}).
-              </>
-            ) : (
-              <>
-                EVM indices update dynamically from Financial Data certified IPCs and Monthly Cumulative S-Curve progress ({evm.actualPct.toFixed(1)}% actual vs {evm.plannedPct.toFixed(1)}% {evm.planLabel || 'Original Plan'}).
-              </>
-            )}
+          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            {evm.actualPct.toFixed(1)}% actual vs {evm.plannedPct.toFixed(1)}% {evm.planLabel || 'Original Plan'}
+            {isOriginalBudgetExhausted && ` · Cap: ${formatBr(budgetThreshold)}`}
           </p>
         </div>
 
@@ -266,9 +244,7 @@ export default function EvmView({
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {isOriginalBudgetExhausted
-              ? `For every Br 1.00 certified, Br ${CPI.toFixed(2)} of baseline value is earned. Enforce rigorous IPC verification, variation restraint, and cost efficiency to stay under the ${formatBr(budgetThreshold)} (120%) ceiling.`
-              : `For every Br 1.00 certified, the project earns Br ${CPI.toFixed(2)} of baseline progress value (${evm.cpiStatus.description}).`}
+            Br {CPI.toFixed(2)} earned per Br 1.00 certified
           </p>
         </div>
 
@@ -286,9 +262,7 @@ export default function EvmView({
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {isOriginalBudgetExhausted
-              ? `Physical output is ${Math.round(SPI * 100)}% of target schedule. Prioritize cost-efficient work sequencing and avoid costly acceleration or claims that threaten the 120% Budget Threshold.`
-              : `Physical achievements match ${Math.round(SPI * 100)}% of target schedules (${evm.spiStatus.description}).`}
+            {Math.round(SPI * 100)}% of target schedule achieved
           </p>
         </div>
       </div>
@@ -318,11 +292,9 @@ export default function EvmView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50 font-medium tabular-nums">
               <tr>
                 <td className="p-2.5">
-                  <div>Budget At Completion (Original Contract Amount)</div>
+                  Budget At Completion (Original Contract Amount)
                   {isOriginalBudgetExhausted && (
-                    <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5">
-                      Original budget exhausted — strict cost monitoring shifted to 120% Budget Threshold
-                    </div>
+                    <span className="ml-2 text-[11px] font-semibold text-rose-600 dark:text-rose-400">(Exhausted)</span>
                   )}
                 </td>
                 <td className="p-2.5 text-center font-mono font-bold">BAC</td>
@@ -331,26 +303,14 @@ export default function EvmView({
               {isOriginalBudgetExhausted && (
                 <>
                   <tr className="bg-amber-50/70 dark:bg-amber-950/30 text-amber-950 dark:text-amber-100 font-semibold">
-                    <td className="p-2.5">
-                      <div>Budget Threshold (Original Contract Amount + 20%)</div>
-                      <div className="text-[11px] font-normal text-amber-800 dark:text-amber-300 mt-0.5">
-                        Hard cost-control ceiling ({formatBr(BAC)} + {formatBr(budgetThresholdAllowance)})
-                      </div>
-                    </td>
+                    <td className="p-2.5">Budget Threshold (Original Contract + 20%)</td>
                     <td className="p-2.5 text-center font-mono font-bold">CAP (120%)</td>
                     <td className="p-2.5 text-right font-mono font-bold text-amber-700 dark:text-amber-300">
                       {formatBr(budgetThreshold)}
                     </td>
                   </tr>
                   <tr className={remainingFundsThreshold > 0 ? 'bg-slate-50/70 dark:bg-slate-900/40' : 'bg-rose-50 dark:bg-rose-950/45 text-rose-950 dark:text-rose-100'}>
-                    <td className="p-2.5">
-                      <div>Remaining Threshold Funds (120% Threshold &minus; AC)</div>
-                      <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
-                        {remainingFundsThreshold > 0
-                          ? 'Available cost-control headroom before exceeding Original Contract + 20%'
-                          : '120% Budget Threshold exhausted — emergency cost freeze required'}
-                      </div>
-                    </td>
+                    <td className="p-2.5">Remaining Threshold Funds (120% Cap &minus; AC)</td>
                     <td className="p-2.5 text-center font-mono font-bold">REM (120%)</td>
                     <td className={`p-2.5 text-right font-mono font-bold ${remainingFundsThreshold > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {formatBr(remainingFundsThreshold)}
@@ -390,25 +350,18 @@ export default function EvmView({
               </tr>
               <tr className="bg-slate-50/70 dark:bg-slate-900/40">
                 <td className="p-2.5">
-                  <div>Estimate To Complete — Scenario {activeScenarioDetail.number} ({activeScenarioDetail.title})</div>
-                  {isOriginalBudgetExhausted && ETC > Math.max(0, remainingFundsThreshold) && (
-                    <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5">
-                      Exceeds remaining 120% threshold headroom ({formatBr(Math.max(0, remainingFundsThreshold))}) — strict cost reduction required
-                    </div>
-                  )}
+                  Estimate To Complete — Scenario {activeScenarioDetail.number} ({activeScenarioDetail.title})
                 </td>
                 <td className="p-2.5 text-center font-mono font-bold">ETC</td>
                 <td className="p-2.5 text-right font-mono font-semibold text-indigo-600 dark:text-indigo-400">{formatBr(ETC)}</td>
               </tr>
               <tr className="bg-slate-50/70 dark:bg-slate-900/40">
                 <td className="p-2.5">
-                  <div>Estimate At Completion — Scenario {activeScenarioDetail.number} ({activeScenarioDetail.formula})</div>
+                  Estimate At Completion — Scenario {activeScenarioDetail.number} ({activeScenarioDetail.formula})
                   {isOriginalBudgetExhausted && (
-                    <div className={`text-[11px] font-semibold mt-0.5 ${EAC > budgetThreshold ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                      {EAC > budgetThreshold
-                        ? `Breaches 120% Budget Threshold by +${formatBr(EAC - budgetThreshold)} — reduce via strict cost control`
-                        : `Within 120% Budget Threshold (${formatBr(budgetThreshold)}) with ${formatBr(thresholdVac)} margin`}
-                    </div>
+                    <span className={`ml-2 text-[11px] font-semibold ${EAC > budgetThreshold ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      ({EAC > budgetThreshold ? `Breaches 120% Cap` : `Within 120% Cap`})
+                    </span>
                   )}
                 </td>
                 <td className="p-2.5 text-center font-mono font-bold">EAC</td>
@@ -423,14 +376,7 @@ export default function EvmView({
               </tr>
               {isOriginalBudgetExhausted && (
                 <tr className={thresholdVac >= 0 ? 'bg-emerald-500/5 text-emerald-900 dark:text-emerald-200' : 'bg-rose-500/10 text-rose-900 dark:text-rose-200'}>
-                  <td className="p-2.5">
-                    <div>Threshold Variance At Completion (120% Threshold &minus; EAC)</div>
-                    <div className="text-[11px] font-normal opacity-80 mt-0.5">
-                      {thresholdVac >= 0
-                        ? 'Forecast finishes within Original Contract + 20% under strict cost monitoring'
-                        : 'Forecast exceeds Original Contract + 20% — enforce immediate cost containment'}
-                    </div>
-                  </td>
+                  <td className="p-2.5">Threshold Variance At Completion (120% Cap &minus; EAC)</td>
                   <td className="p-2.5 text-center font-mono font-bold">VAC (120%)</td>
                   <td className={`p-2.5 text-right font-mono font-bold ${thresholdVac >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                     {formatBr(thresholdVac)}
@@ -444,20 +390,7 @@ export default function EvmView({
                     : 'bg-slate-50/70 dark:bg-slate-900/40'
                 }
               >
-                <td className="p-2.5">
-                  <div>To-Complete Performance Index — Original Budget (BAC)</div>
-                  {isOriginalBudgetExhausted ? (
-                    <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5">
-                      Original BAC exhausted — cost control governed by 120% Budget Threshold (Original Contract + 20%)
-                    </div>
-                  ) : (
-                    (tcpiBac === null || tcpiBac > tcpiAlertThreshold) && (
-                      <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5">
-                        Exceeds Custom TCPI Alert Threshold (&gt; {tcpiAlertThreshold.toFixed(2)})
-                      </div>
-                    )
-                  )}
-                </td>
+                <td className="p-2.5">To-Complete Performance Index — Original Budget (BAC)</td>
                 <td className="p-2.5 text-center font-mono font-bold">TCPI (BAC)</td>
                 <td className={`p-2.5 text-right font-mono font-bold ${
                   tcpiBac === null || tcpiBac > tcpiAlertThreshold
@@ -479,16 +412,7 @@ export default function EvmView({
                       : 'bg-amber-50/50 dark:bg-amber-950/20'
                   }
                 >
-                  <td className="p-2.5">
-                    <div>To-Complete Performance Index — 120% Budget Threshold (Original + 20%)</div>
-                    <div className="text-[11px] font-semibold mt-0.5 text-slate-600 dark:text-slate-300">
-                      {tcpiThreshold === null
-                        ? '120% Budget Threshold exhausted — enforce immediate cost freeze and claim/variation controls'
-                        : tcpiThreshold > tcpiAlertThreshold
-                        ? `Requires strict cost efficiency (${tcpiThreshold.toFixed(3)} > ${tcpiAlertThreshold.toFixed(2)}) to avoid breaching 120% threshold`
-                        : 'Required cost efficiency on remaining work to finish within Original Contract + 20%'}
-                    </div>
-                  </td>
+                  <td className="p-2.5">To-Complete Performance Index — 120% Budget Threshold</td>
                   <td className="p-2.5 text-center font-mono font-bold">TCPI (120%)</td>
                   <td className={`p-2.5 text-right font-mono font-bold ${
                     tcpiThreshold === null || tcpiThreshold > tcpiAlertThreshold
@@ -508,20 +432,7 @@ export default function EvmView({
                     : 'bg-slate-50/70 dark:bg-slate-900/40'
                 }
               >
-                <td className="p-2.5">
-                  <div>To-Complete Performance Index — Revised Forecast (EAC)</div>
-                  {isOriginalBudgetExhausted && EAC > budgetThreshold ? (
-                    <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5">
-                      Forecast EAC exceeds 120% Budget Threshold — enforce strict cost control to reduce ETC
-                    </div>
-                  ) : (
-                    (tcpiEac === null || tcpiEac > tcpiAlertThreshold) && (
-                      <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5">
-                        Exceeds Custom TCPI Alert Threshold (&gt; {tcpiAlertThreshold.toFixed(2)})
-                      </div>
-                    )
-                  )}
-                </td>
+                <td className="p-2.5">To-Complete Performance Index — Revised Forecast (EAC)</td>
                 <td className="p-2.5 text-center font-mono font-bold">TCPI (EAC)</td>
                 <td className={`p-2.5 text-right font-mono font-bold ${
                   tcpiEac === null || tcpiEac > tcpiAlertThreshold
