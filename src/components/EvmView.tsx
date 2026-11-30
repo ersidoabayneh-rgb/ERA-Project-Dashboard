@@ -369,7 +369,12 @@ export default function EvmView({
                 <td className="p-2.5 text-right font-mono font-bold text-blue-600 dark:text-blue-400">{formatBr(EV)}</td>
               </tr>
               <tr>
-                <td className="p-2.5">Actual Cost</td>
+                <td className="p-2.5">
+                  <div>Actual Cost</div>
+                  <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                    Sum of Total Todate Certified IPC + 15% VAT
+                  </div>
+                </td>
                 <td className="p-2.5 text-center font-mono font-bold">AC</td>
                 <td className="p-2.5 text-right font-mono font-semibold">{formatBr(AC)}</td>
               </tr>

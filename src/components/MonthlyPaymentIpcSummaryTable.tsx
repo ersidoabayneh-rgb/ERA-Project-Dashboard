@@ -202,6 +202,11 @@ export default function MonthlyPaymentIpcSummaryTable({
   const totalRetentionEtb = ipcTracker.reduce((sum, item) => sum + (item.retentionEtb || 0), 0);
   const totalCertifiedEtb = ipcTracker.reduce((sum, item) => sum + (item.certifiedEtb || 0), 0);
   const totalCertifiedUsd = isUsdEnabled ? ipcTracker.reduce((sum, item) => sum + (item.certifiedUsd || 0), 0) : 0;
+  const totalVatEtb = ipcTracker.reduce((sum, item) => {
+    const rowCertifiedEqv = (item.certifiedEtb || 0) + (isUsdEnabled ? ((item.certifiedUsd || 0) * exchangeRate) : 0);
+    const rowVat = item.vatEtb !== undefined && item.vatEtb !== null ? item.vatEtb : rowCertifiedEqv * 0.15;
+    return sum + rowVat;
+  }, 0);
 
   // Computed maturation summary
   const summary = calculateProjectIpcSummary(project);
@@ -462,6 +467,7 @@ export default function MonthlyPaymentIpcSummaryTable({
               )}
               <th className="py-3 px-2 text-right font-extrabold text-amber-700 dark:text-amber-400">Delay Interest</th>
               <th className="py-3 px-2 text-right font-extrabold text-slate-800 dark:text-zinc-100">Total Todate Certified IPC</th>
+              <th className="py-3 px-2 text-right font-extrabold text-teal-700 dark:text-teal-400">15% VAT</th>
               <th className="py-3 px-2 text-center w-14">Details</th>
             </tr>
           </thead>
@@ -714,6 +720,54 @@ export default function MonthlyPaymentIpcSummaryTable({
                       </div>
                     </td>
 
+                    {/* 15% VAT (Auto-calculated 15% with Manual Override & Reset) */}
+                    <td className="py-2.5 px-2 text-right font-mono font-bold">
+                      {(() => {
+                        const rowCertifiedEqv = (item.certifiedEtb || 0) + (isUsdEnabled ? ((item.certifiedUsd || 0) * exchangeRate) : 0);
+                        const autoVatEtb = rowCertifiedEqv * 0.15;
+                        const isManualVat = item.vatEtb !== undefined && item.vatEtb !== null;
+                        const displayVatEtb = isManualVat ? item.vatEtb! : autoVatEtb;
+                        return (
+                          <div className="flex flex-col items-end">
+                            <div className="flex items-center justify-end gap-1 w-full">
+                              {isManualVat && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleFieldChange(realIdx, 'vatEtb', undefined)}
+                                  title={`Manual entry. Click to reset to auto-calculated 15% VAT (${formatMoney(autoVatEtb, 'Br.')})`}
+                                  className="text-[9px] text-teal-600 hover:text-teal-800 dark:text-teal-400 dark:hover:text-teal-200 p-0.5 rounded hover:bg-teal-100/50 dark:hover:bg-teal-900/30 transition shrink-0"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                              <AmountInput
+                                value={displayVatEtb}
+                                onChange={(val) => {
+                                  if (!isManualVat && Math.abs(val - Number(autoVatEtb.toFixed(2))) < 0.005) {
+                                    return;
+                                  }
+                                  handleFieldChange(realIdx, 'vatEtb', val);
+                                }}
+                                className="bg-transparent text-right font-mono font-bold text-teal-700 dark:text-teal-400 border-none w-full outline-none"
+                                placeholder="0.00"
+                              />
+                            </div>
+                            <div className="text-[9px] text-teal-700/80 dark:text-teal-400/80 font-normal flex items-center gap-1 justify-end mt-0.5">
+                              {isManualVat ? (
+                                <span className="text-[8px] px-1 py-0.2 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-extrabold border border-teal-200 dark:border-teal-800">
+                                  Manual
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 dark:text-slate-500 font-normal">
+                                  Auto (15%)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </td>
+
                     {/* Toggle expand & action buttons */}
                     <td className="py-2.5 px-2 text-center">
                       <div className="flex items-center justify-center gap-1">
@@ -738,7 +792,7 @@ export default function MonthlyPaymentIpcSummaryTable({
                   {/* Expanded IPC Detail Row */}
                   {isExpanded && (
                     <tr className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-700">
-                      <td colSpan={isUsdEnabled ? 13 : 12} className="p-4">
+                      <td colSpan={isUsdEnabled ? 14 : 13} className="p-4">
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
 
                           {/* 56-Day Maturation & Delay Analysis Box */}
@@ -928,7 +982,7 @@ export default function MonthlyPaymentIpcSummaryTable({
 
             {filteredIpcs.length === 0 && (
               <tr>
-                <td colSpan={isUsdEnabled ? 13 : 12} className="p-8 text-center text-slate-400 dark:text-slate-500 font-medium">
+                <td colSpan={isUsdEnabled ? 14 : 13} className="p-8 text-center text-slate-400 dark:text-slate-500 font-medium">
                   No monthly payment certificates found matching current filter. Click "+ Add IPC Entry" to record interim payment statements.
                 </td>
               </tr>
@@ -967,6 +1021,9 @@ export default function MonthlyPaymentIpcSummaryTable({
                 </td>
                 <td className="py-3 px-2 text-right font-mono text-indigo-600 dark:text-indigo-400 font-black text-sm">
                   {formatMoney(totalCertifiedEtb + (isUsdEnabled ? (totalCertifiedUsd * exchangeRate) : 0), 'Br.')}
+                </td>
+                <td className="py-3 px-2 text-right font-mono text-teal-700 dark:text-teal-400 font-black text-sm">
+                  {formatMoney(totalVatEtb, 'Br.')}
                 </td>
                 <td className="py-3 px-2"></td>
               </tr>

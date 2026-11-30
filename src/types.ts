@@ -379,6 +379,7 @@ export interface IpcItem {
   customAnnualInterestRate?: number;
   delayInterestEtb?: number;
   delayInterestUsd?: number;
+  vatEtb?: number;
   remarks?: string;
 }
 

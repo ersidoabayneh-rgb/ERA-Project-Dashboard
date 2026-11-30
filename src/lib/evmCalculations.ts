@@ -84,7 +84,7 @@ export interface EvmMetrics {
  * 
  * EVM Fundamentals:
  * - BAC (Budget At Completion): Original Contract Amount (in ETB).
- * - AC (Actual Cost): Total Certified IPC Value (in ETB).
+ * - AC (Actual Cost): Sum of Total Todate Certified IPC plus 15% VAT (in ETB).
  * - EV (Earned Value): BAC * (Physical Progress % / 100).
  * - PV (Planned Value): BAC * (Original Plan % / 100) from the monthly cumulative page.
  *   If the original plan reaches or exceeds 100%, PV = 100% * Original Contract Amount (BAC).
@@ -108,16 +108,24 @@ export function calculateProjectEvm(
   const budgetThreshold = BAC * 1.2; // Original Contract Amount + 20%
   const budgetThresholdAllowance = BAC * 0.2;
 
-  // 2. Actual Cost (AC) = Total Certified IPC Value
-  const rateIpc = project.usdExchangeRate || 57.50;
+  // 2. Actual Cost (AC) = Sum of Total Todate Certified IPC + 15% VAT
+  const rateIpc = project.usdExchangeRate !== undefined ? project.usdExchangeRate : 57.50;
   const trackerIpcs = project.ipcTracker || [];
+  const isUsdEnabled = project.enableUsdPayments !== undefined
+    ? Boolean(project.enableUsdPayments)
+    : Boolean(
+        project.supervisionConsultant?.enableUsdPayments ||
+        trackerIpcs.some(i => (i.certifiedUsd || 0) > 0 || (i.grossBillUsd || 0) > 0)
+      );
 
-  // Certified total from IPC Tracker (ETB + USD converted to ETB)
-  const trackerCertifiedCombined = trackerIpcs.reduce((sum, item) => {
-    return sum + (item.certifiedEtb || 0) + ((item.certifiedUsd || 0) * rateIpc);
+  // Certified total + 15% VAT from IPC Tracker (ETB + USD converted to ETB, honoring manual vatEtb overrides if present)
+  const trackerCertifiedWithVat = trackerIpcs.reduce((sum, item) => {
+    const rowCertified = (item.certifiedEtb || 0) + (isUsdEnabled ? ((item.certifiedUsd || 0) * rateIpc) : 0);
+    const rowVat = item.vatEtb !== undefined && item.vatEtb !== null ? item.vatEtb : rowCertified * 0.15;
+    return sum + rowCertified + rowVat;
   }, 0);
 
-  // Certified total from Payment Table
+  // Certified total from Payment Table (fallback when IPC Tracker has no certified entries)
   const paymentList = project.payment || [];
   const paymentIpc = (paymentList.find(x => x.item.trim().toLowerCase().includes('total todate certified ipc')) || { amount: 0 }).amount;
 
@@ -126,10 +134,10 @@ export function calculateProjectEvm(
     : (Number(project.physicalProgress) || 0);
 
   let AC = 0;
-  if (trackerCertifiedCombined > 0) {
-    AC = trackerCertifiedCombined;
+  if (trackerCertifiedWithVat > 0) {
+    AC = trackerCertifiedWithVat;
   } else if (paymentIpc > 0) {
-    AC = paymentIpc;
+    AC = paymentIpc * 1.15;
   } else {
     // If no IPC records exist yet, fallback to 0 or estimated output
     AC = actualPct > 0 ? BAC * (actualPct / 100) * 0.95 : 0;
