@@ -59,7 +59,8 @@ import {
   Link,
   ExternalLink,
   Info,
-  History
+  History,
+  ClipboardCheck
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { drawEraLogo } from '../lib/pdfReportEngine';
@@ -83,6 +84,7 @@ import { filterProjectsForGroupReports, isProjectExcludedFromReports } from '../
 import WorkloadReportModal from './WorkloadReportModal';
 import FirmsManagementView from './FirmsManagementView';
 import FinancialInstitutesAndGuarantiesModal from './FinancialInstitutesAndGuarantiesModal';
+import IncompleteMonthlyEvaluationsView from './IncompleteMonthlyEvaluationsView';
 import { DEFAULT_SUBMITTAL_KPIS, DEFAULT_SLA_TARGETS } from './ConsultantPerformanceKpiWidget';
 import { 
   getProjectConsultantEvaluation, 
@@ -463,16 +465,12 @@ export default function GroupReportGenerator({
     return y + requiredHeight;
   };
 
-  if (!canAccessGroupReport) {
-    return null;
-  }
-
   const [groupType, setGroupType] = useState<'directorate' | 'pmo' | 'contractor' | 'consultant'>('directorate');
   const [selectedGroup, setSelectedGroup] = useState<string>('All');
   const [reportSearchQuery, setReportSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'progress' | 'value'>('name');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
-  const [reportMode, setReportMode] = useState<'performance' | 'audit' | 'payments' | 'bonds' | 'firms' | 'supervisionStaff' | 'progressComparison'>('performance');
+  const [reportMode, setReportMode] = useState<'performance' | 'audit' | 'payments' | 'bonds' | 'firms' | 'supervisionStaff' | 'progressComparison' | 'monthlyEvaluations'>('performance');
   const [selectedComparisonProjectId, setSelectedComparisonProjectId] = useState<string | null>(null);
   const [selectedComparisonMonthKey, setSelectedComparisonMonthKey] = useState<string | null>(null);
   const [comparisonUnitMode, setComparisonUnitMode] = useState<'both' | 'km' | 'pct'>('both');
@@ -10392,6 +10390,10 @@ export default function GroupReportGenerator({
     URL.revokeObjectURL(url);
   };
 
+  if (!canAccessGroupReport) {
+    return null;
+  }
+
   return (
     <motion.div 
       initial={{ opacity: 0, y: -15 }}
@@ -10506,6 +10508,17 @@ export default function GroupReportGenerator({
             <BarChart3 className="w-3.5 h-3.5 text-blue-500" /> Progress Plan & Accomplishment Comparison
           </button>
         )}
+        <button
+          onClick={() => setReportMode('monthlyEvaluations')}
+          id="btn-report-monthly-evaluations"
+          className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
+            reportMode === 'monthlyEvaluations'
+              ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300 shadow-2xs font-extrabold'
+              : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/60 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <ClipboardCheck className="w-3.5 h-3.5 text-amber-500" /> Incomplete Monthly Evaluations
+        </button>
       </div>
 
       {reportMode === 'firms' && canAccessFirmsReport ? (
@@ -10518,6 +10531,109 @@ export default function GroupReportGenerator({
           themeSettings={themeSettings}
           onUpdateThemeSettings={onUpdateThemeSettings}
         />
+      ) : reportMode === 'monthlyEvaluations' ? (
+        <div className="w-full space-y-2.5">
+          {/* Compact Group Scope Controls */}
+          <div className="p-2.5 bg-slate-50/90 dark:bg-slate-900/50 rounded-xl border border-slate-200/80 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-12 gap-2 items-end">
+            <div className="lg:col-span-6 space-y-1">
+              <label className="text-[10px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest block">
+                1. GROUPING DIMENSION
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupType('directorate');
+                    setSelectedGroup('All');
+                  }}
+                  className={`px-2 py-1 rounded-md text-xs font-bold border transition flex items-center justify-center gap-1 cursor-pointer ${
+                    groupType === 'directorate'
+                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-950/40 dark:border-indigo-900/50 dark:text-indigo-400 font-extrabold'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <Building className="w-3 h-3" /> Directorate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupType('pmo');
+                    setSelectedGroup('All');
+                  }}
+                  className={`px-2 py-1 rounded-md text-xs font-bold border transition flex items-center justify-center gap-1 cursor-pointer ${
+                    groupType === 'pmo'
+                      ? 'bg-purple-50 border-purple-200 text-purple-700 dark:bg-purple-950/40 dark:border-purple-900/50 dark:text-purple-400 font-extrabold'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <Layers className="w-3 h-3" /> PMO Group
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupType('contractor');
+                    setSelectedGroup('All');
+                  }}
+                  className={`px-2 py-1 rounded-md text-xs font-bold border transition flex items-center justify-center gap-1 cursor-pointer ${
+                    groupType === 'contractor'
+                      ? 'bg-amber-50 border-amber-200 text-amber-700 dark:bg-amber-950/40 dark:border-amber-900/50 dark:text-amber-400 font-extrabold'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <Briefcase className="w-3 h-3" /> Contractor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupType('consultant');
+                    setSelectedGroup('All');
+                  }}
+                  className={`px-2 py-1 rounded-md text-xs font-bold border transition flex items-center justify-center gap-1 cursor-pointer ${
+                    groupType === 'consultant'
+                      ? 'bg-teal-50 border-teal-200 text-teal-700 dark:bg-teal-950/40 dark:border-teal-900/50 dark:text-teal-400 font-extrabold'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <UserCheck className="w-3 h-3" /> Consultant
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 space-y-1">
+              <label className="text-[10px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest block">
+                2. SELECT TARGET VALUE
+              </label>
+              <select
+                value={selectedGroup}
+                onChange={(e) => setSelectedGroup(e.target.value)}
+                className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold outline-none text-slate-700 dark:text-zinc-200 focus:border-amber-500 transition cursor-pointer"
+              >
+                <option value="All">All Groups (Portfolio-Wide)</option>
+                {groupType === 'directorate' && programDirectorates.map((pd, idx) => (
+                  <option key={`me_pd_${pd}_${idx}`} value={pd}>Directorate: {pd}</option>
+                ))}
+                {groupType === 'pmo' && pmos.map((p, idx) => (
+                  <option key={`me_pmo_${p}_${idx}`} value={p}>PMO Group: {p}</option>
+                ))}
+                {groupType === 'contractor' && contractors.map((c, idx) => (
+                  <option key={`me_ctr_${c}_${idx}`} value={c}>Contractor: {c}</option>
+                ))}
+                {groupType === 'consultant' && consultants.map((c, idx) => (
+                  <option key={`me_cns_${c}_${idx}`} value={c}>Consultant: {c}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <IncompleteMonthlyEvaluationsView
+            projects={rawGroupProjects}
+            currentUserObj={currentUserObj}
+            groupType={groupType}
+            selectedGroup={selectedGroup}
+            onSelectProject={onSelectProject}
+            drawUniversalSignatureBlock={drawUniversalSignatureBlock}
+          />
+        </div>
       ) : (
         /* Grid Layout Container (Full width for progressComparison landscape view, 12-column grid for others) */
         <div className={reportMode === 'progressComparison' ? "w-full space-y-2.5" : "grid grid-cols-1 lg:grid-cols-12 gap-2.5"}>

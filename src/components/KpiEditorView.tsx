@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { CheckCircle, Info, HelpCircle, Plus, Trash2, Edit, Save, X, Sliders, FolderPlus, Lock, Target, Calendar, Clock, Bell, Award, ShieldCheck, TrendingUp, RefreshCw, BarChart2, Zap, Check, Activity, Scale, HardHat, DollarSign, Users, FileText, Truck } from 'lucide-react';
+import { CheckCircle, Info, HelpCircle, Plus, Trash2, Edit, Save, X, Sliders, FolderPlus, Lock, Unlock, Target, Calendar, Clock, Bell, Award, ShieldCheck, TrendingUp, RefreshCw, BarChart2, Zap, Check, Activity, Scale, HardHat, DollarSign, Users, FileText, Truck } from 'lucide-react';
 import { Project, KpiAllocatedItem, User, KpiMonthlyRecord } from '../types';
 import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
 import { isKpiAuthorizedRole } from '../App';
@@ -8,6 +8,7 @@ import { calculateProgressKpiScores, ProgressKpiCalculationResult } from '../lib
 import { calculateProjectEvm } from '../lib/evmCalculations';
 import { resolveCurrentMonthKey } from '../lib/monthlySync';
 import { getEfyMonthHeaders } from './EfyPlanTableSection';
+import { isStrictDirectorateAdmin, isStrictMasterAdmin, isKpiMonthLocked } from '../lib/monthlyEvaluationLocks';
 import {
   evaluateContractorPerformance,
   getPerformanceAuditGrade,
@@ -48,6 +49,8 @@ export function getMonthLockInfo(monthStr: string): MonthLockInfo {
   const monthIndex = MONTHS_MAP[monthAbbr] ?? 9;
   const fullYear = 2000 + (parseInt(yearShort, 10) || 26);
   
+  // Window opens on the last calendar day of the month at 00:00:00 (end of month to 10 days)
+  const monthWindowStart = new Date(fullYear, monthIndex + 1, 0, 0, 0, 0, 0);
   // Month ends on the last millisecond of the month (e.g., Oct 31, 2026, 23:59:59.999)
   const monthEnd = new Date(fullYear, monthIndex + 1, 0, 23, 59, 59, 999);
   
@@ -62,15 +65,17 @@ export function getMonthLockInfo(monthStr: string): MonthLockInfo {
   
   const now = new Date();
   
-  const isMonthCompleted = now.getTime() >= monthEnd.getTime();
+  const isMonthCompleted = now.getTime() >= monthWindowStart.getTime();
   const isPast10Days = now.getTime() > lockDeadline.getTime();
   const isInEvaluationWindow = isMonthCompleted && !isPast10Days;
   
   const msRemaining = Math.max(0, lockDeadline.getTime() - now.getTime());
-  const daysRemaining = Math.max(0, Math.ceil(msRemaining / (1000 * 60 * 60 * 24)));
+  const daysRemaining = Math.min(10, Math.max(0, Math.ceil(msRemaining / (1000 * 60 * 60 * 24))));
   
   const msSinceMonthEnd = Math.max(0, now.getTime() - monthEnd.getTime());
-  const dayOfWindow = Math.min(10, Math.max(1, Math.ceil(msSinceMonthEnd / (1000 * 60 * 60 * 24))));
+  const dayOfWindow = now.getTime() < monthEnd.getTime()
+    ? 1
+    : Math.min(10, Math.max(1, Math.ceil(msSinceMonthEnd / (1000 * 60 * 60 * 24))));
   
   return {
     monthKey: monthStr,
@@ -189,7 +194,9 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
     return null;
   }, [project.kpiMonthlyRecords, selectedMonth]);
 
-  const isMonthLocked = Boolean(currentRecord?.isLocked || selectedMonthInfo.isPast10Days);
+  const isDirectorateAdmin = isStrictDirectorateAdmin(currentUserObj);
+  const isMasterAdmin = isStrictMasterAdmin(currentUserObj);
+  const isMonthLocked = isKpiMonthLocked(currentRecord, selectedMonthInfo.isPast10Days);
   const isViewer = Boolean(currentUserObj?.role?.includes('viewer'));
   const canEditKpis = isAuthorized && !isViewer && !isMonthLocked;
 
@@ -226,7 +233,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
     const activeMonthKey = project.kpiActiveMonth || resolveCurrentMonthKey(project) || 'Oct-26';
     const rec = project.kpiMonthlyRecords?.[activeMonthKey];
     if (rec?.items?.length) {
-      const activeLock = Boolean(rec.isLocked || getMonthLockInfo(activeMonthKey).isPast10Days);
+      const activeLock = isKpiMonthLocked(rec, getMonthLockInfo(activeMonthKey).isPast10Days);
       return activeLock ? rec.items : mergeLiveAutoKpis(rec.items, { ...project, kpiActiveMonth: activeMonthKey });
     }
     return getIntegratedKpiAllocated({ ...project, kpiActiveMonth: activeMonthKey });
@@ -296,7 +303,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   const handleSelectMonth = (monthKey: string) => {
     setSelectedMonth(monthKey);
     const rec = project.kpiMonthlyRecords?.[monthKey];
-    const targetLocked = Boolean(rec?.isLocked || getMonthLockInfo(monthKey).isPast10Days);
+    const targetLocked = isKpiMonthLocked(rec, getMonthLockInfo(monthKey).isPast10Days);
     const calc = calculateProgressKpiScores(project, monthKey, kpiProgressBasis);
     if (rec && rec.items && rec.items.length > 0) {
       setDraftKpis(
@@ -376,7 +383,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   const [saveMessage, setSaveMessage] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (!hasKpiChangesRef.current || isMonthLocked) return;
+    if (!hasKpiChangesRef.current || isMonthLocked || !canEditKpis) return;
 
     const timer = setTimeout(() => {
       onUpdateKpi(draftKpis);
@@ -386,9 +393,14 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
       const updatedRecords = {
         ...(project.kpiMonthlyRecords || {}),
         [selectedMonth]: {
+          ...(currentRecord || {}),
           monthKey: selectedMonth,
           monthLabel: `${selectedMonthInfo.monthAbbr} ${selectedMonthInfo.fullYear}`,
           isLocked: false,
+          approvedByDirectorate: false,
+          unlockedOverride: currentRecord?.unlockedOverride,
+          unlockedAt: currentRecord?.unlockedAt,
+          unlockedBy: currentRecord?.unlockedBy,
           lockDeadline: selectedMonthInfo.lockDeadline.toISOString(),
           overallScore: overallScore,
           overallGrade: getKpiGradeLetter(overallScore),
@@ -403,7 +415,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
     }, 5000); // 5 seconds debounce
 
     return () => clearTimeout(timer);
-  }, [draftKpis, onUpdateKpi, isMonthLocked, selectedMonth, selectedMonthInfo, currentUserObj]);
+  }, [draftKpis, onUpdateKpi, isMonthLocked, canEditKpis, selectedMonth, selectedMonthInfo, currentUserObj, currentRecord]);
 
   const hierarchy = React.useMemo(() => {
     return buildKpiHierarchy(project.contractType || 'DBB', project);
@@ -460,6 +472,10 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   const [tempTargetInput, setTempTargetInput] = React.useState<string>('');
 
   const handleUpdateGroupTarget = (goalId: string, val: number) => {
+    if (!isAdmin || isMonthLocked) {
+      alert("This month's KPI record is locked. Only Master Admin can unlock it before editing targets.");
+      return;
+    }
     const cleanVal = Math.max(0, Math.min(100, isNaN(val) ? 100 : val));
     const updated = {
       ...groupTargets,
@@ -497,8 +513,8 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   // Handle saving the custom subgroup structure as a real integrated KPI
   const handleCreateSubgroup = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin) {
-      alert("Only an Admin can configure & add new subgroups.");
+    if (!isAdmin || isMonthLocked) {
+      alert(isMonthLocked ? "This month's KPI record is locked. Only Master Admin can unlock it before modifying subgroups." : "Only an Admin can configure & add new subgroups.");
       return;
     }
     if (!newSscName.trim()) {
@@ -549,7 +565,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
   // Handle edit of subgroup weights in a Goal
   const handleStartEditingWeights = (goalId: string, sscs: Array<{id: string, wt: number}>) => {
-    if (!isAdmin) return;
+    if (!isAdmin || isMonthLocked) return;
     const initialTemp: Record<string, number> = {};
     sscs.forEach(s => {
       initialTemp[s.id] = s.wt;
@@ -559,8 +575,8 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   };
 
   const handleSaveGoalWeights = (goalId: string) => {
-    if (!isAdmin) {
-      alert("Only an Admin can modify subgroup weights.");
+    if (!isAdmin || isMonthLocked) {
+      alert(isMonthLocked ? "This month's KPI record is locked. Only Master Admin can unlock it before modifying weights." : "Only an Admin can modify subgroup weights.");
       return;
     }
     // We map over all current project kpis (including defaults and overrides)
@@ -586,13 +602,13 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
   // Handle edit of subgroup description (name)
   const handleStartRenameSubgroup = (sscId: string, currentName: string) => {
-    if (!isAdmin) return;
+    if (!isAdmin || isMonthLocked) return;
     setEditingSscDetailsId(sscId);
     setTempSscName(currentName);
   };
 
   const handleSaveRenameSubgroup = (sscId: string) => {
-    if (!isAdmin) return;
+    if (!isAdmin || isMonthLocked) return;
     if (!tempSscName.trim()) {
       alert("Subgroup name/description cannot be empty.");
       return;
@@ -633,8 +649,8 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
   // Handle delete of standard or custom subgroups
   const handleDeleteSubgroup = (sscId: string, sscName: string) => {
-    if (!isAdmin) {
-      alert("Only an Admin can delete subgroups.");
+    if (!isAdmin || isMonthLocked) {
+      alert(isMonthLocked ? "This month's KPI record is locked. Only Master Admin can unlock it before deleting subgroups." : "Only an Admin can delete subgroups.");
       return;
     }
     if (confirm(`Are you sure you want to delete the subgroup "${sscName}"?\nThis will hide the subgroup and remove its KPI items from the active scorecard evaluation.`)) {
@@ -660,8 +676,8 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
   // Handle addition of custom criteria inside a subgroup
   const handleCreateCriteria = (sscId: string, parentGoalId: string) => {
-    if (!isAdmin) {
-      alert("Only an Admin can configure & add new criteria.");
+    if (!isAdmin || isMonthLocked) {
+      alert(isMonthLocked ? "This month's KPI record is locked. Only Master Admin can unlock it before adding criteria." : "Only an Admin can configure & add new criteria.");
       return;
     }
     if (!tempCriteriaId.trim()) {
@@ -721,8 +737,8 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
   // Handle delete of standard or custom criteria/indicators
   const handleDeleteCriteria = (itemId: string, itemDesc: string) => {
-    if (!isAdmin) {
-      alert("Only an Admin can delete criteria.");
+    if (!isAdmin || isMonthLocked) {
+      alert(isMonthLocked ? "This month's KPI record is locked. Only Master Admin can unlock it before deleting criteria." : "Only an Admin can delete criteria.");
       return;
     }
     if (confirm(`Are you sure you want to delete the criteria "${itemId}" - "${itemDesc}"?\nThis will hide the criteria and exclude it from scorecard evaluation.`)) {
@@ -792,6 +808,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   const isAutoKpi = (id: string) => isAutoLinkedKpiId(id);
 
   const handleValueChange = (itemId: string, value: number, isNa: boolean) => {
+    if (!canEditKpis) return;
     const updated = kpis.map(k => {
       if (k.itemId === itemId) {
         return {
@@ -807,6 +824,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   };
 
   const handleResetToAuto = (itemId: string) => {
+    if (!canEditKpis) return;
     const baseCleared = kpis.map(k => (k.itemId === itemId ? { ...k, isOverridden: false } : k));
     const recomputed = getIntegratedKpiAllocated({
       ...project,
@@ -929,15 +947,17 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   }, [progressKpiResult, evmMetrics, hierarchy, draftKpis, project, selectedMonth]);
 
   const handleLockCurrentMonth = (monthKey: string) => {
-    if (!isAuthorized || isViewer) {
-      alert("You do not have authorization to lock KPI records.");
+    if (!isDirectorateAdmin) {
+      alert("Only Directorate Admin is authorized to approve and lock monthly KPI evaluations.");
       return;
     }
-    const confirmMsg = `Are you sure you want to finalize and permanently lock the KPI evaluation record for ${monthKey}?\n\nOnce locked, this month's evaluation data is permanently preserved in historical audit records and further edits will be locked.`;
+    const confirmMsg = `Are you sure you want to officially APPROVE and LOCK the monthly KPI evaluation record for ${monthKey}?\n\nOnce approved & locked by Directorate Admin, this month becomes strictly read-only for all roles until unlocked by Master Admin.`;
     if (window.confirm(confirmMsg)) {
       const mInfo = getMonthLockInfo(monthKey);
       const score = overallScore;
       const grade = getKpiGradeLetter(score);
+      const nowIso = new Date().toISOString();
+      const approverLabel = `${currentUserObj?.fullName || currentUserObj?.username || 'Directorate Admin'} (Directorate Admin)`;
 
       const groupScores: Record<string, number> = {};
       hierarchy.forEach(g => {
@@ -948,15 +968,19 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
         monthKey,
         monthLabel: `${mInfo.monthAbbr} ${mInfo.fullYear}`,
         isLocked: true,
-        lockedAt: new Date().toISOString(),
-        lockedBy: `${currentUserObj?.fullName || currentUserObj?.username || 'Authorized Evaluator'} (${currentUserObj?.role || 'ERA Approver'})`,
+        approvedByDirectorate: true,
+        approvedAt: nowIso,
+        approvedBy: approverLabel,
+        lockedAt: nowIso,
+        lockedBy: approverLabel,
+        unlockedOverride: false,
         lockDeadline: mInfo.lockDeadline.toISOString(),
         overallScore: score,
         overallGrade: grade,
         items: draftKpis,
         groupScores,
-        evaluatedBy: currentUserObj?.fullName || currentUserObj?.username || 'ERA Evaluator',
-        evaluatedAt: new Date().toISOString()
+        evaluatedBy: currentUserObj?.fullName || currentUserObj?.username || 'Directorate Admin',
+        evaluatedAt: nowIso
       };
 
       const updatedRecords = {
@@ -966,12 +990,66 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
       onProjectUpdate?.(
         { kpiMonthlyRecords: updatedRecords, kpiActiveMonth: monthKey },
-        `Finalized & permanently locked ${monthKey} KPI evaluation record (${score.toFixed(1)}% Grade ${grade})`
+        `Directorate Admin approved & locked ${monthKey} KPI evaluation record (${score.toFixed(1)}% Grade ${grade})`
       );
 
-      setSaveMessage(`${monthKey} KPI evaluation record has been permanently locked and preserved in historical records.`);
+      setSaveMessage(`${monthKey} KPI evaluation record has been approved by Directorate Admin and locked in historical records.`);
       setTimeout(() => setSaveMessage(null), 3500);
     }
+  };
+
+  const handleUnlockMonth = (monthKey: string) => {
+    if (!isMasterAdmin) {
+      alert("Only Master Admin is authorized to unlock an approved monthly KPI evaluation.");
+      return;
+    }
+    if (!window.confirm(`Master Admin Action: Unlock ${monthKey} KPI evaluation record?\n\nThis will reopen ${monthKey} for edits until Directorate Admin approves and locks it again.`)) {
+      return;
+    }
+
+    const existingRec = project.kpiMonthlyRecords?.[monthKey] || (monthKey === selectedMonth ? currentRecord : null);
+    const mInfo = getMonthLockInfo(monthKey);
+    const nowIso = new Date().toISOString();
+    const masterLabel = `${currentUserObj?.fullName || currentUserObj?.username || 'Master Admin'} (Master Admin)`;
+    const preservedItems = existingRec?.items && existingRec.items.length > 0
+      ? existingRec.items
+      : getIntegratedKpiAllocated({ ...project, kpiActiveMonth: monthKey });
+
+    const unlockedRecord: KpiMonthlyRecord = {
+      ...(existingRec || {
+        monthKey,
+        monthLabel: `${mInfo.monthAbbr} ${mInfo.fullYear}`,
+        lockDeadline: mInfo.lockDeadline.toISOString(),
+        overallScore: overallScore,
+        overallGrade: getKpiGradeLetter(overallScore),
+        evaluatedBy: masterLabel,
+      }),
+      monthKey,
+      monthLabel: existingRec?.monthLabel || `${mInfo.monthAbbr} ${mInfo.fullYear}`,
+      isLocked: false,
+      approvedByDirectorate: false,
+      unlockedOverride: true,
+      unlockedAt: nowIso,
+      unlockedBy: masterLabel,
+      items: preservedItems,
+    };
+
+    const updatedRecords = {
+      ...(project.kpiMonthlyRecords || {}),
+      [monthKey]: unlockedRecord
+    };
+
+    if (monthKey === selectedMonth) {
+      setDraftKpis(preservedItems);
+    }
+
+    onProjectUpdate?.(
+      { kpiMonthlyRecords: updatedRecords, kpiActiveMonth: monthKey },
+      `Master Admin unlocked ${monthKey} KPI evaluation record`
+    );
+
+    setSaveMessage(`${monthKey} KPI evaluation record unlocked by Master Admin. Re-approval by Directorate Admin is required to lock.`);
+    setTimeout(() => setSaveMessage(null), 4000);
   };
 
   const quickMonths = ['Jul-26', 'Aug-26', 'Sep-26', 'Oct-26', 'Nov-26'];
@@ -1040,7 +1118,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
             </span>
             {isMonthLocked ? (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 flex items-center gap-1">
-                <Lock className="w-3 h-3" /> Locked Historical Record
+                <Lock className="w-3 h-3" /> {currentRecord?.approvedByDirectorate ? 'Approved & Locked by Directorate Admin' : 'Locked Historical Record'}
               </span>
             ) : selectedMonthInfo.isInEvaluationWindow ? (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1">
@@ -1048,12 +1126,36 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
               </span>
             ) : (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                <CheckCircle className="w-3 h-3" /> Active Evaluation Cycle
+                <CheckCircle className="w-3 h-3" /> {currentRecord?.unlockedOverride ? 'Unlocked by Master Admin (Editable)' : 'Active Evaluation Cycle'}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
+            {!isMonthLocked && isDirectorateAdmin && (
+              <button
+                type="button"
+                onClick={() => handleLockCurrentMonth(selectedMonth)}
+                className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer select-none"
+                title="Directorate Admin Only: Officially approve and lock this month's KPI evaluation"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Approve & Lock {selectedMonth}</span>
+              </button>
+            )}
+
+            {isMonthLocked && isMasterAdmin && (
+              <button
+                type="button"
+                onClick={() => handleUnlockMonth(selectedMonth)}
+                className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer select-none"
+                title="Master Admin Only: Unlock this approved/locked KPI evaluation record"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Unlock {selectedMonth}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowKpiDetailModal(true)}
@@ -1072,7 +1174,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
             >
               {allMonthsList.map((m) => {
                 const mInfo = getMonthLockInfo(m);
-                const isL = Boolean(project.kpiMonthlyRecords?.[m]?.isLocked || mInfo.isPast10Days);
+                const isL = isKpiMonthLocked(project.kpiMonthlyRecords?.[m], mInfo.isPast10Days);
                 return (
                   <option key={m} value={m}>
                     {m} {isL ? '(🔒 Locked Record)' : mInfo.isInEvaluationWindow ? '(⏳ Open • 10-Day)' : '(Active Cycle)'}
@@ -1086,9 +1188,9 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
         <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-750">
           {quickMonths.map((m) => {
             const mInfo = getMonthLockInfo(m);
-            const isL = Boolean(project.kpiMonthlyRecords?.[m]?.isLocked || mInfo.isPast10Days);
+            const rec = project.kpiMonthlyRecords?.[m] || (m === 'Sep-26' ? { monthKey: 'Sep-26', monthLabel: 'September 2026', isLocked: true, lockDeadline: '', items: [], evaluatedBy: 'Directorate Admin', overallScore: 78.4, overallGrade: 'C' } : m === 'Aug-26' ? { monthKey: 'Aug-26', monthLabel: 'August 2026', isLocked: true, lockDeadline: '', items: [], evaluatedBy: 'Directorate Admin', overallScore: 76.1, overallGrade: 'C' } : m === 'Jul-26' ? { monthKey: 'Jul-26', monthLabel: 'July 2026', isLocked: true, lockDeadline: '', items: [], evaluatedBy: 'Directorate Admin', overallScore: 74.8, overallGrade: 'C' } : null);
+            const isL = isKpiMonthLocked(rec, mInfo.isPast10Days);
             const isSelected = selectedMonth === m;
-            const rec = project.kpiMonthlyRecords?.[m] || (m === 'Sep-26' ? { overallScore: 78.4 } : m === 'Aug-26' ? { overallScore: 76.1 } : m === 'Jul-26' ? { overallScore: 74.8 } : null);
             return (
               <button
                 key={m}
@@ -1136,10 +1238,10 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
           <div className="space-y-1.5 text-xs text-amber-900 dark:text-amber-200">
             <p className="font-bold">
-              Reminder for ERA Approver • ERA Editor • PMO Admin • Directorate Admin • CPM Admin • Master Admin:
+              Governance Rule — Approval & Lock by Directorate Admin • Unlock Exclusively by Master Admin:
             </p>
             <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-              The KPI evaluation and update period for completed month <strong>{selectedMonth} ({selectedMonthInfo.monthAbbr} {selectedMonthInfo.fullYear})</strong> is currently open. Evaluation data entry, score revisions, and weight allocations are strictly permitted within <strong>10 days following month completion</strong>. After the 10th day, this month's scorecard will be permanently locked and archived in historical records.
+              The KPI evaluation and update period for completed month <strong>{selectedMonth} ({selectedMonthInfo.monthAbbr} {selectedMonthInfo.fullYear})</strong> is currently open. Only <strong>Directorate Admin</strong> can officially approve and lock this month&apos;s evaluation; once approved &amp; locked, only <strong>Master Admin</strong> may unlock it for further revisions.
             </p>
           </div>
 
@@ -1149,13 +1251,19 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
               <span>Next Month Evaluation: <strong>{selectedMonthInfo.nextMonthKey}</strong> evaluation cycle has started in parallel.</span>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => handleLockCurrentMonth(selectedMonth)}
-                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer select-none"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Finalize & Lock {selectedMonth} Record
-              </button>
+              {isDirectorateAdmin ? (
+                <button
+                  onClick={() => handleLockCurrentMonth(selectedMonth)}
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer select-none"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Approve &amp; Lock {selectedMonth} Record
+                </button>
+              ) : (
+                <span className="px-3 py-1.5 bg-white/70 dark:bg-slate-900/70 text-amber-800 dark:text-amber-300 rounded-xl text-[11px] font-bold border border-amber-300 dark:border-amber-700">
+                  Awaiting Directorate Admin Approval &amp; Lock
+                </span>
+              )}
               <button
                 onClick={() => handleSelectMonth(selectedMonthInfo.nextMonthKey)}
                 className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer select-none"
@@ -1181,11 +1289,11 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                     Official ERA Historical KPI Record • {selectedMonth}
                   </h3>
                   <span className="text-[10px] uppercase font-black px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
-                    Locked & Archived Record
+                    {currentRecord?.approvedByDirectorate ? 'Approved & Locked (Directorate Admin)' : 'Locked & Archived Record'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                  This evaluation record was locked on {currentRecord?.lockedAt ? new Date(currentRecord.lockedAt).toLocaleDateString() : selectedMonthInfo.deadlineFormatted} (10-day post-month evaluation window completed). All criteria ratings, category weights, and composite scores are preserved in read-only audit mode.
+                  This evaluation record was locked on {currentRecord?.lockedAt ? new Date(currentRecord.lockedAt).toLocaleDateString() : selectedMonthInfo.deadlineFormatted}. All criteria ratings, category weights, and composite scores are read-only for all roles until unlocked by Master Admin.
                 </p>
               </div>
             </div>
@@ -1205,13 +1313,25 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-750 text-[11px] text-slate-500 dark:text-slate-400">
             <div className="flex items-center gap-3 flex-wrap">
-              <span>Evaluated / Locked By: <strong>{currentRecord?.lockedBy || currentRecord?.evaluatedBy || 'ERA CPM Directorate & Approver'}</strong></span>
+              <span>Approved / Locked By: <strong>{currentRecord?.approvedBy || currentRecord?.lockedBy || currentRecord?.evaluatedBy || 'Directorate Admin'}</strong></span>
               <span>•</span>
               <span>Audit Standard: <strong>ERA 10-Area Contractor Scorecard</strong></span>
             </div>
-            <span className="bg-slate-200 dark:bg-slate-700/80 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded text-[10px] font-mono font-bold">
-              Read-Only Audit Archive
-            </span>
+            <div className="flex items-center gap-2">
+              {isMasterAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => handleUnlockMonth(selectedMonth)}
+                  className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                >
+                  <Unlock className="w-3.5 h-3.5" /> Unlock {selectedMonth} Record (Master Admin)
+                </button>
+              ) : (
+                <span className="bg-slate-200 dark:bg-slate-700/80 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded text-[10px] font-mono font-bold">
+                  Read-Only • Unlock Restricted to Master Admin
+                </span>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1269,9 +1389,10 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
             </p>
           </div>
           <div className="flex flex-wrap gap-2 shrink-0">
-            {project.kpiDeletedSubgroups && project.kpiDeletedSubgroups.length > 0 && (
+            {project.kpiDeletedSubgroups && project.kpiDeletedSubgroups.length > 0 && !isMonthLocked && (
               <button
                 onClick={() => {
+                  if (isMonthLocked) return;
                   if (confirm("Are you sure you want to restore all previously deleted KPI subgroups?")) {
                     onProjectUpdate?.({ kpiDeletedSubgroups: [] }, "Restored all deleted KPI subgroups");
                   }
@@ -1281,9 +1402,10 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                 Restore Hidden Subgroups
               </button>
             )}
-            {project.kpiDeletedItems && project.kpiDeletedItems.length > 0 && (
+            {project.kpiDeletedItems && project.kpiDeletedItems.length > 0 && !isMonthLocked && (
               <button
                 onClick={() => {
+                  if (isMonthLocked) return;
                   if (confirm("Are you sure you want to restore all previously deleted KPI criteria?")) {
                     onProjectUpdate?.({ kpiDeletedItems: [] }, "Restored all deleted KPI criteria");
                   }
@@ -1652,7 +1774,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                         <span className="font-mono font-bold text-amber-300">
                           {getGroupTarget(goal.id).toFixed(1)}%
                         </span>
-                        {isAdmin && (
+                        {isAdmin && !isMonthLocked && (
                           <button
                             onClick={() => {
                               setEditingTargetGoalId(goal.id);
@@ -2010,8 +2132,9 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                                   <div className="flex items-center">
                                     {kpi.isOverridden ? (
                                       <button
+                                        disabled={!canEditKpis}
                                         onClick={() => handleResetToAuto('PP-1')}
-                                        className="text-[9px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/40 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-900/40 transition cursor-pointer flex items-center gap-1"
+                                        className={`text-[9px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-900/40 transition flex items-center gap-1 ${canEditKpis ? 'hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
                                         title="Click to reset and sync with automatic progress plan calculation"
                                       >
                                         <RefreshCw className="w-2.5 h-2.5" />
@@ -2028,8 +2151,9 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                                   <div className="flex items-center">
                                     {kpi.isOverridden ? (
                                       <button
+                                        disabled={!canEditKpis}
                                         onClick={() => handleResetToAuto('PP-3')}
-                                        className="text-[9px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/40 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-900/40 transition cursor-pointer flex items-center gap-1"
+                                        className={`text-[9px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-900/40 transition flex items-center gap-1 ${canEditKpis ? 'hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
                                         title="Click to reset and sync with EFY Pavement Schedule & Daily Activities"
                                       >
                                         <RefreshCw className="w-2.5 h-2.5" />
@@ -2046,8 +2170,9 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                                   <div className="flex items-center">
                                     {kpi.isOverridden ? (
                                       <button
+                                        disabled={!canEditKpis}
                                         onClick={() => handleResetToAuto(it.id)}
-                                        className="text-[9px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/40 px-1.5 py-0.5 rounded-md border border-amber-200 dark:border-amber-900/40 transition cursor-pointer"
+                                        className={`text-[9px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 px-1.5 py-0.5 rounded-md border border-amber-200 dark:border-amber-900/40 transition ${canEditKpis ? 'hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
                                         title="Click to reset and use telemetry auto-calculation value"
                                       >
                                         Overridden (Reset)

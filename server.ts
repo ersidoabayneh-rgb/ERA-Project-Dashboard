@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import http from 'http';
-import { WebSocketServer, WebSocket } from 'ws';
+import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { requireAuth, checkRole } from './src/middleware/auth.ts';
 import { GoogleGenAI } from '@google/genai';
@@ -270,7 +270,7 @@ Status: ${projectContext.status || 'Active'}
         });
 
         const response = await ai.models.generateContent({
-          model: 'gemini-3.8-flash',
+          model: 'gemini-4-hydrogen',
           contents,
           config: {
             systemInstruction: sysInstruction,
@@ -280,7 +280,7 @@ Status: ${projectContext.status || 'Active'}
 
         const responseText = response.text || '';
         if (responseText) {
-          return res.json({ text: responseText, source: 'gemini-3.8-flash' });
+          return res.json({ text: responseText, source: 'gemini-4-hydrogen' });
         }
       } catch (geminiError: any) {
         console.warn('Gemini API call failed, falling back to dynamic advisory:', geminiError?.message || geminiError);
@@ -328,9 +328,9 @@ app.post('/api/backup/progress-plan-history', async (req: Request, res: Response
     fs.writeFileSync(filePath, JSON.stringify(backupPayload, null, 2), 'utf-8');
 
     // 2. Also persist in Firestore database if available
-    if (!firestoreAdminDisabled) {
+    if (!firestoreAdminDisabled && safeId) {
       try {
-        await db.collection('progress_plan_history_backups').doc(projectId).set(backupPayload, { merge: true });
+        await db.collection('progress_plan_history_backups').doc(safeId).set(backupPayload, { merge: true });
       } catch (fsErr: any) {
         const msg = fsErr?.message || String(fsErr || '');
         if (msg.includes('PERMISSION_DENIED') || msg.includes('has not been used') || msg.includes('disabled')) {
@@ -370,9 +370,9 @@ app.get('/api/backup/progress-plan-history/:projectId', async (req: Request, res
   }
 
   // 2. Fallback to Firestore if enabled
-  if (!firestoreAdminDisabled) {
+  if (!firestoreAdminDisabled && safeId) {
     try {
-      const docSnap = await db.collection('progress_plan_history_backups').doc(projectId).get();
+      const docSnap = await db.collection('progress_plan_history_backups').doc(safeId).get();
       if (docSnap.exists) {
         res.json({ success: true, source: 'firestore', ...docSnap.data() });
         return;
@@ -471,7 +471,7 @@ async function startServer() {
     connectedClients.add(ws);
     console.log('[ERA ERP WS] Client connected. Active clients:', connectedClients.size);
 
-    ws.on('message', (message: string) => {
+    ws.on('message', (message: RawData) => {
       try {
         const parsed = JSON.parse(message.toString());
         for (const client of connectedClients) {
@@ -484,10 +484,20 @@ async function startServer() {
       }
     });
 
+    ws.on('error', (err) => {
+      console.warn('[ERA ERP WS] Socket error:', err?.message || err);
+      connectedClients.delete(ws);
+    });
+
     ws.on('close', () => {
       connectedClients.delete(ws);
       console.log('[ERA ERP WS] Client disconnected. Active clients:', connectedClients.size);
     });
+  });
+
+  // Ensure unmatched /api/* routes return JSON instead of falling through to SPA HTML
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found' });
   });
 
   if (!isProd) {

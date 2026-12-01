@@ -128,7 +128,7 @@ export default function DraftPlayground({ onClose, currentUser }: DraftPlaygroun
   // Simulate remote server modification to trigger conflict resolution dialog
   const triggerSimulatedConflict = async () => {
     if (!currentUser) {
-      alert("Please login first to simulate server drafts.");
+      setLastSubmissionMessage('Please login first to simulate server drafts.');
       return;
     }
 
@@ -169,17 +169,19 @@ export default function DraftPlayground({ onClose, currentUser }: DraftPlaygroun
         body: JSON.stringify({ data: mockData })
       });
 
-      if (res.ok) {
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
         // Trigger a reload in the hook to fetch the newer server draft and fire conflict modal
         setTimeout(() => {
           activeDraft.reloadDraft();
         }, 300);
       } else {
-        const err = await res.json();
-        alert(`Failed to simulate conflict: ${err.error || 'Server error'}`);
+        const err = res.headers.get('content-type')?.includes('application/json')
+          ? await res.json().catch(() => null)
+          : null;
+        setLastSubmissionMessage(`Failed to simulate conflict: ${err?.error || `HTTP ${res.status}`}`);
       }
     } catch (e: any) {
-      alert(`Simulation failed: ${e.message}`);
+      setLastSubmissionMessage(`Simulation failed: ${e?.message || 'Unknown error'}`);
     }
   };
 

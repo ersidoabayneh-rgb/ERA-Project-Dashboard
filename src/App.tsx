@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { formatDateStr, getOriginalCompletionDateStr, getRevisedCompletionDateStr } from './lib/dateUtils';
+import { formatDateStr, getOriginalCompletionDateStr, getRevisedCompletionDate, getRevisedCompletionDateStr } from './lib/dateUtils';
 import { motion, AnimatePresence, animate } from 'motion/react';
 import { 
   FolderOpen, 
@@ -2030,6 +2030,8 @@ let isBatchSyncRunning = false;
     let wsFailedAttempts = 0;
     const initWebSocket = () => {
       if (isDisposed || typeof window === 'undefined' || typeof window.WebSocket !== 'function') return;
+      const host = window.location.hostname || '';
+      if (window.location.protocol === 'file:' || host.includes('github.io') || host.includes('gitlab.io')) return;
       if (wsFailedAttempts >= 2) return; // Gracefully fallback to Firestore real-time sync if WebSocket server is not deployed/active
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -2459,6 +2461,10 @@ let isBatchSyncRunning = false;
       }
       if (eraChannel) {
         try { eraChannel.close(); } catch (e) {}
+      }
+      if (wsReconnectTimeout) {
+        clearTimeout(wsReconnectTimeout);
+        wsReconnectTimeout = null;
       }
       if (wsSocket) {
         try { wsSocket.close(); } catch (e) {}
@@ -3937,7 +3943,27 @@ let isBatchSyncRunning = false;
     <div className={`min-h-screen text-slate-800 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300 relative ${themeSettings.wallpaper ? 'bg-slate-50/75 dark:bg-slate-900/80 backdrop-blur-xs' : 'bg-slate-50/50 dark:bg-slate-900/60'} pb-12`}>
       
       {/* Dynamic Style Injection for Theme Settings & custom color overrides */}
-      {(themeSettings.preset && themeSettings.preset !== 'light-slate') || themeSettings.accentColor || customBgColor || customTxtColor || customWordColor || customTxtBgColor || customChartTooltipBgColor ? (
+      {(() => {
+        const safeCssColor = (val?: string) => (val && /^#[0-9a-fA-F]{3,8}$/.test(val.trim()) ? val.trim() : '');
+        const safeHexBg = safeCssColor(customBgColor);
+        const safeHexTxt = safeCssColor(customTxtColor);
+        const safeHexWord = safeCssColor(customWordColor);
+        const safeHexTxtBg = safeCssColor(customTxtBgColor);
+        const safeHexTooltip = safeCssColor(customChartTooltipBgColor);
+        const safeAccent = safeCssColor(themeSettings.accentColor);
+        const safeColEng = Number(themeSettings.colEngineerWidth) || 32;
+        const safeColCtr = Number(themeSettings.colContractorWidth) || 32;
+        const safeColFirm = Number(themeSettings.colFirmWidth) || 32;
+        const shouldInject =
+          (themeSettings.preset && themeSettings.preset !== 'light-slate') ||
+          safeAccent ||
+          safeHexBg ||
+          safeHexTxt ||
+          safeHexWord ||
+          safeHexTxtBg ||
+          safeHexTooltip;
+        if (!shouldInject) return null;
+        return (
         <style dangerouslySetInnerHTML={{__html: `
           ${themeSettings.preset === 'midnight-blue' ? `
             body, .min-h-screen {
@@ -3989,67 +4015,68 @@ let isBatchSyncRunning = false;
             }
           ` : ''}
           :root {
-            ${themeSettings.accentColor ? `--era-theme-accent: ${themeSettings.accentColor};` : ''}
-            --col-engineer-width: ${themeSettings.colEngineerWidth || 32}%;
-            --col-contractor-width: ${themeSettings.colContractorWidth || 32}%;
-            --col-firm-width: ${themeSettings.colFirmWidth || 32}%;
+            ${safeAccent ? `--era-theme-accent: ${safeAccent};` : ''}
+            --col-engineer-width: ${safeColEng}%;
+            --col-contractor-width: ${safeColCtr}%;
+            --col-firm-width: ${safeColFirm}%;
           }
-          ${themeSettings.accentColor ? `
+          ${safeAccent ? `
             .bg-blue-600, .hover\\:bg-blue-600:hover, .hover\\:bg-blue-700:hover {
-              background-color: ${themeSettings.accentColor} !important;
+              background-color: ${safeAccent} !important;
             }
             .text-blue-600, .dark\\:text-blue-400 {
-              color: ${themeSettings.accentColor} !important;
+              color: ${safeAccent} !important;
             }
             .border-blue-500, .border-blue-600 {
-              border-color: ${themeSettings.accentColor} !important;
+              border-color: ${safeAccent} !important;
             }
           ` : ''}
-          ${customBgColor ? `
+          ${safeHexBg ? `
             body, .min-h-screen, .bg-slate-50, .bg-slate-50\\/50, .bg-slate-100, .bg-slate-50\\/40, .bg-slate-950\\/50 {
-              background-color: ${customBgColor} !important;
+              background-color: ${safeHexBg} !important;
             }
             .bg-white, .dark\\:bg-slate-800, .bg-slate-900, .bg-slate-850, .dark\\:bg-slate-850 {
-              background-color: ${customBgColor}f4 !important;
+              background-color: ${safeHexBg}f4 !important;
               border-color: rgba(255, 255, 255, 0.08) !important;
             }
           ` : ''}
-          ${customTxtBgColor ? `
+          ${safeHexTxtBg ? `
             .bg-white, .dark\\:bg-slate-800, .bg-slate-900, .bg-slate-850, .dark\\:bg-slate-850, input, select, textarea, td, th, .bg-slate-50\\/50, .bg-slate-50\\/40 {
-              background-color: ${customTxtBgColor} !important;
-              background: ${customTxtBgColor} !important;
+              background-color: ${safeHexTxtBg} !important;
+              background: ${safeHexTxtBg} !important;
               border-color: rgba(0, 0, 0, 0.1) !important;
             }
           ` : ''}
-          ${customTxtColor ? `
+          ${safeHexTxt ? `
             body, p, span, td, th, input, select, textarea, label {
-              color: ${customTxtColor} !important;
+              color: ${safeHexTxt} !important;
             }
             .text-slate-400, .text-slate-500, .text-slate-600, .text-slate-700, .dark\\:text-slate-400, .text-slate-550, .text-slate-450 {
-              color: ${customTxtColor}cc !important;
+              color: ${safeHexTxt}cc !important;
             }
           ` : ''}
-          ${customWordColor ? `
+          ${safeHexWord ? `
             h1, h2, h3, h4, .font-bold, font-semibold, font-black, button, strong {
-              color: ${customWordColor} !important;
+              color: ${safeHexWord} !important;
             }
             svg {
-              stroke: ${customWordColor} !important;
+              stroke: ${safeHexWord} !important;
             }
           ` : ''}
-          ${customChartTooltipBgColor ? `
+          ${safeHexTooltip ? `
             .recharts-default-tooltip {
-              background-color: ${customChartTooltipBgColor} !important;
-              background: ${customChartTooltipBgColor} !important;
-              border: 1px solid ${customWordColor || '#475569'} !important;
+              background-color: ${safeHexTooltip} !important;
+              background: ${safeHexTooltip} !important;
+              border: 1px solid ${safeHexWord || '#475569'} !important;
               border-radius: 8px !important;
             }
             .recharts-default-tooltip .recharts-tooltip-item, .recharts-default-tooltip span, .recharts-tooltip-label {
-              color: ${customTxtColor || '#ffffff'} !important;
+              color: ${safeHexTxt || '#ffffff'} !important;
             }
           ` : ''}
         `}} />
-      ) : null}
+        );
+      })()}
 
       {/* Dynamic Background Wallpaper with Blur & Opacity Contrast */}
       {themeSettings.wallpaper ? (
@@ -4299,6 +4326,46 @@ let isBatchSyncRunning = false;
                             <span>Updated {formatRelativeTime(currentProject.lastModifiedAt)}</span>
                           </span>
                         )}
+                        {(() => {
+                          const isCompletedOrTerminated =
+                            isProjectClosed(currentProject.status) ||
+                            currentProject.status === 'Completed' ||
+                            currentProject.status === 'Terminated';
+                          if (isCompletedOrTerminated) return null;
+                          const revCompDate = getRevisedCompletionDate(
+                            currentProject.startDate,
+                            currentProject.origDays,
+                            currentProject.eotDays || 0,
+                            currentProject.interimEotDays || 0
+                          );
+                          if (!revCompDate) return null;
+                          const todayStart = new Date();
+                          todayStart.setHours(0, 0, 0, 0);
+                          const compDayStart = new Date(revCompDate);
+                          compDayStart.setHours(0, 0, 0, 0);
+                          const daysLeft = Math.round((compDayStart.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+                          if (daysLeft < 0 || daysLeft > 30) return null;
+                          const isCritical = daysLeft <= 7;
+                          const label =
+                            daysLeft === 0
+                              ? 'Completion Due Today'
+                              : daysLeft === 1
+                              ? 'Completes Tomorrow (1d)'
+                              : `Completes in ${daysLeft} Days`;
+                          return (
+                            <span
+                              className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border flex items-center gap-1 shadow-2xs shrink-0 ${
+                                isCritical
+                                  ? 'bg-rose-500/15 dark:bg-rose-500/25 text-rose-700 dark:text-rose-300 border-rose-400/70 animate-pulse'
+                                  : 'bg-amber-500/15 dark:bg-amber-500/25 text-amber-800 dark:text-amber-300 border-amber-400/70'
+                              }`}
+                              title={`Urgent: Revised Completion Date is ${getRevisedCompletionDateStr(currentProject.startDate, currentProject.origDays, currentProject.eotDays, currentProject.interimEotDays)} (${daysLeft} day${daysLeft === 1 ? '' : 's'} remaining)`}
+                            >
+                              <AlertTriangle className={`w-3 h-3 shrink-0 ${isCritical ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`} />
+                              <span>{label}</span>
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   )}
@@ -4659,15 +4726,69 @@ let isBatchSyncRunning = false;
                   Project official start date
                 </span>
               </div>
-              <div className="py-1 px-1 border-r border-slate-150 dark:border-slate-800/80 flex flex-col justify-center">
-                <span className="text-[9px] text-slate-400 font-extrabold uppercase block tracking-wider mb-0.5">Revised Completion Date</span>
-                <span className="text-xs sm:text-sm font-black text-rose-500 leading-none">
-                  {getRevisedCompletionDateStr(currentProject.startDate, currentProject.origDays, currentProject.eotDays, currentProject.interimEotDays)}
-                </span>
-                <span className="text-[8px] text-slate-400 block mt-0.5 font-normal leading-tight">
-                  Orig Comp ({getOriginalCompletionDateStr(currentProject.startDate, currentProject.origDays)}) + {currentProject.eotDays || 0}d Approved EOT + {currentProject.interimEotDays || 0}d Interim EOT
-                </span>
-              </div>
+              {(() => {
+                const isCompletedOrTerminated =
+                  isProjectClosed(currentProject.status) ||
+                  currentProject.status === 'Completed' ||
+                  currentProject.status === 'Terminated';
+                const revCompDate = !isCompletedOrTerminated
+                  ? getRevisedCompletionDate(
+                      currentProject.startDate,
+                      currentProject.origDays,
+                      currentProject.eotDays || 0,
+                      currentProject.interimEotDays || 0
+                    )
+                  : null;
+                let daysLeft: number | null = null;
+                if (revCompDate) {
+                  const todayStart = new Date();
+                  todayStart.setHours(0, 0, 0, 0);
+                  const compDayStart = new Date(revCompDate);
+                  compDayStart.setHours(0, 0, 0, 0);
+                  const diff = Math.round((compDayStart.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+                  if (diff >= 0 && diff <= 30) {
+                    daysLeft = diff;
+                  }
+                }
+                const isUrgent = daysLeft !== null;
+                const isCritical = isUrgent && daysLeft <= 7;
+
+                return (
+                  <div
+                    className={`py-1 px-1.5 border-r border-slate-150 dark:border-slate-800/80 flex flex-col justify-center rounded-lg transition ${
+                      isUrgent
+                        ? isCritical
+                          ? 'bg-rose-50/90 dark:bg-rose-950/30 ring-1 ring-rose-300/70 dark:ring-rose-800/60'
+                          : 'bg-amber-50/90 dark:bg-amber-950/30 ring-1 ring-amber-300/70 dark:ring-amber-800/60'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                      <span className="text-[9px] text-slate-400 font-extrabold uppercase block tracking-wider">
+                        Revised Completion Date
+                      </span>
+                      {isUrgent && (
+                        <span
+                          className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded flex items-center gap-0.5 ${
+                            isCritical
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-amber-500 text-white'
+                          }`}
+                        >
+                          <Clock className="w-2.5 h-2.5" />
+                          <span>{daysLeft === 0 ? 'Due Today' : `${daysLeft}d left`}</span>
+                        </span>
+                      )}
+                    </div>
+                    <span className={`text-xs sm:text-sm font-black leading-none ${isCritical ? 'text-rose-600 dark:text-rose-400' : isUrgent ? 'text-amber-700 dark:text-amber-300' : 'text-rose-500'}`}>
+                      {getRevisedCompletionDateStr(currentProject.startDate, currentProject.origDays, currentProject.eotDays, currentProject.interimEotDays)}
+                    </span>
+                    <span className="text-[8px] text-slate-400 block mt-0.5 font-normal leading-tight">
+                      Orig Comp ({getOriginalCompletionDateStr(currentProject.startDate, currentProject.origDays)}) + {currentProject.eotDays || 0}d Approved EOT + {currentProject.interimEotDays || 0}d Interim EOT
+                    </span>
+                  </div>
+                );
+              })()}
               <div className="py-1 px-1 flex flex-col justify-center">
                 <div className="flex items-center gap-1.5 mb-0.5">
                   <span className="text-[9px] text-slate-400 font-extrabold uppercase block tracking-wider">Project Delivery Method</span>

@@ -5240,6 +5240,7 @@ export default function SupervisionConsultantView({
           project={project}
           consultant={consultant}
           onUpdateConsultant={saveConsultantData}
+          onUpdateProject={onUpdateProject}
           isReadonly={isReadonly}
           isAdmin={isAdmin || isEraUser}
           isMasterAdmin={isMasterAdmin}

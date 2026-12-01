@@ -49,11 +49,13 @@ import { Project, LinearData, formatAccounting, User, ProjectLifecycleStatus, is
 import CircularGauge from './CircularGauge';
 import BillSummaryPriceAdjChart from './BillSummaryPriceAdjChart';
 import DlpDefectModal from './DlpDefectModal';
+import MonthlyWindowReminderModal from './MonthlyWindowReminderModal';
 import ProjectLifecycleStatusDropdown from './ProjectLifecycleStatusDropdown';
 import { buildKpiHierarchy, getIntegratedKpiAllocated, parseStation } from '../data/defaultProject';
 import { calculateProjectEvm } from '../lib/evmCalculations';
 import { getProjectDlpInfo, calculateCappedElapsedTimePct } from '../lib/dlpUtils';
 import { getRevisedCompletionDate } from '../lib/dateUtils';
+import { getMonthlyReminderWindow } from '../lib/monthlyReminderWindow';
 import { resolveCurrentMonthKey, getLastActualProgress, isSameMonth, sortProgressPlanHistoryDescending } from '../lib/monthlySync';
 import { downloadMonthlyActivitiesSummaryPdf, resolveTargetMonthYYYYMM, formatMonthDisplayLabel } from '../lib/monthlyActivitiesPdfGenerator';
 
@@ -127,6 +129,31 @@ export default function DashboardView({
   const currentMonthKey = resolveCurrentMonthKey(project);
   const lastActualInfo = getLastActualProgress(project.monthly, currentMonthKey);
   const isClosed = isProjectClosed(project.status);
+
+  // Official Monthly Window Reminder Pop-Up (End of Month through Day 10 of next month)
+  const monthlyWindowInfo = getMonthlyReminderWindow(currentTick);
+  const [isMonthlyReminderOpen, setIsMonthlyReminderOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!monthlyWindowInfo.isWindowActive || isClosed) return;
+    try {
+      const dismissKey = `era_monthly_window_dismissed_${monthlyWindowInfo.monthKey}`;
+      if (sessionStorage.getItem(dismissKey) !== 'true') {
+        setIsMonthlyReminderOpen(true);
+      }
+    } catch {
+      setIsMonthlyReminderOpen(true);
+    }
+  }, [monthlyWindowInfo.isWindowActive, monthlyWindowInfo.monthKey, isClosed]);
+
+  const handleCloseMonthlyReminder = () => {
+    try {
+      sessionStorage.setItem(`era_monthly_window_dismissed_${monthlyWindowInfo.monthKey}`, 'true');
+    } catch {
+      // Ignore storage failures
+    }
+    setIsMonthlyReminderOpen(false);
+  };
 
   // Inserting data on Project Progress gauge is allowed for:
   // - Supervision Consultant approver (consultant_approver)
@@ -1020,6 +1047,26 @@ export default function DashboardView({
           </div>
 
 
+
+          {/* Official Monthly Reminder Window Button */}
+          <button
+            type="button"
+            onClick={() => setIsMonthlyReminderOpen(true)}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-xl text-[12px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border ${
+              monthlyWindowInfo.isWindowActive
+                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-300 dark:border-amber-700'
+                : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 dark:border-slate-700'
+            }`}
+            title={`Official Monthly KPI, Status Report & Consultant Evaluation Reminder (${monthlyWindowInfo.windowStartFormatted} → ${monthlyWindowInfo.windowEndFormatted})`}
+          >
+            <Bell className={`w-3.5 h-3.5 ${monthlyWindowInfo.isWindowActive ? 'text-amber-600 dark:text-amber-400 animate-bounce' : 'text-slate-400'}`} />
+            <span>Monthly Reminder</span>
+            {monthlyWindowInfo.isWindowActive && (
+              <span className="text-[10px] font-black px-1.5 py-0.2 rounded-full bg-amber-600 text-white font-mono">
+                {monthlyWindowInfo.daysRemaining}d
+              </span>
+            )}
+          </button>
 
           {/* Print Monthly Summary PDF button */}
           <button
@@ -2739,6 +2786,15 @@ export default function DashboardView({
         onUpdateProjectStatus={onUpdateProjectStatus}
         initialTab={dlpModalInitialTab}
         initialDefectId={dlpModalDefectId}
+      />
+
+      {/* Official Monthly KPI, Status Report & Supervision Consultant Performance Evaluation Reminder Pop-Up */}
+      <MonthlyWindowReminderModal
+        isOpen={isMonthlyReminderOpen}
+        onClose={handleCloseMonthlyReminder}
+        project={project}
+        windowInfo={monthlyWindowInfo}
+        onNavigate={onSwitchTab}
       />
 
       </div>

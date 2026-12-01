@@ -160,9 +160,15 @@ export interface KpiAllocatedItem {
 export interface KpiMonthlyRecord {
   monthKey: string;           // e.g. "Oct-26", "Nov-26", "Sep-26"
   monthLabel: string;         // e.g. "October 2026", "November 2026"
-  isLocked: boolean;          // true when locked after 10-day window or finalized
+  isLocked: boolean;          // true when approved & locked by Directorate Admin or past 10-day window
+  approvedByDirectorate?: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
   lockedAt?: string;          // ISO timestamp
-  lockedBy?: string;          // e.g. "Ersido (Master Admin)"
+  lockedBy?: string;          // e.g. "Directorate Admin"
+  unlockedAt?: string;        // ISO timestamp when Master Admin unlocked
+  unlockedBy?: string;        // Master Admin display name/username
+  unlockedOverride?: boolean; // Allows editing past deadline until Directorate Admin re-approves & locks
   lockDeadline?: string;      // e.g. "2026-11-10T23:59:59"
   overallScore: number;       // Composite KPI percentage (0-100)
   overallGrade: string;       // Grade (A, B, C, D, F)
@@ -315,6 +321,15 @@ export interface MonthlyGradingRecord {
   recordedDate: string; // YYYY-MM-DD
   recordedBy?: string;
   status?: 'Approved' | 'Finalized' | 'Draft' | 'Audited' | 'Provisional' | 'Open' | string;
+  isLocked?: boolean;
+  approvedByDirectorate?: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
+  lockedAt?: string;
+  lockedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  unlockedOverride?: boolean;
   
   // Contractor Performance & Grading
   contractorName?: string;
@@ -1279,6 +1294,46 @@ export interface SupervisionConsultantInfo {
     changedBy: string;
     timestamp: string;
   }>;
+  monthlyEvaluations?: Record<string, ConsultantMonthlyEvaluationRecord>;
+}
+
+export interface ConsultantMonthlyEvaluationRecord {
+  monthKey: string; // e.g. "2026-11"
+  monthYYYYMM?: string;
+  monthLabel: string; // e.g. "November 2026"
+  isLocked: boolean;
+  approvedByDirectorate?: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
+  lockedAt?: string;
+  lockedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  unlockedOverride?: boolean;
+  slaTurnaroundScore?: number;
+  fiveDimScore?: number;
+  overallScore?: number;
+  officialGrade?: 'A' | 'B' | 'C' | 'D' | 'F' | 'Failed' | string;
+  standing?: string;
+  officialStanding?: string;
+  detailedEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
+  soleEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
+  jvLeadEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
+  jvPartnerEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
+  activeEvaluationTarget?: 'sole' | 'jv_combined' | 'jv_lead' | 'jv_partner';
+  dimensionScores?: Record<string, { earnedScore: number; maxScore: number; scorePct: number }>;
+  targetOverrides?: Record<string, number>;
+  customCriterionWeights?: Record<string, number>;
+  evaluationChangeLog?: Array<{
+    criterionCode: string;
+    oldScore: number;
+    newScore: number;
+    changedBy: string;
+    timestamp: string;
+  }>;
+  evaluatedAt?: string;
+  evaluatedBy?: string;
+  notes?: string;
 }
 
 export interface ContractStaffRateCondition1 {
@@ -1683,6 +1738,8 @@ export interface ProgressPlanHistoryItem {
   approvedBy?: string;
   lockedAt?: string;
   lockedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
 }
 
 export interface CustomScoringCriterion {

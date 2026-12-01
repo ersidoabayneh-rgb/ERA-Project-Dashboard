@@ -88,6 +88,19 @@ export interface ComprehensiveConsultantEvaluationMatrixViewProps {
   currentUser?: any;
   submittalsList?: ConsultantSubmittalKpi[];
   onScoreChange?: (score: number) => void;
+  selectedEvalMonthYYYYMM?: string;
+  selectedEvalMonthLabel?: string;
+  isSelectedMonthLocked?: boolean;
+  lockMetadataLabel?: string;
+  onSaveMonthlyEvaluation?: (payload: {
+    monthYYYYMM: string;
+    updatedConsultant: SupervisionConsultantInfo;
+    slaScore: number;
+    fiveDimScore: number;
+    overallScore: number;
+    officialGrade: string;
+    officialStanding: string;
+  }) => void;
 }
 
 export default function ComprehensiveConsultantEvaluationMatrixView({
@@ -99,7 +112,12 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   isMasterAdmin,
   currentUser,
   submittalsList = [],
-  onScoreChange
+  onScoreChange,
+  selectedEvalMonthYYYYMM,
+  selectedEvalMonthLabel,
+  isSelectedMonthLocked = false,
+  lockMetadataLabel,
+  onSaveMonthlyEvaluation
 }: ComprehensiveConsultantEvaluationMatrixViewProps) {
 
   // Pre-calculate live quantitative metrics from submittal logs, IPC tracker, and contract records
@@ -175,6 +193,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   const [criterionForm, setCriterionForm] = useState<Partial<ConsultantEvaluationCriterion>>({});
 
   const handleAddCriterionClick = () => {
+    if (isReadonly || !isMasterAdminUser) return;
     setEditingCriterion(null);
     setCriterionForm({
       dim: 'A',
@@ -199,6 +218,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   };
 
   const handleEditCriterionClick = (crit: ConsultantEvaluationCriterion) => {
+    if (isReadonly || !isMasterAdminUser) return;
     setEditingCriterion(crit);
     setCriterionForm({
       ...crit,
@@ -209,6 +229,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   };
 
   const handleDeleteCriterion = (code: string) => {
+    if (isReadonly || !isMasterAdminUser) return;
     if (confirm(`Are you sure you want to delete criterion ${code}?`)) {
       const updatedList = dynamicCriteriaList.filter(c => c.code !== code);
       const updatedConsultant = {
@@ -220,6 +241,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   };
 
   const handleSaveCriterion = () => {
+    if (isReadonly || !isMasterAdminUser) return;
     if (!criterionForm.code || !criterionForm.name) {
       alert("Criterion Code and Name are required.");
       return;
@@ -330,41 +352,68 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     return isSoleConsultant ? 'sole' : 'jv';
   });
 
+  // Active month evaluation snapshot (when browsing a specific month)
+  const activeMonthSnapshot = useMemo(() => {
+    if (!selectedEvalMonthYYYYMM) return null;
+    return consultant.monthlyEvaluations?.[selectedEvalMonthYYYYMM] || null;
+  }, [consultant.monthlyEvaluations, selectedEvalMonthYYYYMM]);
+
   // Evaluation scores states per entity:
   // Auto-calculated criteria are populated from live submittals and project DB metrics;
   // Qualitative criteria provide a user evaluation option and preserve any previous ratings.
   const [combinedEvaluations, setCombinedEvaluations] = useState<Record<string, any>>(() => {
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    if (consultant.detailedEvaluations && Object.keys(consultant.detailedEvaluations).length > 0) {
-      return { ...autoResults, ...consultant.detailedEvaluations };
+    const saved = activeMonthSnapshot?.detailedEvaluations || consultant.detailedEvaluations;
+    if (saved && Object.keys(saved).length > 0) {
+      return { ...autoResults, ...saved };
     }
     return autoResults;
   });
 
   const [leadEvaluations, setLeadEvaluations] = useState<Record<string, any>>(() => {
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    if (consultant.jvLeadEvaluations && Object.keys(consultant.jvLeadEvaluations).length > 0) {
-      return { ...autoResults, ...consultant.jvLeadEvaluations };
+    const saved = activeMonthSnapshot?.jvLeadEvaluations || consultant.jvLeadEvaluations;
+    if (saved && Object.keys(saved).length > 0) {
+      return { ...autoResults, ...saved };
     }
     return autoResults;
   });
 
   const [partnerEvaluations, setPartnerEvaluations] = useState<Record<string, any>>(() => {
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    if (consultant.jvPartnerEvaluations && Object.keys(consultant.jvPartnerEvaluations).length > 0) {
-      return { ...autoResults, ...consultant.jvPartnerEvaluations };
+    const saved = activeMonthSnapshot?.jvPartnerEvaluations || consultant.jvPartnerEvaluations;
+    if (saved && Object.keys(saved).length > 0) {
+      return { ...autoResults, ...saved };
     }
     return autoResults;
   });
 
   const [soleEvaluations, setSoleEvaluations] = useState<Record<string, any>>(() => {
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    const prev = consultant.soleEvaluations || consultant.detailedEvaluations;
+    const prev = activeMonthSnapshot?.soleEvaluations || activeMonthSnapshot?.detailedEvaluations || consultant.soleEvaluations || consultant.detailedEvaluations;
     if (prev && Object.keys(prev).length > 0) {
       return { ...autoResults, ...prev };
     }
     return autoResults;
   });
+
+  const prevEvalMonthRef = useRef<string | undefined>(selectedEvalMonthYYYYMM);
+  useEffect(() => {
+    if (prevEvalMonthRef.current === selectedEvalMonthYYYYMM) return;
+    prevEvalMonthRef.current = selectedEvalMonthYYYYMM;
+    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
+    const snap = selectedEvalMonthYYYYMM ? consultant.monthlyEvaluations?.[selectedEvalMonthYYYYMM] : undefined;
+    const combinedSaved = snap?.detailedEvaluations || consultant.detailedEvaluations;
+    const leadSaved = snap?.jvLeadEvaluations || consultant.jvLeadEvaluations;
+    const partnerSaved = snap?.jvPartnerEvaluations || consultant.jvPartnerEvaluations;
+    const soleSaved = snap?.soleEvaluations || snap?.detailedEvaluations || consultant.soleEvaluations || consultant.detailedEvaluations;
+    setCombinedEvaluations(combinedSaved && Object.keys(combinedSaved).length > 0 ? { ...autoResults, ...combinedSaved } : autoResults);
+    setLeadEvaluations(leadSaved && Object.keys(leadSaved).length > 0 ? { ...autoResults, ...leadSaved } : autoResults);
+    setPartnerEvaluations(partnerSaved && Object.keys(partnerSaved).length > 0 ? { ...autoResults, ...partnerSaved } : autoResults);
+    setSoleEvaluations(soleSaved && Object.keys(soleSaved).length > 0 ? { ...autoResults, ...soleSaved } : autoResults);
+    setChangeLog(snap?.evaluationChangeLog || consultant.evaluationChangeLog || []);
+    setCustomCriterionWeights(snap?.customCriterionWeights || consultant.customCriterionWeights || {});
+  }, [selectedEvalMonthYYYYMM, project, consultant, submittalsList]);
 
   // Active evaluations dictionary based on selected entity / framework
   const evaluations = useMemo(() => {
@@ -922,6 +971,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   // Handle adding an official audit remark
   const handleAddOfficialRemark = () => {
+    if (isReadonly || !isAdmin) return;
     if (!newRemarkText.trim()) return;
     const criterionCode = newRemarkCriterion;
     const currentScore = evaluations[criterionCode]?.score || 4;
@@ -967,6 +1017,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   // Recalculate auto-calculated criteria (submittals & project DB) from live data,
   // without touching qualitative user evaluations
   const handleRecalculateAutoCriteria = () => {
+    if (isReadonly || !isAdmin) return;
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
     setEvaluations(prev => {
       const next = { ...prev };
@@ -1013,6 +1064,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   // Auto-evaluate all criteria from current project and submittal records
   const handleAutoEvaluateAll = () => {
+    if (isReadonly || !isAdmin) return;
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
     setEvaluations(autoResults);
     setManualOverrides({});
@@ -1022,7 +1074,11 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   // Save official evaluation into the consultant record
   const handleSaveEvaluation = () => {
-    if (!onUpdateConsultant) return;
+    if (isReadonly || !isAdmin) {
+      alert('This month’s Supervision Consultant Performance Evaluation is approved and locked. Only Master Admin can unlock it before saving edits.');
+      return;
+    }
+    if (!onUpdateConsultant && !onSaveMonthlyEvaluation) return;
     const nowIso = new Date().toISOString();
     const isJv = consultant.associationType !== 'Sole Consultant';
 
@@ -1123,10 +1179,22 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
           ? `Associate Partner (${parsedJv.partnerName})`
           : 'Joint Venture Combined';
 
-    onUpdateConsultant(updatedConsultant, `Recorded ${targetLabel} performance evaluation: ${evaluationResult.totalScore}% (${evaluationResult.officialGrade}) — Grade added to JV and individual firms`);
+    if (selectedEvalMonthYYYYMM && onSaveMonthlyEvaluation) {
+      onSaveMonthlyEvaluation({
+        monthYYYYMM: selectedEvalMonthYYYYMM,
+        updatedConsultant,
+        slaScore: evaluationResult.slaTurnaroundScore,
+        fiveDimScore: evaluationResult.fiveDimScore,
+        overallScore: evaluationResult.totalScore,
+        officialGrade: evaluationResult.officialGrade,
+        officialStanding: evaluationResult.officialStanding,
+      });
+    } else if (onUpdateConsultant) {
+      onUpdateConsultant(updatedConsultant, `Recorded ${targetLabel} performance evaluation: ${evaluationResult.totalScore}% (${evaluationResult.officialGrade}) — Grade added to JV and individual firms`);
+    }
     const msg = !isSoleConsultant
-      ? `Joint Evaluation Recorded! JV Consortium Grade: ${combinedScoreResult.totalScore}% (${combinedScoreResult.officialGrade}) • Lead (${parsedJv.leadName}): ${leadScoreResult.officialGrade} (${leadScoreResult.totalScore}%) • Partner (${parsedJv.partnerName}): ${partnerScoreResult.officialGrade} (${partnerScoreResult.totalScore}%) — Individual Grades Updated!`
-      : `Evaluation for ${targetLabel} successfully recorded! Overall Score: ${evaluationResult.totalScore}% (${evaluationResult.officialGrade})`;
+      ? `Joint Evaluation Recorded${selectedEvalMonthLabel ? ` for ${selectedEvalMonthLabel}` : ''}! JV Consortium Grade: ${combinedScoreResult.totalScore}% (${combinedScoreResult.officialGrade}) • Lead (${parsedJv.leadName}): ${leadScoreResult.officialGrade} (${leadScoreResult.totalScore}%) • Partner (${parsedJv.partnerName}): ${partnerScoreResult.officialGrade} (${partnerScoreResult.totalScore}%) — Individual Grades Updated!`
+      : `Evaluation for ${targetLabel}${selectedEvalMonthLabel ? ` (${selectedEvalMonthLabel})` : ''} successfully recorded! Overall Score: ${evaluationResult.totalScore}% (${evaluationResult.officialGrade})`;
     setSaveSuccessMsg(msg);
     setTimeout(() => setSaveSuccessMsg(null), 5000);
   };
@@ -1165,6 +1233,22 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   return (
     <div className="space-y-6">
+      {isSelectedMonthLocked && (
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-900 dark:text-rose-200">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <div>
+              <strong className="uppercase tracking-wider">Approved &amp; Locked Evaluation • {selectedEvalMonthLabel || selectedEvalMonthYYYYMM}</strong>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
+                {lockMetadataLabel || 'Approved & locked by Directorate Admin.'} All Likert scores, evaluator notes, and criterion weights are strictly read-only for all roles until unlocked by Master Admin.
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 font-black uppercase text-[10px] shrink-0">
+            Read-Only Locked
+          </span>
+        </div>
+      )}
       {/* Dynamic Notifications Banner */}
       <AnimatePresence>
         {saveSuccessMsg && (

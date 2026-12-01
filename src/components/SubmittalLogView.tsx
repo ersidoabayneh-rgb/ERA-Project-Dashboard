@@ -2964,7 +2964,7 @@ export default function SubmittalLogView({
                               <a
                                 href={att.url}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
                                 title="View PDF Document"
                               >
@@ -3128,7 +3128,7 @@ export default function SubmittalLogView({
                             <a
                               href={att.url}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               className="p-1.5 hover:bg-indigo-50 dark:hover:bg-indigo-950 rounded-xl text-indigo-600 dark:text-indigo-400 font-bold text-[11px] flex items-center gap-1"
                               title="Open PDF File"
                             >

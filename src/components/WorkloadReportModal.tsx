@@ -729,12 +729,11 @@ function PersonnelDetailModal({
   staffItem: EnrichedStaffCommitment | null;
   allProjects: Project[];
 }) {
-  if (!isOpen || !staffItem) return null;
-
-  const staffName = staffItem.person.name;
+  const staffName = staffItem?.person?.name || '';
   
   // Aggregate all assignments across all projects for this staff member
   const allAssignments = useMemo(() => {
+    if (!staffName) return [];
     const results: {
       projectId: string;
       projectName: string;
@@ -784,6 +783,8 @@ function PersonnelDetailModal({
 
     return results;
   }, [staffName, allProjects]);
+
+  if (!isOpen || !staffItem) return null;
 
   const totalAllocated = allAssignments.reduce((acc, curr) => acc + curr.allocatedMM, 0);
   const totalExpended = allAssignments.reduce((acc, curr) => acc + curr.expendedMM, 0);

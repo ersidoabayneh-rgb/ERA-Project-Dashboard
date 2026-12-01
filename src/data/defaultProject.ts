@@ -2086,21 +2086,25 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
       const contractorSpi = typeof r.contractorSpi === 'number' ? r.contractorSpi : (contractorPlanMonthly > 0 ? Number((contractorActualMonthly / contractorPlanMonthly).toFixed(2)) : 1.0);
       const contractorScore = typeof r.contractorScore === 'number' ? r.contractorScore : 80;
 
-      // Active consultant or open/provisional current month records sync directly with evaluation matrix
+      // Frozen / locked records retain their snapshotted consultant scores; open or historical unresolved records sync with resolution
+      const isRecordLocked = Boolean(
+        r.isLocked || r.approvedByDirectorate || r.status === 'Approved' || r.status === 'Finalized'
+      );
       const isActiveConsultant = !consInfo.isHistorical;
-      const consultantSlaTurnaroundScore = isActiveConsultant || isCurr
+      const shouldUseLiveMatrix = !isRecordLocked && (isActiveConsultant || isCurr);
+      const consultantSlaTurnaroundScore = shouldUseLiveMatrix
         ? consInfo.slaScore
         : (typeof r.consultantSlaTurnaroundScore === 'number' ? r.consultantSlaTurnaroundScore : consInfo.slaScore);
-      const consultantFiveDimScore = isActiveConsultant || isCurr
+      const consultantFiveDimScore = shouldUseLiveMatrix
         ? consInfo.fiveDimScore
         : (typeof r.consultantFiveDimScore === 'number' ? r.consultantFiveDimScore : consInfo.fiveDimScore);
-      const consultantOverallScore = isActiveConsultant || isCurr
+      const consultantOverallScore = shouldUseLiveMatrix
         ? consInfo.overallScore
         : (typeof r.consultantOverallScore === 'number' ? r.consultantOverallScore : consInfo.overallScore);
-      const consultantGrade = isActiveConsultant || isCurr
+      const consultantGrade = shouldUseLiveMatrix
         ? consInfo.officialGrade
         : (r.consultantGrade || consInfo.officialGrade);
-      const consultantStanding = isActiveConsultant || isCurr
+      const consultantStanding = shouldUseLiveMatrix
         ? consInfo.standing
         : (r.consultantStanding || consInfo.standing);
 

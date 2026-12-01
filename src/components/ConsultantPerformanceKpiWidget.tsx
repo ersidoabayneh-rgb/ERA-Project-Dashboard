@@ -24,16 +24,31 @@ import {
   ShieldCheck,
   History,
   Users,
-  ExternalLink
+  ExternalLink,
+  Lock,
+  Unlock
 } from 'lucide-react';
 import {
   SupervisionConsultantInfo,
   ConsultantSubmittalKpi,
   EvaluationCriteriaItem,
-  Project
+  Project,
+  ConsultantMonthlyEvaluationRecord,
+  MonthlyGradingRecord
 } from '../types';
 import ComprehensiveConsultantEvaluationMatrixView from './ComprehensiveConsultantEvaluationMatrixView';
 import ConsultantPerformanceRoleWrapper from './ConsultantPerformanceRoleWrapper';
+import {
+  getRecentMonthOptions,
+  getMonthlyReminderWindow
+} from '../lib/monthlyReminderWindow';
+import {
+  isStrictDirectorateAdmin,
+  isStrictMasterAdmin,
+  normalizeMonthToYYYYMM,
+  formatYYYYMMToMonYy,
+  formatYYYYMMToMonthName
+} from '../lib/monthlyEvaluationLocks';
 import { 
   getProjectConsultantEvaluation, 
   evaluateQualitativeGrade, 
@@ -59,6 +74,7 @@ export interface ConsultantPerformanceKpiWidgetProps {
   project: Project;
   consultant: SupervisionConsultantInfo;
   onUpdateConsultant?: (updatedConsultant: SupervisionConsultantInfo, actionDescription?: string) => void;
+  onUpdateProject?: (part: Partial<Project>, logReason?: string) => void;
   isReadonly?: boolean;
   compact?: boolean;
   isAdmin?: boolean;
@@ -70,6 +86,7 @@ export default function ConsultantPerformanceKpiWidget({
   project,
   consultant,
   onUpdateConsultant,
+  onUpdateProject,
   isReadonly = false,
   compact = false,
   isAdmin = true,
@@ -79,6 +96,13 @@ export default function ConsultantPerformanceKpiWidget({
   // Consultant Tenure & Succession selection state ('current' or historical consultant id)
   const [selectedTenureConsultantId, setSelectedTenureConsultantId] = useState<string>('current');
   const [livePillar2Score, setLivePillar2Score] = useState<number | null>(null);
+  const [selectedEvalMonthYYYYMM, setSelectedEvalMonthYYYYMM] = useState<string>(
+    () => getMonthlyReminderWindow().monthYYYYMM
+  );
+  const [governanceFeedback, setGovernanceFeedback] = useState<string | null>(null);
+
+  const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
+  const isMasterAdminStrict = isStrictMasterAdmin(currentUser);
 
   const userRole = (currentUser?.role || '').toLowerCase().trim();
 
@@ -464,6 +488,7 @@ export default function ConsultantPerformanceKpiWidget({
   }, [submittalsList, targetOverrides, categoryKpiStats, evaluationCriteria]);
 
   const handleResetToDefaults = () => {
+    if (effectiveReadonly) return;
     if (window.confirm('Reset all submittal evaluation criteria and targets to standard contract baseline benchmarks?')) {
       const updatedConsultant: SupervisionConsultantInfo = {
         ...consultant,
@@ -476,17 +501,73 @@ export default function ConsultantPerformanceKpiWidget({
     }
   };
 
+  // Monthly governance lookup for selectedEvalMonthYYYYMM
+  const monthOptionsList = useMemo(() => {
+    const base = getRecentMonthOptions(18);
+    const seen = new Set(base.map(o => o.value));
+    const extras: { value: string; label: string }[] = [];
+    Object.keys(consultant.monthlyEvaluations || {}).forEach(k => {
+      const ym = normalizeMonthToYYYYMM(k);
+      if (ym && !seen.has(ym)) {
+        seen.add(ym);
+        extras.push({ value: ym, label: formatYYYYMMToMonthName(ym) });
+      }
+    });
+    (project.monthlyGradingRecords || []).forEach(r => {
+      const ym = normalizeMonthToYYYYMM(r.month);
+      if (ym && !seen.has(ym)) {
+        seen.add(ym);
+        extras.push({ value: ym, label: r.monthName || formatYYYYMMToMonthName(ym) });
+      }
+    });
+    return [...base, ...extras].sort((a, b) => b.value.localeCompare(a.value));
+  }, [consultant.monthlyEvaluations, project.monthlyGradingRecords]);
+
+  const activeMonthEval = useMemo<ConsultantMonthlyEvaluationRecord | null>(() => {
+    return consultant.monthlyEvaluations?.[selectedEvalMonthYYYYMM] || null;
+  }, [consultant.monthlyEvaluations, selectedEvalMonthYYYYMM]);
+
+  const matchingGradingRec = useMemo<MonthlyGradingRecord | null>(() => {
+    return (
+      (project.monthlyGradingRecords || []).find(
+        r => normalizeMonthToYYYYMM(r.month) === selectedEvalMonthYYYYMM
+      ) || null
+    );
+  }, [project.monthlyGradingRecords, selectedEvalMonthYYYYMM]);
+
+  const isSelectedMonthLocked = useMemo(() => {
+    return Boolean(
+      activeMonthEval?.isLocked ||
+      matchingGradingRec?.isLocked ||
+      matchingGradingRec?.approvedByDirectorate ||
+      matchingGradingRec?.status === 'Approved' ||
+      matchingGradingRec?.status === 'Finalized'
+    );
+  }, [activeMonthEval, matchingGradingRec]);
+
+  const effectiveReadonly = isReadonly || isSelectedMonthLocked;
+  const selectedEvalMonthLabel = formatYYYYMMToMonthName(selectedEvalMonthYYYYMM);
+
   const pillar1ScoreValue = useMemo(() => {
+    if (activeMonthEval && typeof activeMonthEval.slaTurnaroundScore === 'number') {
+      return activeMonthEval.slaTurnaroundScore;
+    }
     return (overallMetrics.totalEarnedScore / (overallMetrics.totalWeight || 100)) * 100;
-  }, [overallMetrics.totalEarnedScore, overallMetrics.totalWeight]);
+  }, [activeMonthEval, overallMetrics.totalEarnedScore, overallMetrics.totalWeight]);
 
   const pillar2ScoreValue = useMemo(() => {
+    if (activeMonthEval && typeof activeMonthEval.fiveDimScore === 'number') {
+      return activeMonthEval.fiveDimScore;
+    }
     return livePillar2Score !== null ? livePillar2Score : calculatedEvaluation.fiveDimScore;
-  }, [livePillar2Score, calculatedEvaluation.fiveDimScore]);
+  }, [activeMonthEval, livePillar2Score, calculatedEvaluation.fiveDimScore]);
 
   const combinedAvgScoreValue = useMemo(() => {
+    if (activeMonthEval && typeof activeMonthEval.overallScore === 'number') {
+      return activeMonthEval.overallScore;
+    }
     return (pillar1ScoreValue + pillar2ScoreValue) / 2;
-  }, [pillar1ScoreValue, pillar2ScoreValue]);
+  }, [activeMonthEval, pillar1ScoreValue, pillar2ScoreValue]);
 
   const combinedGradeInfo = useMemo(() => {
     const score = combinedAvgScoreValue;
@@ -498,6 +579,256 @@ export default function ConsultantPerformanceKpiWidget({
       style: 'bg-indigo-600 text-white'
     };
   }, [combinedAvgScoreValue, consultant.customGradeThresholds]);
+
+  const showGovernanceToast = (msg: string) => {
+    setGovernanceFeedback(msg);
+    setTimeout(() => setGovernanceFeedback(null), 4500);
+  };
+
+  const upsertConsultantAndGradingMonth = (
+    monthYYYYMM: string,
+    nextMonthlyRec: ConsultantMonthlyEvaluationRecord,
+    nextConsultantBase: SupervisionConsultantInfo,
+    gradingPatch: Partial<MonthlyGradingRecord>,
+    reason: string
+  ) => {
+    const updatedConsultant: SupervisionConsultantInfo = {
+      ...nextConsultantBase,
+      monthlyEvaluations: {
+        ...(nextConsultantBase.monthlyEvaluations || {}),
+        [monthYYYYMM]: nextMonthlyRec
+      }
+    };
+
+    const existingList = project.monthlyGradingRecords || [];
+    const existingIdx = existingList.findIndex(r => normalizeMonthToYYYYMM(r.month) === monthYYYYMM);
+    const monYy = formatYYYYMMToMonYy(monthYYYYMM);
+    const monFull = formatYYYYMMToMonthName(monthYYYYMM);
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    let updatedGradingRecords: MonthlyGradingRecord[];
+    if (existingIdx >= 0) {
+      updatedGradingRecords = existingList.map((r, i) =>
+        i === existingIdx
+          ? {
+              ...r,
+              consultantName: updatedConsultant.firmName || r.consultantName,
+              residentEngineer: updatedConsultant.residentEngineerName || r.residentEngineer,
+              consultantSlaTurnaroundScore: nextMonthlyRec.slaTurnaroundScore,
+              consultantFiveDimScore: nextMonthlyRec.fiveDimScore,
+              consultantOverallScore: nextMonthlyRec.overallScore,
+              consultantGrade: nextMonthlyRec.officialGrade.replace('Grade ', '').trim() || r.consultantGrade,
+              consultantStanding: nextMonthlyRec.officialStanding || nextMonthlyRec.standing || r.consultantStanding,
+              ...gradingPatch
+            }
+          : r
+      );
+    } else {
+      const contractorActualCum = Number((project.physicalProgress || 0).toFixed(2));
+      const contractorPlanCum = Number((project.progressPlan?.era?.todate ?? project.progressPlan?.contractor?.todate ?? 0).toFixed(2));
+      const contractorGradeVal = Number((project.physicalProgress || 0).toFixed(1));
+      const newGradingRec: MonthlyGradingRecord = {
+        id: `mgrad_${monthYYYYMM}_${Date.now()}`,
+        month: monthYYYYMM,
+        monthName: monFull || monYy,
+        recordedDate: todayStr,
+        recordedBy: nextMonthlyRec.evaluatedBy,
+        status: (gradingPatch.status as any) || 'Provisional',
+        contractorName: project.contractor,
+        contractorPlanMonthly: 0,
+        contractorActualMonthly: 0,
+        contractorVariance: 0,
+        contractorPlanCumulative: contractorPlanCum,
+        contractorActualCumulative: contractorActualCum,
+        contractorSpi: Number((contractorActualCum / Math.max(1, contractorPlanCum || 1)).toFixed(2)),
+        contractorScore: contractorGradeVal,
+        contractorGrade: contractorGradeVal >= 85 ? 'A' : contractorGradeVal >= 70 ? 'B' : contractorGradeVal >= 55 ? 'C' : 'D',
+        contractorStanding: 'Active Progress Tracking',
+        consultantName: updatedConsultant.firmName || project.consultant || 'Supervision Consultant',
+        residentEngineer: updatedConsultant.residentEngineerName,
+        consultantSlaTurnaroundScore: nextMonthlyRec.slaTurnaroundScore ?? 85,
+        consultantFiveDimScore: nextMonthlyRec.fiveDimScore ?? 80,
+        consultantOverallScore: nextMonthlyRec.overallScore ?? 82.5,
+        consultantGrade: nextMonthlyRec.officialGrade?.replace('Grade ', '').trim() || 'B',
+        consultantStanding: nextMonthlyRec.officialStanding || nextMonthlyRec.standing || 'Satisfactory',
+        ...gradingPatch
+      };
+      updatedGradingRecords = [newGradingRec, ...existingList];
+    }
+
+    if (onUpdateProject) {
+      onUpdateProject(
+        {
+          supervisionConsultant: updatedConsultant,
+          consultant: (updatedConsultant.firmName || '').trim(),
+          monthlyGradingRecords: updatedGradingRecords
+        },
+        reason
+      );
+    } else if (onUpdateConsultant) {
+      onUpdateConsultant(updatedConsultant, reason);
+    }
+  };
+
+  const handleApproveAndLockMonth = () => {
+    if (!isDirectorateAdmin) {
+      alert('Only Directorate Admin is authorized to approve and lock monthly Supervision Consultant evaluations.');
+      return;
+    }
+    if (!window.confirm(`Approve and LOCK Supervision Consultant Performance Evaluation for ${selectedEvalMonthLabel}?\n\nOnce locked by Directorate Admin, this month cannot be edited by anyone (including Master Admin) until Master Admin unlocks it.`)) {
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const approverLabel = `${currentUser?.fullName || currentUser?.username || 'Directorate Admin'} (Directorate Admin)`;
+    const existing = activeMonthEval;
+    const nextRec: ConsultantMonthlyEvaluationRecord = {
+      monthKey: selectedEvalMonthYYYYMM,
+      monthYYYYMM: selectedEvalMonthYYYYMM,
+      monthLabel: selectedEvalMonthLabel,
+      slaTurnaroundScore: Number((existing?.slaTurnaroundScore ?? pillar1ScoreValue).toFixed(1)),
+      fiveDimScore: Number((existing?.fiveDimScore ?? pillar2ScoreValue).toFixed(1)),
+      overallScore: Number((existing?.overallScore ?? combinedAvgScoreValue).toFixed(1)),
+      officialGrade: existing?.officialGrade || `Grade ${combinedGradeInfo.grade}`,
+      officialStanding: existing?.officialStanding || combinedGradeInfo.standing,
+      detailedEvaluations: existing?.detailedEvaluations ?? consultant.detailedEvaluations,
+      soleEvaluations: existing?.soleEvaluations ?? consultant.soleEvaluations,
+      jvLeadEvaluations: existing?.jvLeadEvaluations ?? consultant.jvLeadEvaluations,
+      jvPartnerEvaluations: existing?.jvPartnerEvaluations ?? consultant.jvPartnerEvaluations,
+      customCriterionWeights: existing?.customCriterionWeights ?? consultant.customCriterionWeights,
+      evaluationChangeLog: existing?.evaluationChangeLog ?? consultant.evaluationChangeLog,
+      evaluatedBy: existing?.evaluatedBy || approverLabel,
+      evaluatedAt: existing?.evaluatedAt || nowIso,
+      isLocked: true,
+      approvedByDirectorate: true,
+      approvedAt: nowIso,
+      approvedBy: approverLabel,
+      lockedAt: nowIso,
+      lockedBy: approverLabel,
+      unlockedOverride: false
+    };
+
+    upsertConsultantAndGradingMonth(
+      selectedEvalMonthYYYYMM,
+      nextRec,
+      consultant,
+      {
+        status: 'Approved',
+        isLocked: true,
+        approvedByDirectorate: true,
+        approvedAt: nowIso,
+        approvedBy: approverLabel,
+        lockedAt: nowIso,
+        lockedBy: approverLabel,
+        unlockedOverride: false
+      },
+      `Directorate Admin approved & locked ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation`
+    );
+    showGovernanceToast(`${selectedEvalMonthLabel} Supervision Consultant Evaluation approved & locked by Directorate Admin.`);
+  };
+
+  const handleUnlockMonth = () => {
+    if (!isMasterAdminStrict) {
+      alert('Only Master Admin is authorized to unlock an approved monthly Supervision Consultant evaluation.');
+      return;
+    }
+    if (!window.confirm(`Master Admin Action: Unlock ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation?\n\nThis reopens ${selectedEvalMonthLabel} for edits until Directorate Admin approves and locks it again.`)) {
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const masterLabel = `${currentUser?.fullName || currentUser?.username || 'Master Admin'} (Master Admin)`;
+    const existing = activeMonthEval;
+    const nextRec: ConsultantMonthlyEvaluationRecord = {
+      monthKey: selectedEvalMonthYYYYMM,
+      monthYYYYMM: selectedEvalMonthYYYYMM,
+      monthLabel: selectedEvalMonthLabel,
+      slaTurnaroundScore: Number((existing?.slaTurnaroundScore ?? pillar1ScoreValue).toFixed(1)),
+      fiveDimScore: Number((existing?.fiveDimScore ?? pillar2ScoreValue).toFixed(1)),
+      overallScore: Number((existing?.overallScore ?? combinedAvgScoreValue).toFixed(1)),
+      officialGrade: existing?.officialGrade || `Grade ${combinedGradeInfo.grade}`,
+      officialStanding: existing?.officialStanding || combinedGradeInfo.standing,
+      detailedEvaluations: existing?.detailedEvaluations ?? consultant.detailedEvaluations,
+      soleEvaluations: existing?.soleEvaluations ?? consultant.soleEvaluations,
+      jvLeadEvaluations: existing?.jvLeadEvaluations ?? consultant.jvLeadEvaluations,
+      jvPartnerEvaluations: existing?.jvPartnerEvaluations ?? consultant.jvPartnerEvaluations,
+      customCriterionWeights: existing?.customCriterionWeights ?? consultant.customCriterionWeights,
+      evaluationChangeLog: existing?.evaluationChangeLog ?? consultant.evaluationChangeLog,
+      evaluatedBy: existing?.evaluatedBy || masterLabel,
+      evaluatedAt: existing?.evaluatedAt || nowIso,
+      isLocked: false,
+      approvedByDirectorate: false,
+      unlockedOverride: true,
+      unlockedAt: nowIso,
+      unlockedBy: masterLabel
+    };
+
+    upsertConsultantAndGradingMonth(
+      selectedEvalMonthYYYYMM,
+      nextRec,
+      consultant,
+      {
+        status: 'Provisional',
+        isLocked: false,
+        approvedByDirectorate: false,
+        unlockedOverride: true,
+        unlockedAt: nowIso,
+        unlockedBy: masterLabel
+      },
+      `Master Admin unlocked ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation`
+    );
+    showGovernanceToast(`${selectedEvalMonthLabel} Supervision Consultant Evaluation unlocked by Master Admin.`);
+  };
+
+  const handleSaveMonthlyEvaluationFromMatrix = (payload: {
+    monthYYYYMM: string;
+    updatedConsultant: SupervisionConsultantInfo;
+    slaScore: number;
+    fiveDimScore: number;
+    overallScore: number;
+    officialGrade: string;
+    officialStanding: string;
+  }) => {
+    if (effectiveReadonly) {
+      alert('This month is approved & locked. Master Admin must unlock it first.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const evalBy = `${currentUser?.fullName || currentUser?.username || 'Authorized Evaluator'}`;
+    const existing = consultant.monthlyEvaluations?.[payload.monthYYYYMM];
+    const nextRec: ConsultantMonthlyEvaluationRecord = {
+      ...(existing || {}),
+      monthKey: payload.monthYYYYMM,
+      monthYYYYMM: payload.monthYYYYMM,
+      monthLabel: formatYYYYMMToMonthName(payload.monthYYYYMM),
+      slaTurnaroundScore: Number(payload.slaScore.toFixed(1)),
+      fiveDimScore: Number(payload.fiveDimScore.toFixed(1)),
+      overallScore: Number(payload.overallScore.toFixed(1)),
+      officialGrade: payload.officialGrade,
+      officialStanding: payload.officialStanding,
+      detailedEvaluations: payload.updatedConsultant.detailedEvaluations,
+      soleEvaluations: payload.updatedConsultant.soleEvaluations,
+      jvLeadEvaluations: payload.updatedConsultant.jvLeadEvaluations,
+      jvPartnerEvaluations: payload.updatedConsultant.jvPartnerEvaluations,
+      customCriterionWeights: payload.updatedConsultant.customCriterionWeights,
+      evaluationChangeLog: payload.updatedConsultant.evaluationChangeLog,
+      evaluatedBy: evalBy,
+      evaluatedAt: nowIso,
+      isLocked: false,
+      approvedByDirectorate: false,
+      unlockedOverride: existing?.unlockedOverride
+    };
+
+    upsertConsultantAndGradingMonth(
+      payload.monthYYYYMM,
+      nextRec,
+      payload.updatedConsultant,
+      {
+        status: 'Provisional',
+        isLocked: false,
+        approvedByDirectorate: false
+      },
+      `Recorded ${formatYYYYMMToMonthName(payload.monthYYYYMM)} Supervision Consultant Performance Evaluation (${payload.overallScore.toFixed(1)}% • Pending Directorate Admin Approval & Lock)`
+    );
+  };
 
   return (
     <>
@@ -548,7 +879,7 @@ export default function ConsultantPerformanceKpiWidget({
                   </button>
                 )}
 
-                {!isReadonly && flags.canEditCriteria && (
+                {!effectiveReadonly && flags.canEditCriteria && (
                   <button
                     onClick={handleResetToDefaults}
                     title="Reset to standard contract benchmarks"
@@ -566,6 +897,106 @@ export default function ConsultantPerformanceKpiWidget({
                   >
                     {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </button>
+                )}
+              </div>
+            </div>
+
+            {/* Monthly Evaluation Governance & Lock Control Bar */}
+            <div className={`p-3.5 rounded-2xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+              isSelectedMonthLocked
+                ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-800/70'
+                : 'bg-slate-50/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800'
+            }`}>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 shadow-2xs">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span className="text-[10px] font-black uppercase text-slate-500">Eval Month:</span>
+                  <select
+                    aria-label="Select Consultant Evaluation Month"
+                    value={monthOptionsList.some(o => o.value === selectedEvalMonthYYYYMM) ? selectedEvalMonthYYYYMM : '__custom__'}
+                    onChange={(e) => {
+                      if (e.target.value !== '__custom__') setSelectedEvalMonthYYYYMM(e.target.value);
+                    }}
+                    className="text-xs font-bold bg-transparent text-slate-800 dark:text-zinc-100 outline-none cursor-pointer"
+                  >
+                    {monthOptionsList.map(opt => {
+                      const rec = consultant.monthlyEvaluations?.[opt.value];
+                      const grad = (project.monthlyGradingRecords || []).find(r => normalizeMonthToYYYYMM(r.month) === opt.value);
+                      const mLocked = Boolean(rec?.isLocked || grad?.isLocked || grad?.approvedByDirectorate || grad?.status === 'Approved' || grad?.status === 'Finalized');
+                      return (
+                        <option key={opt.value} value={opt.value} className="dark:bg-slate-900">
+                          {opt.label} {mLocked ? '(🔒 Approved & Locked)' : rec || grad ? '(Draft Recorded)' : '(Open)'}
+                        </option>
+                      );
+                    })}
+                    {!monthOptionsList.some(o => o.value === selectedEvalMonthYYYYMM) && (
+                      <option value="__custom__" className="dark:bg-slate-900">{selectedEvalMonthLabel}</option>
+                    )}
+                  </select>
+                  <input
+                    type="month"
+                    aria-label="Pick Consultant Evaluation Month"
+                    value={selectedEvalMonthYYYYMM}
+                    onChange={(e) => { if (e.target.value) setSelectedEvalMonthYYYYMM(e.target.value); }}
+                    className="text-[11px] font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-1.5 py-0.5 text-slate-700 dark:text-zinc-200 outline-none cursor-pointer"
+                  />
+                </div>
+
+                {isSelectedMonthLocked ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700">
+                    <Lock className="w-3.5 h-3.5" />
+                    Approved &amp; Locked ({activeMonthEval?.approvedBy || matchingGradingRec?.approvedBy || 'Directorate Admin'})
+                  </span>
+                ) : activeMonthEval?.unlockedOverride || matchingGradingRec?.unlockedOverride ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                    <Unlock className="w-3.5 h-3.5" />
+                    Unlocked by Master Admin (Editable until Directorate Lock)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {activeMonthEval ? 'Recorded Draft • Pending Directorate Approval & Lock' : 'Open Evaluation Period'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {governanceFeedback && (
+                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                    {governanceFeedback}
+                  </span>
+                )}
+                {!isSelectedMonthLocked && isDirectorateAdmin && (
+                  <button
+                    type="button"
+                    onClick={handleApproveAndLockMonth}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                    title="Directorate Admin Only: Approve & Lock this month's Supervision Consultant evaluation"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Approve &amp; Lock {selectedEvalMonthLabel}
+                  </button>
+                )}
+                {isSelectedMonthLocked && isMasterAdminStrict && (
+                  <button
+                    type="button"
+                    onClick={handleUnlockMonth}
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                    title="Master Admin Only: Unlock this approved/locked Supervision Consultant evaluation"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    Unlock {selectedEvalMonthLabel} (Master Admin)
+                  </button>
+                )}
+                {!isSelectedMonthLocked && !isDirectorateAdmin && (
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                    Directorate Admin Approval Required to Lock
+                  </span>
+                )}
+                {isSelectedMonthLocked && !isMasterAdminStrict && (
+                  <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                    Read-Only • Master Admin Unlock Only
+                  </span>
                 )}
               </div>
             </div>
@@ -999,7 +1430,7 @@ export default function ConsultantPerformanceKpiWidget({
                           </td>
 
                           <td className="py-2.5 px-3 text-center font-mono font-semibold">
-                            {!isReadonly ? (
+                            {!effectiveReadonly ? (
                               <div className="inline-flex items-center justify-center gap-1">
                                 <input
                                   type="number"
@@ -1007,6 +1438,7 @@ export default function ConsultantPerformanceKpiWidget({
                                   max="90"
                                   value={targetOverrides[stat.category] !== undefined ? targetOverrides[stat.category] : stat.targetDays}
                                   onChange={(e) => {
+                                    if (effectiveReadonly) return;
                                     const val = parseInt(e.target.value) || 1;
                                     const newOverrides = { ...targetOverrides, [stat.category]: val };
                                     const updatedConsultant: SupervisionConsultantInfo = {
@@ -1158,12 +1590,21 @@ export default function ConsultantPerformanceKpiWidget({
               project={project}
               consultant={isViewingHistorical && historicalConsultant ? historicalConsultant : consultant}
               onUpdateConsultant={onUpdateConsultant}
-              isReadonly={isReadonly}
+              isReadonly={effectiveReadonly}
               isAdmin={isAdmin || isEraUser}
               isMasterAdmin={isMasterAdminRole}
               currentUser={currentUser}
               submittalsList={submittalsList}
               onScoreChange={setLivePillar2Score}
+              selectedEvalMonthYYYYMM={selectedEvalMonthYYYYMM}
+              selectedEvalMonthLabel={selectedEvalMonthLabel}
+              isSelectedMonthLocked={isSelectedMonthLocked}
+              lockMetadataLabel={
+                activeMonthEval?.approvedBy || matchingGradingRec?.approvedBy
+                  ? `Approved & Locked by ${activeMonthEval?.approvedBy || matchingGradingRec?.approvedBy}.`
+                  : undefined
+              }
+              onSaveMonthlyEvaluation={handleSaveMonthlyEvaluationFromMatrix}
             />
           </div>
         }
@@ -1183,7 +1624,7 @@ export default function ConsultantPerformanceKpiWidget({
                 <div className="flex items-center gap-2">
                   <Settings2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                   <h4 className="text-base font-bold text-slate-900 dark:text-white">
-                    {isMasterAdminRole && !isReadonly
+                    {isMasterAdminRole && !effectiveReadonly
                       ? 'Consultant Evaluation Criteria & Target SLA Weights'
                       : 'Consultant Evaluation Criteria & Target SLA Weights (Contract Benchmark)'}
                   </h4>
@@ -1197,7 +1638,7 @@ export default function ConsultantPerformanceKpiWidget({
               </div>
 
               <p className="text-xs text-slate-500">
-                {isMasterAdminRole && !isReadonly
+                {isMasterAdminRole && !effectiveReadonly
                   ? 'Configure baseline response deadlines (in calendar days) and percentage weight distribution for consultant evaluation. The sum of all weights should equal 100%.'
                   : 'Official contract response deadlines (in calendar days) and percentage weight distribution for consultant evaluation benchmarked across PMBOK project supervision domains.'}
               </p>
@@ -1232,7 +1673,7 @@ export default function ConsultantPerformanceKpiWidget({
                         type="number"
                         min="1"
                         max="90"
-                        disabled={!isMasterAdminRole || isReadonly}
+                        disabled={!isMasterAdminRole || effectiveReadonly}
                         value={crit.targetDays}
                         onChange={(e) => {
                           const val = parseInt(e.target.value) || 1;
@@ -1241,7 +1682,7 @@ export default function ConsultantPerformanceKpiWidget({
                           setEditCriteriaForm(updated);
                         }}
                         className={`w-14 px-1.5 py-1 text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs ${
-                          !isMasterAdminRole || isReadonly ? 'opacity-70 cursor-not-allowed' : ''
+                          !isMasterAdminRole || effectiveReadonly ? 'opacity-70 cursor-not-allowed' : ''
                         }`}
                       />
                       <span className="text-slate-400 text-[10px]">days</span>
@@ -1253,7 +1694,7 @@ export default function ConsultantPerformanceKpiWidget({
                         type="number"
                         min="0"
                         max="100"
-                        disabled={!isMasterAdminRole || isReadonly}
+                        disabled={!isMasterAdminRole || effectiveReadonly}
                         value={crit.weightPct}
                         onChange={(e) => {
                           const val = parseInt(e.target.value) || 0;
@@ -1262,13 +1703,13 @@ export default function ConsultantPerformanceKpiWidget({
                           setEditCriteriaForm(updated);
                         }}
                         className={`w-14 px-1.5 py-1 text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs ${
-                          !isMasterAdminRole || isReadonly ? 'opacity-70 cursor-not-allowed' : ''
+                          !isMasterAdminRole || effectiveReadonly ? 'opacity-70 cursor-not-allowed' : ''
                         }`}
                       />
                       <span className="text-slate-400 text-[10px]">%</span>
                     </div>
 
-                    {isMasterAdminRole && !isReadonly && editCriteriaForm.length > 1 && (
+                    {isMasterAdminRole && !effectiveReadonly && editCriteriaForm.length > 1 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1284,7 +1725,7 @@ export default function ConsultantPerformanceKpiWidget({
                 ))}
 
                 {/* Add New Criterion Row (Master Admin Only) */}
-                {isMasterAdminRole && !isReadonly && (
+                {isMasterAdminRole && !effectiveReadonly && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                     <div className="text-[11px] font-bold text-slate-500">Add Custom Submittal Type:</div>
                     <div className="flex items-center gap-2">
@@ -1352,12 +1793,13 @@ export default function ConsultantPerformanceKpiWidget({
                   onClick={() => setIsTargetSettingsOpen(false)}
                   className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
                 >
-                  {isMasterAdminRole && !isReadonly ? 'Cancel' : 'Close'}
+                  {isMasterAdminRole && !effectiveReadonly ? 'Cancel' : 'Close'}
                 </button>
-                {isMasterAdminRole && !isReadonly && (
+                {isMasterAdminRole && !effectiveReadonly && (
                   <button
                     type="button"
                     onClick={() => {
+                      if (effectiveReadonly) return;
                       const updatedOverrides: Record<string, number> = {};
                       editCriteriaForm.forEach(c => {
                         updatedOverrides[c.name] = c.targetDays;

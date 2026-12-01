@@ -5,9 +5,9 @@ import {
   ProgressPlan, 
   ProgressPlanHistoryItem, 
   PlanSet, 
-  formatAccounting,
-  isMasterAdminOnly
+  formatAccounting
 } from '../types';
+import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 import { getProgressHealth } from '../lib/healthUtils';
 import { 
   TrendingUp, 
@@ -133,27 +133,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   // 1. Initial State Resolution
   const totalLength = project.lengthKm || 65.0;
 
-  const isMasterAdmin = Boolean(
-    isMasterAdminOnly(currentUser) ||
-    currentUser?.role === 'master_admin' || 
-    currentUser?.role === 'admin' || 
-    currentUser?.username === 'proj_1781786415663' ||
-    (currentUser?.username && currentUser.username.toLowerCase().includes('ersido')) ||
-    (currentUser?.username && currentUser.username.toLowerCase().includes('admin') && currentUser?.role !== 'directorate_admin' && currentUser?.role !== 'pmo_admin' && currentUser?.role !== 'cpm_admin')
-  );
+  const isMasterAdmin = isStrictMasterAdmin(currentUser);
+  const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
 
-  const isDirectorateAdmin = Boolean(
-    isMasterAdmin ||
-    currentUser?.role === 'directorate_admin' ||
-    (currentUser?.role && currentUser.role.includes('directorate'))
-  );
-
-  // Deletion permission check: Directorate admin, Master admin, and CPM admin only
+  // Deletion permission check: Directorate admin, Master admin, and CPM admin only (unlocked records only)
   const canDeleteHistory = Boolean(
     isMasterAdmin || 
+    isDirectorateAdmin ||
     currentUser?.role === 'cpm_admin' || 
-    currentUser?.role === 'directorate_admin' ||
-    (currentUser?.role && (currentUser.role.includes('admin') || currentUser.role.includes('directorate') || currentUser.role.includes('cpm')))
+    (currentUser?.role && (currentUser.role.includes('admin') || currentUser.role.includes('cpm')))
   );
 
   // Selected Category filter / view
@@ -301,7 +289,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     const efySig = JSON.stringify(project.efyPlans || {});
     const periodKey = `${project.id}::${monthLabel}::${efyLabel}`;
 
-    if (!autoSyncEfy || (isActiveMonthLocked && !isMasterAdmin)) {
+    if (!autoSyncEfy || isActiveMonthLocked) {
       prevPeriodLinkedRef.current = { key: periodKey, linked: linkedEfy };
       return;
     }
@@ -334,7 +322,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         merged.era.todate !== prev.era.todate;
       return changed ? merged : prev;
     });
-  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, isMasterAdmin, totalLength]);
+  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength]);
 
   // Modal State for Editing / Adding Previous Milestone Record
   const [editingItem, setEditingItem] = useState<ProgressPlanHistoryItem | null>(null);
@@ -485,8 +473,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
     const existingTarget = existing.find(h => h.id === snapshotId || h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase());
 
-    if (existingTarget?.isLocked && !isMasterAdmin) {
-      alert(`Unauthorized: The monthly record for "${existingTarget.monthLabel}" has been validated and locked by Directorate Admin. Modifications or overwriting can only be made or reverted by Master Admin.`);
+    if (existingTarget?.isLocked) {
+      alert(`Locked Record: The monthly record for "${existingTarget.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it before any changes can be saved.`);
       return;
     }
 
@@ -553,8 +541,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   // Explicit pull from Monthly Cumulative EFY Physical Plan into active Monthly Status Report
   const handlePullFromEfyPlan = (includeTodate = false) => {
-    if (isActiveMonthLocked && !isMasterAdmin) {
-      alert(`Unauthorized: The monthly record for "${monthLabel}" is locked by Directorate Admin.`);
+    if (isActiveMonthLocked) {
+      alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
       return;
     }
     if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData) {
@@ -578,7 +566,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       progressPlanLabels: { monthLabel, quarterLabel, efyLabel }
     };
 
-    if (matchIdx >= 0 && (!existing[matchIdx].isLocked || isMasterAdmin)) {
+    if (matchIdx >= 0 && !existing[matchIdx].isLocked) {
       const updatedHistory = existing.map((h, i) =>
         i === matchIdx
           ? {
@@ -611,8 +599,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   // Explicit push of current month Contractor & ERA targets into Monthly Cumulative EFY Physical Plan
   const handlePushToEfyPlan = () => {
-    if (isActiveMonthLocked && !isMasterAdmin) {
-      alert(`Unauthorized: The monthly record for "${monthLabel}" is locked by Directorate Admin.`);
+    if (isActiveMonthLocked) {
+      alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
       return;
     }
     const { nextEfyPlans, slot } = buildEfyPlansFromProgressPlan(
@@ -639,30 +627,34 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
     if (isCurrentlyLocked) {
       if (!isMasterAdmin) {
-        alert(`Unauthorized: Monthly record for "${item.monthLabel}" is approved and locked. Only Master Admin is authorized to unlock or revert this record.`);
+        alert(`Unauthorized: Monthly record for "${item.monthLabel}" is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`);
         return;
       }
-      if (!window.confirm(`Revert and unlock monthly record for "${item.monthLabel}"? This will allow edits by authorized personnel.`)) {
+      if (!window.confirm(`Unlock monthly record for "${item.monthLabel}"? This will allow authorized personnel to edit it until Directorate Admin re-approves and locks it.`)) {
         return;
       }
     } else {
       if (!isDirectorateAdmin) {
-        alert('Unauthorized: Approving and locking monthly records is restricted to Directorate Admin and Master Admin only.');
+        alert('Unauthorized: Approving and locking monthly records is restricted exclusively to Directorate Admin.');
         return;
       }
-      if (!window.confirm(`Approve & Lock monthly record for "${item.monthLabel}"? Once locked, modification and deletion will be restricted to Master Admin only.`)) {
+      if (!window.confirm(`Approve & Lock monthly record for "${item.monthLabel}"? Once locked, it will be read-only for all users (including Master Admin) until Master Admin explicitly unlocks it.`)) {
         return;
       }
     }
 
+    const nowIso = new Date().toISOString();
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || (isCurrentlyLocked ? 'Master Admin' : 'Directorate Admin');
     const updatedItem: ProgressPlanHistoryItem = {
       ...item,
       isLocked: !isCurrentlyLocked,
       approvedByDirectorate: !isCurrentlyLocked,
-      approvedAt: !isCurrentlyLocked ? new Date().toISOString() : undefined,
-      approvedBy: !isCurrentlyLocked ? (currentUser?.name || currentUser?.username || 'Directorate Admin') : undefined,
-      lockedAt: !isCurrentlyLocked ? new Date().toISOString() : undefined,
-      lockedBy: !isCurrentlyLocked ? (currentUser?.name || currentUser?.username || 'Directorate Admin') : undefined
+      approvedAt: !isCurrentlyLocked ? nowIso : undefined,
+      approvedBy: !isCurrentlyLocked ? actorName : undefined,
+      lockedAt: !isCurrentlyLocked ? nowIso : undefined,
+      lockedBy: !isCurrentlyLocked ? actorName : undefined,
+      unlockedAt: isCurrentlyLocked ? nowIso : undefined,
+      unlockedBy: isCurrentlyLocked ? actorName : undefined
     };
 
     const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
@@ -673,19 +665,19 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
     } catch {}
 
-    onUpdateProject({ progressPlanHistory: sortedHistory }, !isCurrentlyLocked ? `Approved & Locked monthly record for ${item.monthLabel}` : `Unlocked monthly record for ${item.monthLabel}`);
-    setSaveSuccessMsg(!isCurrentlyLocked ? `Monthly record for "${item.monthLabel}" officially approved & locked!` : `Monthly record for "${item.monthLabel}" unlocked by Master Admin.`);
+    onUpdateProject({ progressPlanHistory: sortedHistory }, !isCurrentlyLocked ? `Approved & Locked monthly status report for ${item.monthLabel} (${actorName})` : `Unlocked monthly status report for ${item.monthLabel} (${actorName})`);
+    setSaveSuccessMsg(!isCurrentlyLocked ? `Monthly record for "${item.monthLabel}" approved & locked by Directorate Admin!` : `Monthly record for "${item.monthLabel}" unlocked by Master Admin.`);
     setTimeout(() => setSaveSuccessMsg(null), 3000);
   };
 
-  // Delete an archived record (Directorate admin, Master admin, and CPM admin only)
+  // Delete an archived record (Directorate admin, Master admin, and CPM admin only, when unlocked)
   const handleDeleteSnapshot = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
     const target = existing.find(h => h.id === id);
 
-    if (target?.isLocked && !isMasterAdmin) {
-      alert(`Unauthorized: Monthly record for "${target?.monthLabel || id}" is approved and locked by Directorate Admin. Modifications and deletions are restricted to Master Admin only.`);
+    if (target?.isLocked) {
+      alert(`Locked Record: Monthly record for "${target?.monthLabel || id}" is approved and locked by Directorate Admin. Master Admin must unlock it before it can be deleted.`);
       return;
     }
 
@@ -707,8 +699,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   // Delete all history records from this project (Directorate admin, Master admin, and CPM admin only)
   const handleClearThisProjectHistory = () => {
     const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
-    if (existing.some(h => h.isLocked) && !isMasterAdmin) {
-      alert('Unauthorized: One or more elapsed month records are approved and locked by Directorate Admin. Deleting or clearing locked records is restricted exclusively to Master Admin.');
+    if (existing.some(h => h.isLocked)) {
+      alert('Locked Records Present: One or more elapsed month records are approved and locked by Directorate Admin. Master Admin must unlock locked records before clearing project history.');
       return;
     }
 
@@ -752,10 +744,6 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   // Open Edit Modal
   const handleOpenEditModal = (item: ProgressPlanHistoryItem, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (item.isLocked && !isMasterAdmin) {
-      alert(`Unauthorized: Monthly record for "${item.monthLabel}" is approved and locked by Directorate Admin. Modifications are restricted to Master Admin only.`);
-      return;
-    }
     setEditingItem({ ...item });
     setModalMode('edit');
     setIsModalOpen(true);
@@ -808,8 +796,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   const handleSaveModalUpdates = () => {
     if (!editingItem) return;
 
-    if (editingItem.isLocked && !isMasterAdmin) {
-      alert(`Unauthorized: Monthly record for "${editingItem.monthLabel}" is approved and locked by Directorate Admin. Modifications are restricted to Master Admin only.`);
+    const existingAll = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existingSameMonth = existingAll.find(
+      h => h.id === editingItem.id || h.monthLabel.trim().toLowerCase() === editingItem.monthLabel.trim().toLowerCase()
+    );
+    if (editingItem.isLocked || existingSameMonth?.isLocked) {
+      alert(`Locked Record: Monthly record for "${editingItem.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first before saving edits.`);
       return;
     }
 
@@ -872,7 +864,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       setActivePlan(projectUpdates.progressPlan);
     }
 
-    if (autoSyncEfy && (!updatedItem.isLocked || isMasterAdmin)) {
+    if (autoSyncEfy && !updatedItem.isLocked) {
       const { nextEfyPlans } = buildEfyPlansFromProgressPlan(
         project.efyPlans,
         updatedItem.monthLabel,
@@ -1012,31 +1004,22 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
         {/* Active Period Lock Status Alert / Administrative Action Banner */}
         {isActiveMonthLocked && (
-          <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-            isMasterAdmin 
-              ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200' 
-              : 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200'
-          }`}>
+          <div className="p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200">
             <div className="flex items-start sm:items-center gap-3">
-              <div className={`p-2.5 rounded-xl shrink-0 ${isMasterAdmin ? 'bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100' : 'bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100'}`}>
+              <div className="p-2.5 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100">
                 <Lock className="w-5 h-5" />
               </div>
               <div>
-                <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2">
-                  <span>Monthly Record Validated & Locked ({monthLabel})</span>
+                <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2 flex-wrap">
+                  <span>Monthly Record Approved &amp; Locked ({monthLabel})</span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">
-                    Locked by Directorate Admin
+                    Directorate Admin Approved &amp; Locked
                   </span>
-                  {isMasterAdmin && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-600 text-white font-bold">
-                      Master Admin Override Active
-                    </span>
-                  )}
                 </div>
                 <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
                   {isMasterAdmin 
-                    ? 'This record has been officially approved and locked by Directorate Admin. As Master Admin, you have exclusive privilege to edit values, delete, or revert this lock.' 
-                    : 'This monthly record has been officially validated and locked by Directorate Admin. All fields and historical snapshots are locked against modifications and deletions. Only Master Admin can revert changes.'}
+                    ? 'This monthly record is approved and locked by Directorate Admin (Read-Only). As Master Admin, you may click Unlock Record to reopen it for modifications.' 
+                    : 'This monthly record has been approved and locked by Directorate Admin. All fields and historical snapshots are read-only for all roles until unlocked by Master Admin.'}
                   {activeRecordMatch?.approvedAt && (
                     <span className="ml-1 text-[10px] font-semibold opacity-75">
                       • Locked on {new Date(activeRecordMatch.approvedAt).toLocaleDateString()} {activeRecordMatch.approvedBy ? `by ${activeRecordMatch.approvedBy}` : ''}
@@ -1051,10 +1034,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 type="button"
                 onClick={(e) => handleToggleLockAndApproveRecord(activeRecordMatch, e)}
                 className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 shrink-0 transition cursor-pointer shadow-xs"
-                title="Revert lock for this monthly record (Master Admin only)"
+                title="Master Admin: Unlock this monthly record for edits"
               >
                 <Unlock className="w-4 h-4" />
-                <span>Revert / Unlock Record</span>
+                <span>Unlock Record (Master Admin)</span>
               </button>
             )}
           </div>
@@ -1093,10 +1076,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <input
               type="text"
               value={monthLabel}
-              disabled={isActiveMonthLocked && !isMasterAdmin}
+              disabled={isActiveMonthLocked}
               onChange={(e) => setMonthLabel(e.target.value)}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
               }`}
               placeholder="e.g. Sep '24"
             />
@@ -1106,10 +1089,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <input
               type="text"
               value={quarterLabel}
-              disabled={isActiveMonthLocked && !isMasterAdmin}
+              disabled={isActiveMonthLocked}
               onChange={(e) => setQuarterLabel(e.target.value)}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
               }`}
               placeholder="e.g. July 2024-September 2024"
             />
@@ -1119,10 +1102,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <input
               type="text"
               value={efyLabel}
-              disabled={isActiveMonthLocked && !isMasterAdmin}
+              disabled={isActiveMonthLocked}
               onChange={(e) => setEfyLabel(e.target.value)}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
               }`}
               placeholder="e.g. EFY 2017"
             />
@@ -1181,7 +1164,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <button
               type="button"
               onClick={() => handlePullFromEfyPlan(false)}
-              disabled={(isActiveMonthLocked && !isMasterAdmin) || (!linkedEfy.hasContractorData && !linkedEfy.hasEraData)}
+              disabled={(isActiveMonthLocked) || (!linkedEfy.hasContractorData && !linkedEfy.hasEraData)}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-blue-600 hover:text-white border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
               title={`Pull Contractor & ERA Month (${linkedEfy.slot.gregorianMonthLabel}), Quarter-to-date (${linkedEfy.slot.quarterRangeLabel}), and EFY-to-date (${linkedEfy.slot.efyRangeLabel}) sums from EFY Physical Plan`}
             >
@@ -1192,7 +1175,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <button
               type="button"
               onClick={handlePushToEfyPlan}
-              disabled={isActiveMonthLocked && !isMasterAdmin}
+              disabled={isActiveMonthLocked}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-2xs"
               title={`Push Contractor (${activePlan.contractor.month.toFixed(2)} Km) & ERA (${activePlan.era.month.toFixed(2)} Km) to ${linkedEfy.slot.efyYear} EFY Physical Plan (${linkedEfy.slot.gregorianMonthLabel})`}
             >
@@ -1265,10 +1248,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.contractor.month}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => handleActiveMonthInputChange('contractor', parseFloat(e.target.value) || 0)}
                       className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.contractor.month)}</div>
@@ -1278,13 +1261,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.contractor.quarter}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         contractor: { ...activePlan.contractor, quarter: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.contractor.quarter)}</div>
@@ -1294,13 +1277,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.contractor.efy}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         contractor: { ...activePlan.contractor, efy: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.contractor.efy)}</div>
@@ -1311,13 +1294,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       step="0.01"
                       max={totalLength}
                       value={activePlan.contractor.todate}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-blue-100/50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 rounded-lg font-black text-sm text-blue-900 dark:text-blue-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-blue-600 dark:text-blue-400 mt-1 font-bold">
@@ -1348,10 +1331,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.era.month}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => handleActiveMonthInputChange('era', parseFloat(e.target.value) || 0)}
                       className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.era.month)}</div>
@@ -1361,13 +1344,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.era.quarter}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         era: { ...activePlan.era, quarter: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.era.quarter)}</div>
@@ -1377,13 +1360,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.era.efy}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         era: { ...activePlan.era, efy: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.era.efy)}</div>
@@ -1394,13 +1377,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       step="0.01"
                       max={totalLength}
                       value={activePlan.era.todate}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-emerald-100/50 dark:bg-emerald-900/30 border border-emerald-300 dark:border-emerald-700 rounded-lg font-black text-sm text-emerald-900 dark:text-emerald-100 ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 font-bold">
@@ -1423,13 +1406,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.actual.month}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         actual: { ...activePlan.actual, month: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-bold">{toPct(activePlan.actual.month)}</div>
@@ -1439,13 +1422,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.actual.quarter}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         actual: { ...activePlan.actual, quarter: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-bold">{toPct(activePlan.actual.quarter)}</div>
@@ -1455,13 +1438,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       type="number"
                       step="0.01"
                       value={activePlan.actual.efy}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         actual: { ...activePlan.actual, efy: parseFloat(e.target.value) || 0 }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-bold">{toPct(activePlan.actual.efy)}</div>
@@ -1472,13 +1455,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       step="0.01"
                       max={totalLength}
                       value={activePlan.actual.todate}
-                      disabled={isActiveMonthLocked && !isMasterAdmin}
+                      disabled={isActiveMonthLocked}
                       onChange={(e) => setActivePlan({
                         ...activePlan,
                         actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
                       })}
                       className={`w-24 text-center px-2 py-1 bg-indigo-600 text-white border-2 border-indigo-700 rounded-lg font-black text-sm shadow-xs ${
-                        isActiveMonthLocked && !isMasterAdmin ? 'cursor-not-allowed opacity-70' : ''
+                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
                     />
                     <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-black">
@@ -1656,16 +1639,16 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
           <button
             onClick={handleSaveActiveToSnapshot}
-            disabled={isActiveMonthLocked && !isMasterAdmin}
+            disabled={isActiveMonthLocked}
             className={`w-full py-3 px-4 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm transition ${
-              isActiveMonthLocked && !isMasterAdmin
+              isActiveMonthLocked
                 ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed border border-slate-300 dark:border-slate-700'
                 : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white cursor-pointer'
             }`}
-            title={isActiveMonthLocked && !isMasterAdmin ? 'Locked by Directorate Admin - Only Master Admin can modify or revert' : undefined}
+            title={isActiveMonthLocked ? 'Locked by Directorate Admin - Only Master Admin can modify or revert' : undefined}
           >
-            {isActiveMonthLocked && !isMasterAdmin ? <Lock className="w-4 h-4 text-slate-400" /> : <Save className="w-4 h-4" />}
-            <span>{isActiveMonthLocked && !isMasterAdmin ? `Locked Against Modification (${monthLabel})` : `Save & Update to ${monthLabel}`}</span>
+            {isActiveMonthLocked ? <Lock className="w-4 h-4 text-slate-400" /> : <Save className="w-4 h-4" />}
+            <span>{isActiveMonthLocked ? `Locked Against Modification (${monthLabel})` : `Save & Update to ${monthLabel}`}</span>
           </button>
         </section>
 
@@ -1869,8 +1852,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={isActiveMonthLocked}
                         onClick={handleSaveActiveToSnapshot}
-                        className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 transition cursor-pointer"
+                        className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide flex items-center gap-2 transition ${
+                          isActiveMonthLocked
+                            ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
+                            : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white cursor-pointer'
+                        }`}
                       >
                         <Save className="w-4 h-4" />
                         <span>Save Current Active Period ({monthLabel})</span>
@@ -2017,13 +2005,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           <button
                             type="button"
                             onClick={(e) => handleOpenEditModal(item, e)}
-                            disabled={item.isLocked && !isMasterAdmin}
+                            disabled={item.isLocked}
                             className={`p-1.5 rounded-lg transition ${
-                              item.isLocked && !isMasterAdmin
+                              item.isLocked
                                 ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
                                 : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer'
                             }`}
-                            title={item.isLocked && !isMasterAdmin ? 'Locked by Directorate Admin (Master Admin only)' : 'Edit archived record'}
+                            title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Edit archived record'}
                           >
                             <Edit className="w-3.5 h-3.5" />
                           </button>
@@ -2032,13 +2020,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                             <button
                               type="button"
                               onClick={(e) => handleDeleteSnapshot(item.id, e)}
-                              disabled={item.isLocked && !isMasterAdmin}
+                              disabled={item.isLocked}
                               className={`p-1.5 rounded-lg transition ${
-                                item.isLocked && !isMasterAdmin
+                                item.isLocked
                                   ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
                                   : 'bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 cursor-pointer'
                               }`}
-                              title={item.isLocked && !isMasterAdmin ? 'Locked by Directorate Admin (Master Admin only)' : 'Delete snapshot (Directorate admin, Master admin, and CPM admin only)'}
+                              title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Delete snapshot (Directorate admin, Master admin, and CPM admin only)'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2184,13 +2172,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         <button
                           type="button"
                           onClick={(e) => handleOpenEditModal(item, e)}
-                          disabled={item.isLocked && !isMasterAdmin}
+                          disabled={item.isLocked}
                           className={`p-1.5 rounded-lg transition ${
-                            item.isLocked && !isMasterAdmin
+                            item.isLocked
                               ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
                               : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer'
                           }`}
-                          title={item.isLocked && !isMasterAdmin ? 'Locked by Directorate Admin (Master Admin only)' : 'Edit archived record'}
+                          title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Edit archived record'}
                         >
                           <Edit className="w-3.5 h-3.5" />
                         </button>
@@ -2199,13 +2187,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           <button
                             type="button"
                             onClick={(e) => handleDeleteSnapshot(item.id, e)}
-                            disabled={item.isLocked && !isMasterAdmin}
+                            disabled={item.isLocked}
                             className={`p-1.5 rounded-lg transition ${
-                              item.isLocked && !isMasterAdmin
+                              item.isLocked
                                 ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
                                 : 'bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 cursor-pointer'
                             }`}
-                            title={item.isLocked && !isMasterAdmin ? 'Locked by Directorate Admin (Master Admin only)' : 'Delete snapshot (Directorate admin, Master admin, and CPM admin only)'}
+                            title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Delete snapshot (Directorate admin, Master admin, and CPM admin only)'}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -2269,31 +2257,22 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
             {/* Locked Milestone Notification Banner */}
             {editingItem.isLocked && (
-              <div className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-                isMasterAdmin 
-                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200' 
-                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200'
-              }`}>
+              <div className="p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200">
                 <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-xl shrink-0 ${isMasterAdmin ? 'bg-amber-200 dark:bg-amber-800 text-amber-900' : 'bg-rose-200 dark:bg-rose-800 text-rose-900'}`}>
+                  <div className="p-2 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900">
                     <Lock className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2">
-                      <span>Monthly Record Validated & Locked</span>
+                    <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2 flex-wrap">
+                      <span>Monthly Record Approved &amp; Locked</span>
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">
                         Directorate Admin Lock
                       </span>
-                      {isMasterAdmin && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-600 text-white font-bold">
-                          Master Admin Override
-                        </span>
-                      )}
                     </div>
                     <div className="text-[11px] opacity-90 mt-0.5">
                       {isMasterAdmin 
-                        ? 'Master Admin privilege is active. You can edit values directly or revert this lock.' 
-                        : 'This milestone record has been locked by Directorate Admin. Modifications and deletions are restricted exclusively to Master Admin.'}
+                        ? 'This record is locked (Read-Only). Click Unlock Record to reopen this month for editing.' 
+                        : 'This milestone record has been approved and locked by Directorate Admin. Master Admin must unlock it before edits are permitted.'}
                       {editingItem.approvedAt && (
                         <span className="ml-1 opacity-75">
                           (Locked on {new Date(editingItem.approvedAt).toLocaleDateString()}{editingItem.approvedBy ? ` by ${editingItem.approvedBy}` : ''})
@@ -2307,23 +2286,36 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm(`Revert and unlock milestone record for "${editingItem.monthLabel}"?`)) {
-                        setEditingItem({
-                          ...editingItem,
-                          isLocked: false,
-                          approvedByDirectorate: false,
-                          approvedAt: undefined,
-                          approvedBy: undefined,
-                          lockedAt: undefined,
-                          lockedBy: undefined
-                        });
-                      }
+                      if (!window.confirm(`Unlock monthly record for "${editingItem.monthLabel}"?`)) return;
+                      const nowIso = new Date().toISOString();
+                      const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || 'Master Admin';
+                      const unlockedDraft: ProgressPlanHistoryItem = {
+                        ...editingItem,
+                        isLocked: false,
+                        approvedByDirectorate: false,
+                        approvedAt: undefined,
+                        approvedBy: undefined,
+                        lockedAt: undefined,
+                        lockedBy: undefined,
+                        unlockedAt: nowIso,
+                        unlockedBy: actorName
+                      };
+                      const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+                      const updatedHistory = existing.map(h => h.id === editingItem.id ? unlockedDraft : h);
+                      const sortedHistory = sortProgressPlanHistoryDescending(updatedHistory);
+                      try {
+                        localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
+                      } catch {}
+                      onUpdateProject({ progressPlanHistory: sortedHistory }, `Unlocked monthly status report for ${editingItem.monthLabel} (${actorName})`);
+                      setEditingItem(unlockedDraft);
+                      setSaveSuccessMsg(`Monthly record for "${editingItem.monthLabel}" unlocked by Master Admin.`);
+                      setTimeout(() => setSaveSuccessMsg(null), 3000);
                     }}
                     className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-1.5 shrink-0 transition cursor-pointer shadow-xs"
-                    title="Revert lock for this record (Master Admin privilege)"
+                    title="Master Admin: Unlock this record to enable editing"
                   >
                     <Unlock className="w-3.5 h-3.5" />
-                    <span>Revert Lock</span>
+                    <span>Unlock Record</span>
                   </button>
                 )}
               </div>
@@ -2342,7 +2334,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   </span>
                   <button
                     type="button"
-                    disabled={editingItem.isLocked && !isMasterAdmin}
+                    disabled={editingItem.isLocked}
                     onClick={() => {
                       const decrActual = Math.max(0, Number((activePlan.actual.todate - 1.0).toFixed(2)));
                       const decrContr = Math.max(0, Number((activePlan.contractor.todate - 1.5).toFixed(2)));
@@ -2404,11 +2396,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 <input
                   type="text"
                   value={editingItem.monthLabel}
-                  disabled={editingItem.isLocked && !isMasterAdmin}
+                  disabled={editingItem.isLocked}
                   onChange={(e) => setEditingItem({ ...editingItem, monthLabel: e.target.value })}
                   placeholder="e.g. Aug '24"
                   className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                    editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                   }`}
                 />
               </div>
@@ -2417,11 +2409,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 <input
                   type="text"
                   value={editingItem.quarterLabel || ''}
-                  disabled={editingItem.isLocked && !isMasterAdmin}
+                  disabled={editingItem.isLocked}
                   onChange={(e) => setEditingItem({ ...editingItem, quarterLabel: e.target.value })}
                   placeholder="e.g. July 2024-September 2024"
                   className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                    editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                   }`}
                 />
               </div>
@@ -2430,11 +2422,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 <input
                   type="text"
                   value={editingItem.efyLabel}
-                  disabled={editingItem.isLocked && !isMasterAdmin}
+                  disabled={editingItem.isLocked}
                   onChange={(e) => setEditingItem({ ...editingItem, efyLabel: e.target.value })}
                   placeholder="e.g. EFY 2017"
                   className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                    editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                   }`}
                 />
               </div>
@@ -2466,10 +2458,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.contractorMonth}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorMonth: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2478,10 +2470,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.contractorQuarter || 0}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorQuarter: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2490,10 +2482,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.contractorEfy}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorEfy: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2503,10 +2495,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         step="0.01"
                         max={totalLength}
                         value={editingItem.contractorTodate || 0}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorTodate: clampTodate(parseFloat(e.target.value) || 0) })}
                         className={`w-24 text-center px-2 py-1 border border-blue-300 dark:border-blue-700 rounded-lg text-xs font-bold text-blue-900 dark:text-blue-100 ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
                         }`}
                       />
                       <div className="text-[9px] mt-1 font-bold">
@@ -2532,10 +2524,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.eraMonth}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraMonth: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2544,10 +2536,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.eraQuarter || 0}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraQuarter: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2556,10 +2548,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.eraEfy}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraEfy: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2569,10 +2561,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         step="0.01"
                         max={totalLength}
                         value={editingItem.eraTodate || 0}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraTodate: clampTodate(parseFloat(e.target.value) || 0) })}
                         className={`w-24 text-center px-2 py-1 border border-emerald-300 dark:border-emerald-700 rounded-lg text-xs font-bold text-emerald-900 dark:text-emerald-100 ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
                         }`}
                       />
                       <div className="text-[9px] mt-1 font-bold">
@@ -2598,10 +2590,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.actualMonth}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, actualMonth: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2610,10 +2602,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.actualQuarter || 0}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, actualQuarter: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2622,10 +2614,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         type="number"
                         step="0.01"
                         value={editingItem.actualEfy}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, actualEfy: parseFloat(e.target.value) || 0 })}
                         className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
                         }`}
                       />
                     </td>
@@ -2635,7 +2627,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         step="0.01"
                         max={totalLength}
                         value={editingItem.actualTodate || 0}
-                        disabled={editingItem.isLocked && !isMasterAdmin}
+                        disabled={editingItem.isLocked}
                         onChange={(e) => {
                           const val = clampTodate(parseFloat(e.target.value) || 0);
                           setEditingItem({ 
@@ -2645,7 +2637,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           });
                         }}
                         className={`w-24 text-center px-2 py-1 rounded-lg text-xs font-black shadow-xs ${
-                          editingItem.isLocked && !isMasterAdmin ? 'bg-slate-400 text-slate-200 cursor-not-allowed opacity-75' : 'bg-indigo-600 text-white'
+                          editingItem.isLocked ? 'bg-slate-400 text-slate-200 cursor-not-allowed opacity-75' : 'bg-indigo-600 text-white'
                         }`}
                       />
                       <div className="text-[9px] mt-1 font-bold">
@@ -2694,15 +2686,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               <button
                 type="button"
                 onClick={handleSaveModalUpdates}
-                disabled={editingItem.isLocked && !isMasterAdmin}
+                disabled={editingItem.isLocked}
                 className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide shadow-xs transition flex items-center gap-1.5 ${
-                  editingItem.isLocked && !isMasterAdmin
+                  editingItem.isLocked
                     ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
                     : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white cursor-pointer'
                 }`}
               >
                 <Check className="w-4 h-4" />
-                <span>{editingItem.isLocked && !isMasterAdmin ? 'Locked Record (Master Admin Only)' : (modalMode === 'add_previous' ? 'Save Previous Milestone Record' : 'Save Updates')}</span>
+                <span>{editingItem.isLocked ? 'Locked Record (Master Admin Only)' : (modalMode === 'add_previous' ? 'Save Previous Milestone Record' : 'Save Updates')}</span>
               </button>
             </div>
           </div>
