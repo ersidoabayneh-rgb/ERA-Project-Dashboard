@@ -647,18 +647,7 @@ export function updateMonthlyWithProgress(
   const currentMonthKey = resolveCurrentMonthKey(project);
   const monthlyList = Array.isArray(project.monthly) ? [...project.monthly] : [];
 
-  // Validation: Dashboard Project Progress must be >= last value in the Actual column
-  const { lastValue, lastMonth } = getLastActualProgress(monthlyList, currentMonthKey);
-  if (lastValue !== null && newProgress < lastValue) {
-    return {
-      updatedMonthly: monthlyList,
-      action: 'noop',
-      monthKey: currentMonthKey,
-      lastActual: lastValue,
-      error: `The Project Progress value (${newProgress.toFixed(2)}%) must be greater than or equal to the last value in the Actual column of the monthly cumulative table (${lastValue.toFixed(2)}% in ${lastMonth}).`
-    };
-  }
-
+  // Accept new progress value directly without historical restriction when updated from Progress Comparisons or direct entry
   const existingIndex = monthlyList.findIndex(m => isSameMonth(m.month, currentMonthKey));
   const action = existingIndex !== -1 ? 'edited' : 'added';
 
@@ -668,7 +657,7 @@ export function updateMonthlyWithProgress(
     updatedMonthly,
     action,
     monthKey: currentMonthKey,
-    lastActual: lastValue
+    lastActual: newProgress
   };
 }
 
