@@ -1,5 +1,10 @@
 import { EfyAnnualLayerPlan, ProgressPlan, ProgressPlanHistoryItem, Project } from '../types';
-import { parseMonthKey, parseProgressPlanMonthRank, sortProgressPlanHistoryDescending } from './monthlySync';
+import {
+  getCanonicalProgressPlanMonthKey,
+  parseMonthKey,
+  parseProgressPlanMonthRank,
+  sortProgressPlanHistoryDescending
+} from './monthlySync';
 
 export const EFY_MONTH_SHORT = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
 
@@ -32,8 +37,10 @@ export interface LinkedEfyMetricsResult {
   hasYearPlan: boolean;
   hasContractorData: boolean;
   hasEraData: boolean;
+  hasActualData: boolean;
   contractor: LinkedEfySeriesValues;
   era: LinkedEfySeriesValues;
+  actual: LinkedEfySeriesValues;
 }
 
 function round2(n: number): number {
@@ -70,6 +77,7 @@ export function normalizeEfyYearPlan(
     efyYear,
     physicalContractorPlan: normalize12(raw?.physicalContractorPlan),
     physicalEraPlan: normalize12(raw?.physicalEraPlan),
+    physicalActual: normalize12(raw?.physicalActual),
     subBasePlan: normalize12(raw?.subBasePlan),
     subBaseActual: normalize12(raw?.subBaseActual),
     baseCoursePlan: normalize12(raw?.baseCoursePlan),
@@ -156,7 +164,7 @@ export function clampTodateToProjectLength(val: number, maxLengthKm?: number): n
 function computeSeriesValuesForSlot(
   efyPlans: Record<string, EfyAnnualLayerPlan> | undefined,
   slot: EfyPeriodSlot,
-  field: 'physicalContractorPlan' | 'physicalEraPlan',
+  field: 'physicalContractorPlan' | 'physicalEraPlan' | 'physicalActual',
   maxLengthKm?: number
 ): LinkedEfySeriesValues {
   const yearPlan = efyPlans?.[slot.efyYear];
@@ -233,20 +241,65 @@ export function computeLinkedEfyMetrics(
   const yearPlan = efyPlans?.[slot.efyYear];
   const contractor = computeSeriesValuesForSlot(efyPlans, slot, 'physicalContractorPlan', maxLengthKm);
   const era = computeSeriesValuesForSlot(efyPlans, slot, 'physicalEraPlan', maxLengthKm);
+  const actual = computeSeriesValuesForSlot(efyPlans, slot, 'physicalActual', maxLengthKm);
 
   return {
     slot,
     hasYearPlan: Boolean(yearPlan),
     hasContractorData: contractor.month !== null || contractor.quarter !== null || contractor.efy !== null,
     hasEraData: era.month !== null || era.quarter !== null || era.efy !== null,
+    hasActualData: actual.month !== null || actual.quarter !== null || actual.efy !== null,
     contractor,
-    era
+    era,
+    actual
   };
+}
+
+function mergeSeriesTodate(
+  baseTodate: number,
+  baseMonth: number,
+  linkedSeries: LinkedEfySeriesValues,
+  prevLinkedSeries: LinkedEfySeriesValues | undefined,
+  includeTodate: boolean | undefined,
+  maxLen: number | undefined,
+  maxCapped: number | null
+): number {
+  if (includeTodate && linkedSeries.todate !== null) {
+    return clampTodateToProjectLength(linkedSeries.todate, maxLen);
+  }
+  if (linkedSeries.todate !== null) {
+    if (maxCapped !== null && baseTodate >= maxCapped) {
+      if (
+        prevLinkedSeries &&
+        prevLinkedSeries.todate !== null &&
+        prevLinkedSeries.todate >= maxCapped &&
+        linkedSeries.todate < prevLinkedSeries.todate
+      ) {
+        const delta = linkedSeries.todate - prevLinkedSeries.todate;
+        return clampTodateToProjectLength(baseTodate + delta, maxLen);
+      }
+      return maxCapped;
+    }
+    if (prevLinkedSeries && prevLinkedSeries.todate !== null) {
+      const delta = linkedSeries.todate - prevLinkedSeries.todate;
+      return clampTodateToProjectLength(baseTodate + delta, maxLen);
+    }
+    if (baseTodate === 0) {
+      return clampTodateToProjectLength(linkedSeries.todate, maxLen);
+    }
+    if (linkedSeries.month !== null) {
+      const delta = linkedSeries.month - (baseMonth || 0);
+      if (delta !== 0) {
+        return clampTodateToProjectLength(baseTodate + delta, maxLen);
+      }
+    }
+  }
+  return baseTodate;
 }
 
 /**
  * Builds an updated ProgressPlan object merging EFY Physical Plan numbers
- * into Contractor Program Schedule and ERA Approved Milestone Plan.
+ * into Contractor Program Schedule, ERA Approved Milestone Plan, and Actual Road Completed.
  * Preserves existing values when EFY Plan cells are null/empty.
  * Once cumulative reaches project length, keeps cumulative equal to project length.
  */
@@ -270,56 +323,41 @@ export function mergeLinkedEfyIntoProgressPlan(
   if (linked.contractor.month !== null) nextContractor.month = linked.contractor.month;
   if (linked.contractor.quarter !== null) nextContractor.quarter = linked.contractor.quarter;
   if (linked.contractor.efy !== null) nextContractor.efy = linked.contractor.efy;
-
-  if (options?.includeTodate && linked.contractor.todate !== null) {
-    nextContractor.todate = clampTodateToProjectLength(linked.contractor.todate, maxLen);
-  } else if (linked.contractor.todate !== null) {
-    if (maxCapped !== null && baseContractorTodate >= maxCapped) {
-      if (
-        prevLinked &&
-        prevLinked.contractor.todate !== null &&
-        prevLinked.contractor.todate >= maxCapped &&
-        linked.contractor.todate < prevLinked.contractor.todate
-      ) {
-        const delta = linked.contractor.todate - prevLinked.contractor.todate;
-        nextContractor.todate = clampTodateToProjectLength(baseContractorTodate + delta, maxLen);
-      } else {
-        nextContractor.todate = maxCapped;
-      }
-    } else if (prevLinked && prevLinked.contractor.todate !== null) {
-      const delta = linked.contractor.todate - prevLinked.contractor.todate;
-      nextContractor.todate = clampTodateToProjectLength(baseContractorTodate + delta, maxLen);
-    } else if (baseContractorTodate === 0) {
-      nextContractor.todate = clampTodateToProjectLength(linked.contractor.todate, maxLen);
-    }
-  }
+  nextContractor.todate = mergeSeriesTodate(
+    baseContractorTodate,
+    basePlan.contractor.month || 0,
+    linked.contractor,
+    prevLinked?.contractor,
+    options?.includeTodate,
+    maxLen,
+    maxCapped
+  );
 
   if (linked.era.month !== null) nextEra.month = linked.era.month;
   if (linked.era.quarter !== null) nextEra.quarter = linked.era.quarter;
   if (linked.era.efy !== null) nextEra.efy = linked.era.efy;
+  nextEra.todate = mergeSeriesTodate(
+    baseEraTodate,
+    basePlan.era.month || 0,
+    linked.era,
+    prevLinked?.era,
+    options?.includeTodate,
+    maxLen,
+    maxCapped
+  );
 
-  if (options?.includeTodate && linked.era.todate !== null) {
-    nextEra.todate = clampTodateToProjectLength(linked.era.todate, maxLen);
-  } else if (linked.era.todate !== null) {
-    if (maxCapped !== null && baseEraTodate >= maxCapped) {
-      if (
-        prevLinked &&
-        prevLinked.era.todate !== null &&
-        prevLinked.era.todate >= maxCapped &&
-        linked.era.todate < prevLinked.era.todate
-      ) {
-        const delta = linked.era.todate - prevLinked.era.todate;
-        nextEra.todate = clampTodateToProjectLength(baseEraTodate + delta, maxLen);
-      } else {
-        nextEra.todate = maxCapped;
-      }
-    } else if (prevLinked && prevLinked.era.todate !== null) {
-      const delta = linked.era.todate - prevLinked.era.todate;
-      nextEra.todate = clampTodateToProjectLength(baseEraTodate + delta, maxLen);
-    } else if (baseEraTodate === 0) {
-      nextEra.todate = clampTodateToProjectLength(linked.era.todate, maxLen);
-    }
-  }
+  if (linked.actual.month !== null) nextActual.month = linked.actual.month;
+  if (linked.actual.quarter !== null) nextActual.quarter = linked.actual.quarter;
+  if (linked.actual.efy !== null) nextActual.efy = linked.actual.efy;
+  nextActual.todate = mergeSeriesTodate(
+    baseActualTodate,
+    basePlan.actual.month || 0,
+    linked.actual,
+    prevLinked?.actual,
+    options?.includeTodate,
+    maxLen,
+    maxCapped
+  );
 
   return {
     contractor: nextContractor,
@@ -330,7 +368,7 @@ export function mergeLinkedEfyIntoProgressPlan(
 
 /**
  * Given an updated project.efyPlans map (edited on Monthly Cumulative page),
- * synchronizes project.progressPlan and matching unlocked ProgressPlanHistoryItems
+ * synchronizes project.progressPlan, physicalProgress, and matching unlocked ProgressPlanHistoryItems
  * so Progress Comparisons Monthly Status Report reflects the change immediately.
  */
 export function buildProjectUpdatesFromEfyPlans(
@@ -345,8 +383,11 @@ export function buildProjectUpdatesFromEfyPlans(
   const nextLinked = computeLinkedEfyMetrics(nextEfyPlans, activeMonth, activeEfy, maxLengthKm);
 
   const history = Array.isArray(project.progressPlanHistory) ? project.progressPlanHistory : [];
+  const activeMonthKey = getCanonicalProgressPlanMonthKey(activeMonth, activeEfy);
   const activeMatch = history.find(
-    h => h.monthLabel && h.monthLabel.trim().toLowerCase() === activeMonth.trim().toLowerCase()
+    h =>
+      (h.monthLabel && h.monthLabel.trim().toLowerCase() === activeMonth.trim().toLowerCase()) ||
+      getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeMonthKey
   );
   const isActiveLocked = Boolean(activeMatch?.isLocked);
 
@@ -363,10 +404,17 @@ export function buildProjectUpdatesFromEfyPlans(
       mergedPlan.era.month !== project.progressPlan.era.month ||
       mergedPlan.era.quarter !== project.progressPlan.era.quarter ||
       mergedPlan.era.efy !== project.progressPlan.era.efy ||
-      mergedPlan.era.todate !== project.progressPlan.era.todate;
+      mergedPlan.era.todate !== project.progressPlan.era.todate ||
+      mergedPlan.actual.month !== project.progressPlan.actual.month ||
+      mergedPlan.actual.quarter !== project.progressPlan.actual.quarter ||
+      mergedPlan.actual.efy !== project.progressPlan.actual.efy ||
+      mergedPlan.actual.todate !== project.progressPlan.actual.todate;
 
     if (changed) {
       updates.progressPlan = mergedPlan;
+      if (mergedPlan.actual.todate !== project.progressPlan.actual.todate && maxLengthKm > 0) {
+        updates.physicalProgress = round2((mergedPlan.actual.todate / maxLengthKm) * 100);
+      }
       hasAnyChange = true;
     }
   }
@@ -409,10 +457,18 @@ export function buildProjectUpdatesFromEfyPlans(
         mergedItemPlan.era.month !== item.eraMonth ||
         mergedItemPlan.era.quarter !== (item.eraQuarter || 0) ||
         mergedItemPlan.era.efy !== item.eraEfy ||
-        mergedItemPlan.era.todate !== (item.eraTodate || 0);
+        mergedItemPlan.era.todate !== (item.eraTodate || 0) ||
+        mergedItemPlan.actual.month !== item.actualMonth ||
+        mergedItemPlan.actual.quarter !== (item.actualQuarter || 0) ||
+        mergedItemPlan.actual.efy !== item.actualEfy ||
+        mergedItemPlan.actual.todate !== (item.actualTodate || 0);
 
       if (!itemDiff) return item;
       historyChanged = true;
+      const nextPhysProgress =
+        mergedItemPlan.actual.todate !== (item.actualTodate || 0) && maxLengthKm > 0
+          ? round2((mergedItemPlan.actual.todate / maxLengthKm) * 100)
+          : item.physicalProgress;
       return {
         ...item,
         contractorMonth: mergedItemPlan.contractor.month,
@@ -422,7 +478,12 @@ export function buildProjectUpdatesFromEfyPlans(
         eraMonth: mergedItemPlan.era.month,
         eraQuarter: mergedItemPlan.era.quarter,
         eraEfy: mergedItemPlan.era.efy,
-        eraTodate: mergedItemPlan.era.todate
+        eraTodate: mergedItemPlan.era.todate,
+        actualMonth: mergedItemPlan.actual.month,
+        actualQuarter: mergedItemPlan.actual.quarter,
+        actualEfy: mergedItemPlan.actual.efy,
+        actualTodate: mergedItemPlan.actual.todate,
+        physicalProgress: nextPhysProgress
       } as ProgressPlanHistoryItem;
     });
 
@@ -436,7 +497,43 @@ export function buildProjectUpdatesFromEfyPlans(
 }
 
 /**
- * Pushes Contractor Program Schedule & ERA Approved Milestone Plan monthly values
+ * Extracts all recorded Progress Comparisons Actual (Month Km) values mapped by EFY year & monthIndex (0..11)
+ * from project.progressPlanHistory and the active project.progressPlan.
+ */
+export function buildProgressComparisonsActualMap(
+  project: Project
+): Record<string, Record<number, number>> {
+  const result: Record<string, Record<number, number>> = {};
+
+  const setSlotVal = (monthLabel?: string, efyLabel?: string, val?: number) => {
+    if (!monthLabel || typeof val !== 'number' || !Number.isFinite(val) || val < 0) return;
+    if (/baseline plan/i.test(monthLabel)) return;
+    const slot = resolveEfySlot(monthLabel, efyLabel);
+    if (!result[slot.efyYear]) result[slot.efyYear] = {};
+    result[slot.efyYear][slot.monthIndex] = round3(val);
+  };
+
+  const history = Array.isArray(project.progressPlanHistory) ? project.progressPlanHistory : [];
+  // Apply oldest-to-newest so newer / authoritative records win if anything overlapped
+  for (let i = history.length - 1; i >= 0; i--) {
+    const item = history[i];
+    if (!item || item.id?.startsWith('efy_')) continue;
+    setSlotVal(item.monthLabel, item.efyLabel, Number(item.actualMonth));
+  }
+
+  if (project.progressPlanLabels?.monthLabel && project.progressPlan?.actual) {
+    setSlotVal(
+      project.progressPlanLabels.monthLabel,
+      project.progressPlanLabels.efyLabel,
+      Number(project.progressPlan.actual.month)
+    );
+  }
+
+  return result;
+}
+
+/**
+ * Pushes Contractor Program Schedule, ERA Approved Milestone Plan, and Actual Road Completed monthly values
  * from Progress Comparisons into project.efyPlans[slot.efyYear].
  */
 export function buildEfyPlansFromProgressPlan(
@@ -444,18 +541,23 @@ export function buildEfyPlansFromProgressPlan(
   monthLabel: string,
   efyLabel: string,
   contractorMonthKm: number,
-  eraMonthKm: number
+  eraMonthKm: number,
+  actualMonthKm?: number
 ): { nextEfyPlans: Record<string, EfyAnnualLayerPlan>; slot: EfyPeriodSlot } {
   const slot = resolveEfySlot(monthLabel, efyLabel);
   const currentYearPlan = normalizeEfyYearPlan(slot.efyYear, existingEfyPlans?.[slot.efyYear]);
 
   const nextContractorArr = [...currentYearPlan.physicalContractorPlan];
   const nextEraArr = [...currentYearPlan.physicalEraPlan];
+  const nextActualArr = [...normalize12(currentYearPlan.physicalActual)];
 
   nextContractorArr[slot.monthIndex] =
     Number.isFinite(contractorMonthKm) && contractorMonthKm >= 0 ? round3(contractorMonthKm) : null;
   nextEraArr[slot.monthIndex] =
     Number.isFinite(eraMonthKm) && eraMonthKm >= 0 ? round3(eraMonthKm) : null;
+  if (typeof actualMonthKm === 'number' && Number.isFinite(actualMonthKm) && actualMonthKm >= 0) {
+    nextActualArr[slot.monthIndex] = round3(actualMonthKm);
+  }
 
   const nextEfyPlans: Record<string, EfyAnnualLayerPlan> = {
     ...(existingEfyPlans || {}),
@@ -463,6 +565,7 @@ export function buildEfyPlansFromProgressPlan(
       ...currentYearPlan,
       physicalContractorPlan: nextContractorArr,
       physicalEraPlan: nextEraArr,
+      physicalActual: nextActualArr,
       updatedAt: new Date().toISOString()
     }
   };

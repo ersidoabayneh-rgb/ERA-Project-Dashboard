@@ -803,6 +803,7 @@ export interface EfyAnnualLayerPlan {
   efyYear: string;
   physicalContractorPlan: Array<number | null>; // 12 months (Jul..Jun)
   physicalEraPlan: Array<number | null>;        // 12 months (Jul..Jun)
+  physicalActual?: Array<number | null>;        // 12 months (Jul..Jun) - linked with Progress Comparisons Actual
   subBasePlan: Array<number | null>;            // 12 months (Jul..Jun)
   subBaseActual: Array<number | null>;          // 12 months (Jul..Jun)
   baseCoursePlan: Array<number | null>;         // 12 months (Jul..Jun)

@@ -3,6 +3,7 @@ import { CalendarRange, DownloadCloud, Link2, Plus, RefreshCw, RotateCcw } from 
 import { EfyAnnualLayerPlan, Project } from '../types';
 import {
   buildEfyPlansFromProgressPlan,
+  buildProgressComparisonsActualMap,
   createEmpty12,
   normalize12,
   normalizeEfyYearPlan,
@@ -14,6 +15,7 @@ const EFY_MONTH_SHORT = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb',
 type EfyPlanFieldKey =
   | 'physicalContractorPlan'
   | 'physicalEraPlan'
+  | 'physicalActual'
   | 'subBasePlan'
   | 'subBaseActual'
   | 'baseCoursePlan'
@@ -36,7 +38,8 @@ const EFY_PLAN_BLOCKS: EfyPlanBlockConfig[] = [
     titleSuffix: 'EFY Physical Plan',
     rows: [
       { field: 'physicalContractorPlan', label: 'Contractor Plan (Km)' },
-      { field: 'physicalEraPlan', label: 'ERA Plan (Km)' }
+      { field: 'physicalEraPlan', label: 'ERA Plan (Km)' },
+      { field: 'physicalActual', label: 'Actual (Km)' }
     ]
   },
   {
@@ -70,6 +73,7 @@ function createEmptyEfyPlan(efyYear: string): EfyAnnualLayerPlan {
     efyYear,
     physicalContractorPlan: createEmpty12(),
     physicalEraPlan: createEmpty12(),
+    physicalActual: createEmpty12(),
     subBasePlan: createEmpty12(),
     subBaseActual: createEmpty12(),
     baseCoursePlan: createEmpty12(),
@@ -190,10 +194,12 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   const [showAddYear, setShowAddYear] = useState<boolean>(false);
   const [customYearInput, setCustomYearInput] = useState<string>('');
   const [confirmClearYear, setConfirmClearYear] = useState<boolean>(false);
+  const [clearedActualCells, setClearedActualCells] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     setSelectedEfyYear(resolveInitialEfyYear(project));
     setConfirmClearYear(false);
+    setClearedActualCells(new Set());
   }, [project.id]);
 
   const activeProgressSlot = useMemo(
@@ -201,17 +207,37 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     [project.progressPlanLabels?.monthLabel, project.progressPlanLabels?.efyLabel]
   );
 
+  const progressActualMap = useMemo(
+    () => buildProgressComparisonsActualMap(project),
+    [project.progressPlanHistory, project.progressPlan, project.progressPlanLabels]
+  );
+
   const availableYears = useMemo(() => {
     const defaults = ['2015', '2016', '2017', '2018', '2019', '2020', '2021'];
     const existing = Object.keys(project.efyPlans || {}).filter(k => /^\d{4}$/.test(k));
-    const merged = Array.from(new Set([...defaults, ...existing, selectedEfyYear, activeProgressSlot.efyYear]));
+    const historyYears = Object.keys(progressActualMap).filter(k => /^\d{4}$/.test(k));
+    const merged = Array.from(new Set([...defaults, ...existing, ...historyYears, selectedEfyYear, activeProgressSlot.efyYear]));
     return merged.sort((a, b) => Number(a) - Number(b));
-  }, [project.efyPlans, selectedEfyYear, activeProgressSlot.efyYear]);
+  }, [project.efyPlans, progressActualMap, selectedEfyYear, activeProgressSlot.efyYear]);
 
   const activePlan = useMemo(
     () => normalizeEfyPlan(selectedEfyYear, project.efyPlans?.[selectedEfyYear]),
     [project.efyPlans, selectedEfyYear]
   );
+
+  const effectivePhysicalActual = useMemo(() => {
+    const stored = normalize12(activePlan.physicalActual);
+    const fallbackYear = progressActualMap[selectedEfyYear] || {};
+    return stored.map((val, idx) => {
+      if (typeof val === 'number') return val;
+      if (clearedActualCells.has(`${selectedEfyYear}::${idx}`)) return null;
+      const fb = fallbackYear[idx];
+      return typeof fb === 'number' ? fb : null;
+    });
+  }, [activePlan.physicalActual, progressActualMap, selectedEfyYear, clearedActualCells]);
+
+  const getRowValues = (field: EfyPlanFieldKey): Array<number | null> =>
+    field === 'physicalActual' ? effectivePhysicalActual : normalize12(activePlan[field]);
 
   const monthHeaders = useMemo(
     () => getEfyMonthHeaders(selectedEfyYear),
@@ -224,26 +250,71 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     const activeEfyLabel = project.progressPlanLabels?.efyLabel || `EFY ${activeProgressSlot.efyYear}`;
     const contractorMonth = Number(project.progressPlan?.contractor?.month ?? 0);
     const eraMonth = Number(project.progressPlan?.era?.month ?? 0);
+    const actualMonth = Number(project.progressPlan?.actual?.month ?? 0);
     const { nextEfyPlans, slot } = buildEfyPlansFromProgressPlan(
       project.efyPlans,
       activeMonthLabel,
       activeEfyLabel,
       contractorMonth,
-      eraMonth
+      eraMonth,
+      actualMonth
     );
+
+    // Backfill all recorded Progress Comparisons Actual months across EFY years
+    Object.entries(progressActualMap).forEach(([yrKey, monthMap]) => {
+      const normalizedYr = normalizeEfyYearPlan(yrKey, nextEfyPlans[yrKey]);
+      const actualArr = [...normalize12(normalizedYr.physicalActual)];
+      let yrChanged = false;
+      Object.entries(monthMap).forEach(([idxStr, val]) => {
+        const idx = Number(idxStr);
+        if (idx >= 0 && idx < 12 && typeof val === 'number' && Number.isFinite(val)) {
+          if (actualArr[idx] !== val) {
+            actualArr[idx] = val;
+            yrChanged = true;
+          }
+        }
+      });
+      if (yrChanged) {
+        nextEfyPlans[yrKey] = {
+          ...normalizedYr,
+          physicalActual: actualArr,
+          updatedAt: new Date().toISOString()
+        };
+      }
+    });
+
+    setClearedActualCells(new Set());
     setSelectedEfyYear(slot.efyYear);
     onSaveEfyPlans(
       nextEfyPlans,
-      `Synced ${slot.efyYear} EFY Physical Plan (${slot.gregorianMonthLabel}) from Progress Comparisons`
+      `Synced ${slot.efyYear} EFY Physical Plan (Contractor, ERA & Actual) from Progress Comparisons`
     );
   };
 
   const handleCellCommit = (field: EfyPlanFieldKey, monthIdx: number, nextVal: number | null) => {
     if (isReadonly || !onSaveEfyPlans) return;
-    const currentArr = normalize12(activePlan[field]);
-    if (currentArr[monthIdx] === nextVal) return;
 
-    const updatedArr = [...currentArr];
+    if (field === 'physicalActual') {
+      const cellKey = `${selectedEfyYear}::${monthIdx}`;
+      setClearedActualCells(prev => {
+        const next = new Set(prev);
+        if (nextVal === null) {
+          next.add(cellKey);
+        } else {
+          next.delete(cellKey);
+        }
+        return next;
+      });
+      const storedVal = normalize12(activePlan.physicalActual)[monthIdx];
+      if (storedVal === nextVal && nextVal !== null) return;
+      if (storedVal === null && nextVal === null && effectivePhysicalActual[monthIdx] === null) return;
+    }
+
+    const baseArr =
+      field === 'physicalActual' ? effectivePhysicalActual : normalize12(activePlan[field]);
+    if (field !== 'physicalActual' && baseArr[monthIdx] === nextVal) return;
+
+    const updatedArr = [...baseArr];
     updatedArr[monthIdx] = nextVal;
 
     const updatedYearPlan: EfyAnnualLayerPlan = {
@@ -293,7 +364,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     EFY_PLAN_BLOCKS.forEach(block => {
       lines.push(`"${selectedEfyYear} ${block.titleSuffix}",${monthHeaders.map(() => '').join(',')},`);
       block.rows.forEach(r => {
-        const vals = activePlan[r.field];
+        const vals = getRowValues(r.field);
         const sum = vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : 0), 0);
         const cells = vals.map(v => (typeof v === 'number' ? String(v) : ''));
         lines.push(`"${r.label}",${cells.join(',')},${sum.toFixed(2)}`);
@@ -312,9 +383,9 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
 
   const hasAnyValueInYear = useMemo(() => {
     return EFY_PLAN_BLOCKS.some(b =>
-      b.rows.some(r => activePlan[r.field].some(v => typeof v === 'number'))
+      b.rows.some(r => getRowValues(r.field).some(v => typeof v === 'number'))
     );
-  }, [activePlan]);
+  }, [activePlan, effectivePhysicalActual]);
 
   return (
     <section
@@ -331,7 +402,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>
-                Record monthly Contractor/ERA Physical Plan and Sub Base, Base Course, and Asphalt Plan vs. Actual in Km ({monthHeaders[0]} – {monthHeaders[11]}).
+                Record monthly Contractor/ERA Physical Plan &amp; Actual and Sub Base, Base Course, and Asphalt Plan vs. Actual in Km ({monthHeaders[0]} – {monthHeaders[11]}).
               </span>
               <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-medium">
                 <Link2 className="w-3 h-3 shrink-0" />
@@ -408,7 +479,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
               type="button"
               onClick={handlePullFromProgressComparisons}
               className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-              title={`Import Contractor (${(project.progressPlan?.contractor?.month ?? 0).toFixed(2)} Km) & ERA (${(project.progressPlan?.era?.month ?? 0).toFixed(2)} Km) for ${project.progressPlanLabels?.monthLabel || activeProgressSlot.gregorianMonthLabel} into ${activeProgressSlot.efyYear} EFY Plan`}
+              title={`Import Contractor (${(project.progressPlan?.contractor?.month ?? 0).toFixed(2)} Km), ERA (${(project.progressPlan?.era?.month ?? 0).toFixed(2)} Km) & Actual (${(project.progressPlan?.actual?.month ?? 0).toFixed(2)} Km) for ${project.progressPlanLabels?.monthLabel || activeProgressSlot.gregorianMonthLabel} into ${activeProgressSlot.efyYear} EFY Plan`}
             >
               <RefreshCw className="w-3 h-3" />
               <span>Pull Active Month ({activeProgressSlot.gregorianMonthLabel})</span>
@@ -496,7 +567,8 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
               </thead>
               <tbody>
                 {block.rows.map(row => {
-                  const rowValues = activePlan[row.field];
+                  const rowValues = getRowValues(row.field);
+                  const isActualPhysicalRow = row.field === 'physicalActual';
                   const hasValues = rowValues.some(v => typeof v === 'number');
                   const rowTotal = rowValues.reduce<number>(
                     (sum, v) => sum + (typeof v === 'number' ? v : 0),
@@ -505,30 +577,54 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                   return (
                     <tr
                       key={`${block.id}-${row.field}`}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition-colors"
+                      className={`hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition-colors ${
+                        isActualPhysicalRow ? 'bg-indigo-50/35 dark:bg-indigo-950/15' : ''
+                      }`}
                     >
                       <th
                         scope="row"
-                        className="py-1 px-2.5 text-left font-medium text-[11px] text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 whitespace-nowrap"
+                        className={`py-1 px-2.5 text-left font-medium text-[11px] border border-slate-300 dark:border-slate-700 whitespace-nowrap ${
+                          isActualPhysicalRow
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 font-semibold'
+                            : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                        }`}
                       >
-                        {row.label}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{row.label}</span>
+                          {isActualPhysicalRow && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1 py-0.2 text-[9px] font-bold uppercase tracking-tight rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-700/60"
+                              title="Bidirectionally linked with Progress Comparisons Actual"
+                            >
+                              <Link2 className="w-2.5 h-2.5 shrink-0" />
+                              <span>Linked</span>
+                            </span>
+                          )}
+                        </span>
                       </th>
                       {monthHeaders.map((mLabel, mIdx) => {
                         const isLinkedCell =
                           block.id === 'physical' &&
                           selectedEfyYear === activeProgressSlot.efyYear &&
                           mIdx === activeProgressSlot.monthIndex;
+                        const hasProgressActualValue =
+                          isActualPhysicalRow &&
+                          typeof progressActualMap[selectedEfyYear]?.[mIdx] === 'number';
                         return (
                           <td
                             key={`${block.id}-${row.field}-${mIdx}`}
                             className={`p-0 border border-slate-300 dark:border-slate-700 ${
                               isLinkedCell
                                 ? 'bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-inset ring-blue-400/70 dark:ring-blue-600/70'
+                                : hasProgressActualValue
+                                ? 'bg-indigo-50/40 dark:bg-indigo-950/20'
                                 : ''
                             }`}
                             title={
                               isLinkedCell
                                 ? `Linked with Progress Comparisons Monthly Status Report (${project.progressPlanLabels?.monthLabel || mLabel})`
+                                : hasProgressActualValue
+                                ? `Linked with Progress Comparisons Actual (${mLabel}: ${progressActualMap[selectedEfyYear][mIdx].toFixed(2)} Km)`
                                 : undefined
                             }
                           >

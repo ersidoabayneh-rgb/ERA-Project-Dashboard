@@ -315,7 +315,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       prevPeriodLinkedRef.current?.key === periodKey ? prevPeriodLinkedRef.current.linked : undefined;
     prevPeriodLinkedRef.current = { key: periodKey, linked: linkedEfy };
 
-    if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData) return;
+    if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData) return;
 
     setActivePlan(prev => {
       const merged = mergeLinkedEfyIntoProgressPlan(prev, linkedEfy, prevLinkedForPeriod, { maxLengthKm: totalLength });
@@ -327,7 +327,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         merged.era.month !== prev.era.month ||
         merged.era.quarter !== prev.era.quarter ||
         merged.era.efy !== prev.era.efy ||
-        merged.era.todate !== prev.era.todate;
+        merged.era.todate !== prev.era.todate ||
+        merged.actual.month !== prev.actual.month ||
+        merged.actual.quarter !== prev.actual.quarter ||
+        merged.actual.efy !== prev.actual.efy ||
+        merged.actual.todate !== prev.actual.todate;
       return changed ? merged : prev;
     });
   }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength]);
@@ -390,12 +394,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   };
 
   // Helper: update current month input and auto-recompute Quarter (up to current month) & EFY (Jul to current month) when EFY Plan has prior months
-  const handleActiveMonthInputChange = (series: 'contractor' | 'era', val: number) => {
+  const handleActiveMonthInputChange = (series: 'contractor' | 'era' | 'actual', val: number) => {
     setActivePlan(prev => {
       const nextSeries = { ...prev[series], month: val };
       if (autoSyncEfy) {
         const yearPlan = project.efyPlans?.[linkedEfy.slot.efyYear];
-        const field = series === 'contractor' ? 'physicalContractorPlan' : 'physicalEraPlan';
+        const field =
+          series === 'contractor'
+            ? 'physicalContractorPlan'
+            : series === 'era'
+            ? 'physicalEraPlan'
+            : 'physicalActual';
         const arr = yearPlan?.[field];
         if (Array.isArray(arr)) {
           let hasPriorQuarter = false;
@@ -547,7 +556,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         monthLabel,
         efyLabel,
         cappedPlan.contractor.month,
-        cappedPlan.era.month
+        cappedPlan.era.month,
+        cappedPlan.actual.month
       );
       lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
       updates.efyPlans = nextEfyPlans;
@@ -566,7 +576,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
       return;
     }
-    if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData) {
+    if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData) {
       setSaveSuccessMsg(`No ${linkedEfy.slot.efyYear} EFY Physical Plan data entered for ${linkedEfy.slot.gregorianMonthLabel} yet.`);
       setTimeout(() => setSaveSuccessMsg(null), 3500);
       return;
@@ -585,9 +595,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         (h.monthLabel && h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()) ||
         getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeKey
     );
+    const syncedPhysicalProgress = totalLength > 0
+      ? Number(((mergedPlan.actual.todate / totalLength) * 100).toFixed(2))
+      : project.physicalProgress;
     const updates: Partial<Project> = {
       progressPlan: mergedPlan,
-      progressPlanLabels: { monthLabel, quarterLabel, efyLabel }
+      progressPlanLabels: { monthLabel, quarterLabel, efyLabel },
+      ...(mergedPlan.actual.todate !== activePlan.actual.todate ? { physicalProgress: syncedPhysicalProgress } : {})
     };
 
     if (matchIdx >= 0 && !existing[matchIdx].isLocked) {
@@ -602,7 +616,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               eraMonth: mergedPlan.era.month,
               eraQuarter: mergedPlan.era.quarter,
               eraEfy: mergedPlan.era.efy,
-              eraTodate: mergedPlan.era.todate
+              eraTodate: mergedPlan.era.todate,
+              actualMonth: mergedPlan.actual.month,
+              actualQuarter: mergedPlan.actual.quarter,
+              actualEfy: mergedPlan.actual.efy,
+              actualTodate: mergedPlan.actual.todate,
+              physicalProgress: totalLength > 0
+                ? Number(((mergedPlan.actual.todate / totalLength) * 100).toFixed(2))
+                : h.physicalProgress
             }
           : h
       );
@@ -615,13 +636,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
     onUpdateProject(
       updates,
-      `Synced Contractor & ERA schedules for ${monthLabel} from ${linkedEfy.slot.efyYear} EFY Physical Plan`
+      `Synced Contractor, ERA & Actual schedules for ${monthLabel} from ${linkedEfy.slot.efyYear} EFY Physical Plan`
     );
     setSaveSuccessMsg(`Synced ${linkedEfy.slot.gregorianMonthLabel} (${linkedEfy.slot.efyYear} EFY) from EFY Plan!`);
     setTimeout(() => setSaveSuccessMsg(null), 3000);
   };
 
-  // Explicit push of current month Contractor & ERA targets into Monthly Cumulative EFY Physical Plan
+  // Explicit push of current month Contractor, ERA & Actual into Monthly Cumulative EFY Physical Plan
   const handlePushToEfyPlan = () => {
     if (isActiveMonthLocked) {
       alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
@@ -632,14 +653,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       monthLabel,
       efyLabel,
       activePlan.contractor.month,
-      activePlan.era.month
+      activePlan.era.month,
+      activePlan.actual.month
     );
     lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
     onUpdateProject(
       { efyPlans: nextEfyPlans },
-      `Pushed ${monthLabel} Contractor (${activePlan.contractor.month.toFixed(2)} Km) & ERA (${activePlan.era.month.toFixed(2)} Km) targets to ${slot.efyYear} EFY Physical Plan`
+      `Pushed ${monthLabel} Contractor (${activePlan.contractor.month.toFixed(2)} Km), ERA (${activePlan.era.month.toFixed(2)} Km) & Actual (${activePlan.actual.month.toFixed(2)} Km) to ${slot.efyYear} EFY Physical Plan`
     );
-    setSaveSuccessMsg(`Pushed ${slot.gregorianMonthLabel} targets to ${slot.efyYear} EFY Physical Plan!`);
+    setSaveSuccessMsg(`Pushed ${slot.gregorianMonthLabel} values to ${slot.efyYear} EFY Physical Plan!`);
     setTimeout(() => setSaveSuccessMsg(null), 3000);
   };
 
@@ -917,7 +939,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         updatedItem.monthLabel,
         updatedItem.efyLabel,
         updatedItem.contractorMonth,
-        updatedItem.eraMonth
+        updatedItem.eraMonth,
+        updatedItem.actualMonth
       );
       lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
       projectUpdates.efyPlans = nextEfyPlans;
@@ -1173,7 +1196,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </span>
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                {linkedEfy.hasContractorData || linkedEfy.hasEraData ? (
+                {linkedEfy.hasContractorData || linkedEfy.hasEraData || linkedEfy.hasActualData ? (
                   <>
                     <span>
                       Contractor: <strong className="text-slate-800 dark:text-slate-200">{linkedEfy.contractor.month !== null ? `${linkedEfy.contractor.month.toFixed(2)} Km` : '—'}</strong>
@@ -1183,6 +1206,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       ERA: <strong className="text-slate-800 dark:text-slate-200">{linkedEfy.era.month !== null ? `${linkedEfy.era.month.toFixed(2)} Km` : '—'}</strong>
                       {linkedEfy.era.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.era.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.era.efy?.toFixed(2)})</>}
                     </span>
+                    {linkedEfy.hasActualData && (
+                      <span>
+                        Actual: <strong className="text-indigo-700 dark:text-indigo-300">{linkedEfy.actual.month !== null ? `${linkedEfy.actual.month.toFixed(2)} Km` : '—'}</strong>
+                        {linkedEfy.actual.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.actual.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.actual.efy?.toFixed(2)})</>}
+                      </span>
+                    )}
                   </>
                 ) : (
                   <span>
@@ -1211,9 +1240,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <button
               type="button"
               onClick={() => handlePullFromEfyPlan(false)}
-              disabled={(isActiveMonthLocked) || (!linkedEfy.hasContractorData && !linkedEfy.hasEraData)}
+              disabled={(isActiveMonthLocked) || (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData)}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-blue-600 hover:text-white border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-              title={`Pull Contractor & ERA Month (${linkedEfy.slot.gregorianMonthLabel}), Quarter-to-date (${linkedEfy.slot.quarterRangeLabel}), and EFY-to-date (${linkedEfy.slot.efyRangeLabel}) sums from EFY Physical Plan`}
+              title={`Pull Contractor, ERA & Actual Month (${linkedEfy.slot.gregorianMonthLabel}), Quarter-to-date (${linkedEfy.slot.quarterRangeLabel}), and EFY-to-date (${linkedEfy.slot.efyRangeLabel}) sums from EFY Physical Plan`}
             >
               <RefreshCw className="w-3 h-3" />
               <span>Pull from EFY Plan</span>
@@ -1224,7 +1253,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               onClick={handlePushToEfyPlan}
               disabled={isActiveMonthLocked}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-2xs"
-              title={`Push Contractor (${activePlan.contractor.month.toFixed(2)} Km) & ERA (${activePlan.era.month.toFixed(2)} Km) to ${linkedEfy.slot.efyYear} EFY Physical Plan (${linkedEfy.slot.gregorianMonthLabel})`}
+              title={`Push Contractor (${activePlan.contractor.month.toFixed(2)} Km), ERA (${activePlan.era.month.toFixed(2)} Km) & Actual (${activePlan.actual.month.toFixed(2)} Km) to ${linkedEfy.slot.efyYear} EFY Physical Plan (${linkedEfy.slot.gregorianMonthLabel})`}
             >
               <Save className="w-3 h-3" />
               <span>Push Month to EFY Plan</span>
@@ -1444,9 +1473,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               {/* Row 3: Actual Road Completed (Km) */}
               {(selectedCategory === 'all' || selectedCategory === 'actual') && (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition bg-blue-50/20 dark:bg-blue-950/10">
-                  <td className="p-4 font-black text-blue-700 dark:text-blue-300 flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 animate-pulse"></span>
-                    Actual Road Completed (Km)
+                  <td className="p-4 font-black text-blue-700 dark:text-blue-300">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 animate-pulse shrink-0"></span>
+                      <span>Actual Road Completed (Km)</span>
+                    </div>
+                    {linkedEfy.actual.month !== null && (
+                      <div className="ml-4.5 mt-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
+                        <Link2 className="w-2.5 h-2.5 shrink-0" />
+                        <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.actual.month.toFixed(2)} Km</span>
+                      </div>
+                    )}
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1454,10 +1491,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       step="0.01"
                       value={activePlan.actual.month}
                       disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        actual: { ...activePlan.actual, month: parseFloat(e.target.value) || 0 }
-                      })}
+                      onChange={(e) => handleActiveMonthInputChange('actual', parseFloat(e.target.value) || 0)}
                       className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
                         isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
