@@ -2,9 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { motion } from 'motion/react';
 import {
   CalendarRange, Plus, Trash2, Activity, ArrowUpToLine, AlertCircle, AlertTriangle, X,
-  ClipboardList, MessageSquare, CheckCircle2
+  ClipboardList, MessageSquare, CheckCircle2, Lock, Unlock, ShieldCheck
 } from 'lucide-react';
-import { Project, MonthlyProgress, EfyAnnualLayerPlan } from '../types';
+import { Project, MonthlyProgress, EfyAnnualLayerPlan, User } from '../types';
 import { 
   resolveCurrentMonthKey, 
   isSameMonth, 
@@ -17,14 +17,17 @@ import {
   findActualsExceedingLive,
   clampActualsToLiveValue
 } from '../lib/monthlySync';
+import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 import { aggregateDailyDataByMonth, MonthlyDailySyncSummary } from '../lib/dailyActivitiesSync';
 import { EfyPlanTableSection } from './EfyPlanTableSection';
 
 interface MonthlyScurveViewProps {
   project: Project;
   isReadonly?: boolean;
+  currentUser?: User | null;
   onUpdateMonthly: (monthly: MonthlyProgress[]) => void;
   onUpdateEfyPlans?: (efyPlans: Record<string, EfyAnnualLayerPlan>, actionDesc?: string) => void;
+  onProjectUpdate?: (updates: Partial<Project>, reason?: string) => void;
 }
 
 interface EditableCellProps {
@@ -69,8 +72,9 @@ const EditableCell: React.FC<EditableCellProps> = ({
 
   const commitValue = () => {
     const trimmed = textValue.trim();
+    const prevNorm = value === null || value === undefined || value === '' ? '' : Number(value);
     if (trimmed === '') {
-      onCommit('');
+      if (prevNorm !== '') onCommit('');
       return;
     }
     const num = parseFloat(trimmed);
@@ -79,6 +83,7 @@ const EditableCell: React.FC<EditableCellProps> = ({
       return;
     }
     const clamped = Math.min(100, Math.max(0, num));
+    if (prevNorm === clamped) return;
     onCommit(clamped);
   };
 
@@ -118,7 +123,19 @@ const EditableCell: React.FC<EditableCellProps> = ({
   );
 };
 
-export default function MonthlyScurveView({ project, isReadonly = false, onUpdateMonthly, onUpdateEfyPlans }: MonthlyScurveViewProps) {
+export default function MonthlyScurveView({
+  project,
+  isReadonly = false,
+  currentUser,
+  onUpdateMonthly,
+  onUpdateEfyPlans,
+  onProjectUpdate
+}: MonthlyScurveViewProps) {
+  const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
+  const isMasterAdmin = isStrictMasterAdmin(currentUser);
+  const isMonthlyPlansLocked = Boolean(project.isMonthlyPlansLocked);
+  const isEffectiveReadonly = Boolean(isReadonly || isMonthlyPlansLocked);
+
   const currentMonthKey = resolveCurrentMonthKey(project);
   const [tableError, setTableError] = useState<string | null>(null);
   const [syncPulseTick, setSyncPulseTick] = useState(0);
@@ -186,21 +203,66 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
 
     const ensuredHash = `${project.id}_${ensured.length}_${ensured.map(m => `${m.month}:${m.actual}:${m.originalPlan}:${m.revisedPlan}`).join(';')}`;
 
-    if (isDifferent && lastSyncedHashRef.current !== ensuredHash) {
+    if (!isEffectiveReadonly && isDifferent && lastSyncedHashRef.current !== ensuredHash) {
       lastSyncedHashRef.current = ensuredHash;
       onUpdateMonthly(ensured);
     }
-  }, [project.id, currentMonthKey, project.status, project.monthly]);
+  }, [project.id, currentMonthKey, project.status, project.monthly, isEffectiveReadonly]);
 
   // Check for any actuals in previous rows that exceed the live month's value
   const exceedingActuals = findActualsExceedingLive(months, currentMonthKey);
 
   const handleAdjustExceedingActuals = () => {
+    if (isEffectiveReadonly) return;
     const adjusted = clampActualsToLiveValue(months, currentMonthKey);
     const finalEnsured = ensureLiveRowForActual(adjusted, currentMonthKey, undefined, project.status);
     setMonths(finalEnsured);
     onUpdateMonthly(finalEnsured);
     setTableError(null);
+  };
+
+  const handleToggleLockMonthlyPlans = () => {
+    if (!onProjectUpdate) return;
+    const currentlyLocked = Boolean(project.isMonthlyPlansLocked);
+    if (currentlyLocked) {
+      if (!isMasterAdmin) {
+        alert('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+        return;
+      }
+      if (!window.confirm('Unlock Monthly Cumulative Plans so authorized personnel can edit plan rows until Directorate Admin re-approves and locks them?')) {
+        return;
+      }
+    } else {
+      if (!isDirectorateAdmin) {
+        alert('Unauthorized: Approving and locking Monthly Cumulative Plans is restricted exclusively to Directorate Admin.');
+        return;
+      }
+      if (!window.confirm('Approve & Lock Monthly Cumulative Plans (Original Plan %, Revised Plan %, and Actual %)? Once locked, all entries and rows will be read-only for all users until unlocked by Master Admin.')) {
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName =
+      currentUser?.fullName ||
+      currentUser?.username ||
+      (currentlyLocked ? 'Master Admin' : 'Directorate Admin');
+
+    onProjectUpdate(
+      {
+        isMonthlyPlansLocked: !currentlyLocked,
+        monthlyPlansApprovedByDirectorate: !currentlyLocked,
+        monthlyPlansApprovedBy: !currentlyLocked ? actorName : undefined,
+        monthlyPlansApprovedAt: !currentlyLocked ? nowIso : undefined,
+        monthlyPlansLockedBy: !currentlyLocked ? actorName : undefined,
+        monthlyPlansLockedAt: !currentlyLocked ? nowIso : undefined,
+        monthlyPlansUnlockedBy: currentlyLocked ? actorName : undefined,
+        monthlyPlansUnlockedAt: currentlyLocked ? nowIso : undefined
+      },
+      !currentlyLocked
+        ? `Directorate Admin (${actorName}) approved & locked Monthly Cumulative Plans`
+        : `Master Admin (${actorName}) unlocked Monthly Cumulative Plans`
+    );
   };
 
   // Auto-dismiss table error after 6 seconds
@@ -248,6 +310,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   };
 
   const handleFieldChange = (idx: number, field: keyof MonthlyProgress, value: any) => {
+    if (isEffectiveReadonly) return;
     const liveIdx = months.findIndex(m => isSameMonth(m.month, currentMonthKey));
     const isFutureRow = liveIdx !== -1 && idx > liveIdx;
 
@@ -320,6 +383,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   };
 
   const handleAddRow = () => {
+    if (isEffectiveReadonly) return;
     // Determine the highest month in the list to generate the next unique month
     let maxYear = 2020;
     let maxMIdx = 0;
@@ -350,6 +414,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   };
 
   const handleAddFuturePlanRow = () => {
+    if (isEffectiveReadonly) return;
     // Add a future month row at the end of the schedule
     let maxYear = 2020;
     let maxMIdx = 0;
@@ -380,6 +445,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   };
 
   const handleInsertAboveRow = (idx: number) => {
+    if (isEffectiveReadonly) return;
     let nextName = 'New Month';
     if (idx > 0 && months[idx - 1]?.month) {
       const parsed = parseMonthKey(months[idx - 1].month);
@@ -406,6 +472,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   };
 
   const handleRemoveRow = () => {
+    if (isEffectiveReadonly) return;
     if (months.length === 0) return;
     const liveIdx = months.findIndex(m => isSameMonth(m.month, currentMonthKey));
     let updated: MonthlyProgress[];
@@ -426,6 +493,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   };
 
   const handleDeleteRow = (idx: number) => {
+    if (isEffectiveReadonly) return;
     if (months.length <= 1) return;
     const copy = months.filter((_, i) => i !== idx);
     const updated = ensureLiveRowForActual(copy, currentMonthKey, undefined, project.status);
@@ -436,7 +504,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
   return (
     <div className="space-y-4">
       {/* Header and Controls */}
-      <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
             <CalendarRange className="w-5 h-5 text-blue-500" />
@@ -446,31 +514,94 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
 
         <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto">
           <button
+            type="button"
+            disabled={isEffectiveReadonly}
             onClick={handleAddRow}
-            title="Add a month row directly above the live tracking row"
-            className="bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/40 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1 cursor-pointer border border-blue-200/60 dark:border-blue-800/40"
+            title={isEffectiveReadonly ? 'Plans are locked / read-only' : 'Add a month row directly above the live tracking row'}
+            className="bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/40 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1 cursor-pointer border border-blue-200/60 dark:border-blue-800/40 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Month Above Live
           </button>
           <button
+            type="button"
+            disabled={isEffectiveReadonly}
             onClick={handleAddFuturePlanRow}
-            title="Add a future planning month at the end of the schedule (for Original & Revised Plan %)"
-            className="bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-700/60 dark:text-slate-200 dark:hover:bg-slate-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1 cursor-pointer border border-slate-200 dark:border-slate-600"
+            title={isEffectiveReadonly ? 'Plans are locked / read-only' : 'Add a future planning month at the end of the schedule (for Original & Revised Plan %)'}
+            className="bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-700/60 dark:text-slate-200 dark:hover:bg-slate-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1 cursor-pointer border border-slate-200 dark:border-slate-600 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Future Plan Month
           </button>
           <button
+            type="button"
+            disabled={isEffectiveReadonly}
             onClick={handleRemoveRow}
-            title="Remove month row"
-            className="bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/20 dark:text-rose-455 px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer border border-rose-200/60 dark:border-rose-900/30"
+            title={isEffectiveReadonly ? 'Plans are locked / read-only' : 'Remove month row'}
+            className="bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/20 dark:text-rose-400 px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer border border-rose-200/60 dark:border-rose-900/30 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Remove Month
           </button>
+
+          {onProjectUpdate && !isMonthlyPlansLocked && isDirectorateAdmin && (
+            <button
+              type="button"
+              onClick={handleToggleLockMonthlyPlans}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+              title="Directorate Admin Only: Approve & Lock Monthly Cumulative Plans against modifications"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Approve &amp; Lock Plans</span>
+            </button>
+          )}
+
+          {onProjectUpdate && isMonthlyPlansLocked && isMasterAdmin && (
+            <button
+              type="button"
+              onClick={handleToggleLockMonthlyPlans}
+              className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+              title="Master Admin Only: Unlock Monthly Cumulative Plans for modifications"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Unlock Plans (Master Admin)</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Directorate Admin Approval & Lock Status Banner */}
+      {isMonthlyPlansLocked && (
+        <div className="p-3.5 rounded-2xl border bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 flex flex-wrap items-center justify-between gap-3 text-rose-950 dark:text-rose-200 shadow-xs">
+          <div className="flex items-center gap-2.5 text-xs">
+            <div className="p-2 rounded-xl bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100 shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="font-bold uppercase tracking-wide flex flex-wrap items-center gap-2">
+                <span>Monthly Cumulative Plans Approved &amp; Locked</span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">
+                  Directorate Admin Approved &amp; Locked
+                </span>
+              </div>
+              <p className="text-[11px] opacity-90 mt-0.5">
+                Locked by <strong>{project.monthlyPlansLockedBy || project.monthlyPlansApprovedBy || 'Directorate Admin'}</strong>
+                {project.monthlyPlansApprovedAt ? ` on ${new Date(project.monthlyPlansApprovedAt).toLocaleDateString()}` : ''}. All S‑Curve plan percentages and month rows are read-only until unlocked by Master Admin.
+              </p>
+            </div>
+          </div>
+          {isMasterAdmin && onProjectUpdate && (
+            <button
+              type="button"
+              onClick={handleToggleLockMonthlyPlans}
+              className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Unlock Plans (Master Admin)</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Live Daily Activities & Manager Notes Real-Time Sync Summary Strip */}
       <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl p-3.5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -536,15 +667,17 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleAdjustExceedingActuals}
-            className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition shadow-sm flex items-center justify-center gap-1.5 shrink-0 cursor-pointer self-start md:self-center"
-            title={`Clamp all preceding actuals exceeding ${exceedingActuals[0]?.liveActualValue}%`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            Auto-Adjust Cells to Live Value ({exceedingActuals[0]?.liveActualValue}%)
-          </button>
+          {!isEffectiveReadonly && (
+            <button
+              type="button"
+              onClick={handleAdjustExceedingActuals}
+              className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition shadow-sm flex items-center justify-center gap-1.5 shrink-0 cursor-pointer self-start md:self-center"
+              title={`Clamp all preceding actuals exceeding ${exceedingActuals[0]?.liveActualValue}%`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Auto-Adjust Cells to Live Value ({exceedingActuals[0]?.liveActualValue}%)
+            </button>
+          )}
         </motion.div>
       )}
 
@@ -578,7 +711,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
       )}
 
       {/* Raw spreadsheet fields table */}
-      <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
+      <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
         <div className="overflow-x-auto max-h-96 md:max-h-[500px] overflow-y-auto">
           <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
             <thead>
@@ -592,7 +725,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                 <th className="p-3 w-24 text-center">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-700/40">
               {months.map((m, idx) => {
                 const liveIdx = months.findIndex(item => isSameMonth(item.month, currentMonthKey));
                 const isCurrentMonthRow = isSameMonth(m.month, currentMonthKey);
@@ -605,15 +738,15 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                 const prevRev = getPreviousColumnValue(months, idx, 'revisedPlan');
                 const prevAct = getPreviousColumnValue(months, idx, 'actual');
 
-                const isOrigDisabled = idx > 0 && months.slice(0, idx).some(prev => {
+                const isOrigDisabled = isEffectiveReadonly || (idx > 0 && months.slice(0, idx).some(prev => {
                   const v = prev.originalPlan;
                   return (v !== '' && v !== null && v !== undefined && !isNaN(Number(v)) && Number(v) >= 100);
-                });
-                const isRevDisabled = idx > 0 && months.slice(0, idx).some(prev => {
+                }));
+                const isRevDisabled = isEffectiveReadonly || (idx > 0 && months.slice(0, idx).some(prev => {
                   const v = prev.revisedPlan;
                   return (v !== '' && v !== null && v !== undefined && !isNaN(Number(v)) && Number(v) >= 100);
-                });
-                const isActDisabled = isFutureRow || (idx > 0 && months.slice(0, idx).some(prev => {
+                }));
+                const isActDisabled = isEffectiveReadonly || isFutureRow || (idx > 0 && months.slice(0, idx).some(prev => {
                   const v = prev.actual;
                   return (v !== '' && v !== null && v !== undefined && !isNaN(Number(v)) && Number(v) >= 100);
                 }));
@@ -636,11 +769,11 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                       <div className="flex flex-col items-center gap-0.5">
                         <span>{idx + 1}</span>
                         {isCurrentMonthRow ? (
-                          <span className="text-[8px] bg-blue-500 text-white font-bold px-1 py-0.2 rounded leading-tight" title="Live tracking month (Last row for Actual progress)">
+                          <span className="text-[8px] bg-blue-500 text-white font-bold px-1 py-0.5 rounded leading-tight" title="Live tracking month (Last row for Actual progress)">
                             LIVE
                           </span>
                         ) : isFutureRow ? (
-                          <span className="text-[8px] bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium px-1 py-0.2 rounded leading-tight" title="Future schedule plan month">
+                          <span className="text-[8px] bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium px-1 py-0.5 rounded leading-tight" title="Future schedule plan month">
                             PLAN
                           </span>
                         ) : null}
@@ -652,12 +785,13 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                         <div className="relative flex-1">
                           <input
                             type="text"
+                            disabled={isEffectiveReadonly}
                             value={m.month || ''}
                             onChange={(e) => handleFieldChange(idx, 'month', e.target.value)}
-                            className={`w-full bg-slate-50 dark:bg-slate-900/60 border text-xs text-slate-850 dark:text-zinc-50 pl-2.5 pr-8 py-1 rounded-lg outline-none focus:ring-2 transition-all duration-150 h-8 ${
+                            className={`w-full bg-slate-50 dark:bg-slate-900/60 border text-xs text-slate-800 dark:text-zinc-50 pl-2.5 pr-8 py-1 rounded-lg outline-none focus:ring-2 transition-all duration-150 h-8 disabled:opacity-60 disabled:cursor-not-allowed ${
                               isCurrentMonthRow 
                                 ? 'border-blue-300 dark:border-blue-700 focus:border-blue-500 focus:ring-blue-500/20 font-bold' 
-                                : 'border-slate-350 dark:border-slate-755 focus:border-blue-500 focus:ring-blue-500/20'
+                                : 'border-slate-300 dark:border-slate-700 focus:border-blue-500 focus:ring-blue-500/20'
                             }`}
                             placeholder="Dec-20"
                             title="Format: Month-Year (e.g., Dec-20)"
@@ -673,6 +807,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                           <div className="relative hidden md:flex items-center">
                             <input
                               type="month"
+                              disabled={isEffectiveReadonly}
                               value={convertToInputMonthFormat(m.month || '')}
                               onChange={(e) => {
                                 const val = e.target.value;
@@ -681,7 +816,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                                   handleFieldChange(idx, 'month', formatted);
                                 }
                               }}
-                              className="w-40 h-8 px-2 pl-8 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/65 rounded-lg outline-none cursor-pointer focus:ring-2 focus:ring-blue-500/20 text-blue-700 dark:text-blue-300 font-medium text-xs transition-all relative z-10"
+                              className="w-40 h-8 px-2 pl-8 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/65 rounded-lg outline-none cursor-pointer focus:ring-2 focus:ring-blue-500/20 text-blue-700 dark:text-blue-300 font-medium text-xs transition-all relative z-10 disabled:opacity-60 disabled:cursor-not-allowed"
                               title="Choose month/year from calendar dropdown"
                             />
                             <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-blue-500 dark:text-blue-400 pointer-events-none z-20">
@@ -697,6 +832,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                           <div className="relative block md:hidden">
                             <input
                               type="month"
+                              disabled={isEffectiveReadonly}
                               value={convertToInputMonthFormat(m.month || '')}
                               onChange={(e) => {
                                 const val = e.target.value;
@@ -705,7 +841,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                                   handleFieldChange(idx, 'month', formatted);
                                 }
                               }}
-                              className="w-9 h-8 p-0 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/65 rounded-lg outline-none cursor-pointer focus:ring-2 focus:ring-blue-500/20 text-center text-blue-600 dark:text-blue-400 font-bold text-xs"
+                              className="w-9 h-8 p-0 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/65 rounded-lg outline-none cursor-pointer focus:ring-2 focus:ring-blue-500/20 text-center text-blue-600 dark:text-blue-400 font-bold text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                               title="Choose month/year from calendar"
                             />
                           </div>
@@ -725,11 +861,11 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                         className={`w-full text-center font-mono font-bold text-xs px-2 py-1 rounded-lg outline-none transition-all duration-150 h-7 ${
                           isOrigDisabled 
                             ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 cursor-not-allowed border-none' 
-                            : 'bg-slate-50 dark:bg-slate-900/60 border border-slate-350 dark:border-slate-755 hover:border-slate-400 dark:hover:border-slate-500 focus:border-blue-500 dark:focus:border-blue-450 focus:ring-2 focus:ring-blue-500/20 focus:bg-white dark:focus:bg-slate-950 text-slate-850 dark:text-zinc-50'
+                            : 'bg-slate-50 dark:bg-slate-900/60 border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 focus:border-blue-500 dark:focus:border-blue-400 focus:ring-2 focus:ring-blue-500/20 focus:bg-white dark:focus:bg-slate-950 text-slate-800 dark:text-zinc-50'
                         }`}
                         title={
                           isOrigDisabled 
-                            ? "Column locked: a previous row reached 100%" 
+                            ? (isEffectiveReadonly ? 'Plans are locked / read-only' : 'Column locked: a previous row reached 100%') 
                             : prevOrig.prevValue !== null 
                             ? isCurrentMonthRow 
                               ? `Live Month Original Plan: Must be ≥ ${prevOrig.prevValue}% (${prevOrig.prevMonth})` 
@@ -751,11 +887,11 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                         className={`w-full text-center font-mono font-bold text-xs px-2 py-1 rounded-lg outline-none transition-all duration-150 h-7 ${
                           isRevDisabled 
                             ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 cursor-not-allowed border-none' 
-                            : 'bg-slate-50 dark:bg-slate-900/60 border border-slate-350 dark:border-slate-755 hover:border-slate-400 dark:hover:border-slate-500 focus:border-blue-500 dark:focus:border-blue-450 focus:ring-2 focus:ring-blue-500/20 focus:bg-white dark:focus:bg-slate-950 text-slate-850 dark:text-zinc-50'
+                            : 'bg-slate-50 dark:bg-slate-900/60 border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 focus:border-blue-500 dark:focus:border-blue-400 focus:ring-2 focus:ring-blue-500/20 focus:bg-white dark:focus:bg-slate-950 text-slate-800 dark:text-zinc-50'
                         }`}
                         title={
                           isRevDisabled 
-                            ? "Column locked: a previous row reached 100%" 
+                            ? (isEffectiveReadonly ? 'Plans are locked / read-only' : 'Column locked: a previous row reached 100%') 
                             : prevRev.prevValue !== null 
                             ? isCurrentMonthRow 
                               ? `Live Month Revised Plan: Must be ≥ ${prevRev.prevValue}% (${prevRev.prevMonth})` 
@@ -790,13 +926,13 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                                 ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 cursor-not-allowed border-none' 
                                 : isCurrentMonthRow
                                 ? 'bg-blue-50 dark:bg-blue-950/40 border-2 border-blue-500 focus:ring-2 focus:ring-blue-500/30 text-blue-700 dark:text-blue-300 font-extrabold'
-                                : 'bg-slate-50 dark:bg-slate-900/60 border border-slate-350 dark:border-slate-755 hover:border-slate-400 dark:hover:border-slate-500 focus:border-blue-500 dark:focus:border-blue-450 focus:ring-2 focus:ring-blue-500/20 focus:bg-white dark:focus:bg-slate-950 text-blue-600 dark:text-blue-400'
+                                : 'bg-slate-50 dark:bg-slate-900/60 border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 focus:border-blue-500 dark:focus:border-blue-400 focus:ring-2 focus:ring-blue-500/20 focus:bg-white dark:focus:bg-slate-950 text-blue-600 dark:text-blue-400'
                             }`}
                             title={
                               isExceedingLive && exceedingItem
                                 ? `⚠️ ADJUSTMENT REQUIRED: Actual progress (${m.actual}%) is greater than the live month progress (${exceedingItem.liveActualValue}% in ${exceedingItem.liveMonth}). Please adjust this cell to be ≤ ${exceedingItem.liveActualValue}%.`
                                 : isActDisabled 
-                                ? "Column locked: a previous row reached 100%" 
+                                ? (isEffectiveReadonly ? 'Plans are locked / read-only' : 'Column locked: a previous row reached 100%') 
                                 : isCurrentMonthRow 
                                 ? prevAct.prevValue !== null 
                                   ? `Live project actual progress: Must be ≥ ${prevAct.prevValue}% (${prevAct.prevMonth})` 
@@ -806,7 +942,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                                 : "Actual cumulative progress %"
                             }
                           />
-                          {isExceedingLive && exceedingItem && (
+                          {isExceedingLive && exceedingItem && !isEffectiveReadonly && (
                             <button
                               type="button"
                               onClick={() => handleFieldChange(idx, 'actual', exceedingItem.liveActualValue)}
@@ -842,18 +978,20 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
                       <div className="flex items-center justify-center gap-1">
                         <button
                           type="button"
+                          disabled={isEffectiveReadonly}
                           onClick={() => handleInsertAboveRow(idx)}
-                          title="Insert a new month above this row"
-                          className="p-1 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 rounded-md transition cursor-pointer"
+                          title={isEffectiveReadonly ? 'Plans are locked / read-only' : 'Insert a new month above this row'}
+                          className="p-1 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 rounded-md transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <ArrowUpToLine className="w-3.5 h-3.5" />
                         </button>
                         {!isCurrentMonthRow ? (
                           <button
                             type="button"
+                            disabled={isEffectiveReadonly}
                             onClick={() => handleDeleteRow(idx)}
-                            title="Delete this month row"
-                            className="p-1 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-rose-500 dark:text-rose-400 rounded-md transition cursor-pointer"
+                            title={isEffectiveReadonly ? 'Plans are locked / read-only' : 'Delete this month row'}
+                            className="p-1 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-rose-500 dark:text-rose-400 rounded-md transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -876,6 +1014,7 @@ export default function MonthlyScurveView({ project, isReadonly = false, onUpdat
       <EfyPlanTableSection
         project={project}
         isReadonly={isReadonly}
+        currentUser={currentUser}
         onSaveEfyPlans={onUpdateEfyPlans}
       />
     </div>

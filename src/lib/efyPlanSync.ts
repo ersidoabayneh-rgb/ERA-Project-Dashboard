@@ -84,7 +84,15 @@ export function normalizeEfyYearPlan(
     baseCourseActual: normalize12(raw?.baseCourseActual),
     asphaltPlan: normalize12(raw?.asphaltPlan),
     asphaltActual: normalize12(raw?.asphaltActual),
-    updatedAt: raw?.updatedAt
+    updatedAt: raw?.updatedAt,
+    isLocked: raw?.isLocked,
+    approvedByDirectorate: raw?.approvedByDirectorate,
+    approvedBy: raw?.approvedBy,
+    approvedAt: raw?.approvedAt,
+    lockedBy: raw?.lockedBy,
+    lockedAt: raw?.lockedAt,
+    unlockedBy: raw?.unlockedBy,
+    unlockedAt: raw?.unlockedAt
   };
 }
 
@@ -545,6 +553,9 @@ export function buildEfyPlansFromProgressPlan(
   actualMonthKm?: number
 ): { nextEfyPlans: Record<string, EfyAnnualLayerPlan>; slot: EfyPeriodSlot } {
   const slot = resolveEfySlot(monthLabel, efyLabel);
+  if (existingEfyPlans?.[slot.efyYear]?.isLocked) {
+    return { nextEfyPlans: existingEfyPlans, slot };
+  }
   const currentYearPlan = normalizeEfyYearPlan(slot.efyYear, existingEfyPlans?.[slot.efyYear]);
 
   const nextContractorArr = [...currentYearPlan.physicalContractorPlan];

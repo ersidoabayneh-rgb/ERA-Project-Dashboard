@@ -797,6 +797,14 @@ export interface Project {
   eacScenario?: 'cpi_continues' | 'original_plan_resumes' | 'cost_and_schedule' | 'bottom_up_etc';
   bottomUpEtcEtb?: number;
   efyPlans?: Record<string, EfyAnnualLayerPlan>;
+  isMonthlyPlansLocked?: boolean;
+  monthlyPlansApprovedByDirectorate?: boolean;
+  monthlyPlansApprovedBy?: string;
+  monthlyPlansApprovedAt?: string;
+  monthlyPlansLockedBy?: string;
+  monthlyPlansLockedAt?: string;
+  monthlyPlansUnlockedBy?: string;
+  monthlyPlansUnlockedAt?: string;
 }
 
 export interface EfyAnnualLayerPlan {
@@ -811,6 +819,14 @@ export interface EfyAnnualLayerPlan {
   asphaltPlan: Array<number | null>;            // 12 months (Jul..Jun)
   asphaltActual: Array<number | null>;          // 12 months (Jul..Jun)
   updatedAt?: string;
+  isLocked?: boolean;
+  approvedByDirectorate?: boolean;
+  approvedBy?: string;
+  approvedAt?: string;
+  lockedBy?: string;
+  lockedAt?: string;
+  unlockedBy?: string;
+  unlockedAt?: string;
 }
 
 export interface DailyActivityEquipmentItem {

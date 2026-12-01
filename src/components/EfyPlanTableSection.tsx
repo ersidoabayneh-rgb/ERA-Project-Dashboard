@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarRange, DownloadCloud, Link2, Plus, RefreshCw, RotateCcw } from 'lucide-react';
-import { EfyAnnualLayerPlan, Project } from '../types';
+import { CalendarRange, DownloadCloud, Link2, Lock, Plus, RefreshCw, RotateCcw, ShieldCheck, Unlock } from 'lucide-react';
+import { EfyAnnualLayerPlan, Project, User } from '../types';
 import {
   buildEfyPlansFromProgressPlan,
   buildProgressComparisonsActualMap,
@@ -9,6 +9,7 @@ import {
   normalizeEfyYearPlan,
   resolveEfySlot
 } from '../lib/efyPlanSync';
+import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 
 const EFY_MONTH_SHORT = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
 
@@ -182,14 +183,18 @@ const EfyCellInput: React.FC<EfyCellInputProps> = ({ value, disabled, ariaLabel,
 interface EfyPlanTableSectionProps {
   project: Project;
   isReadonly?: boolean;
+  currentUser?: User | null;
   onSaveEfyPlans?: (efyPlans: Record<string, EfyAnnualLayerPlan>, actionDesc: string) => void;
 }
 
 export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   project,
   isReadonly = false,
+  currentUser,
   onSaveEfyPlans
 }) => {
+  const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
+  const isMasterAdmin = isStrictMasterAdmin(currentUser);
   const [selectedEfyYear, setSelectedEfyYear] = useState<string>(() => resolveInitialEfyYear(project));
   const [showAddYear, setShowAddYear] = useState<boolean>(false);
   const [customYearInput, setCustomYearInput] = useState<string>('');
@@ -225,6 +230,9 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     [project.efyPlans, selectedEfyYear]
   );
 
+  const isEfyYearLocked = Boolean(activePlan.isLocked);
+  const isEffectiveReadonly = Boolean(isReadonly || isEfyYearLocked);
+
   const effectivePhysicalActual = useMemo(() => {
     const stored = normalize12(activePlan.physicalActual);
     const fallbackYear = progressActualMap[selectedEfyYear] || {};
@@ -245,12 +253,16 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   );
 
   const handlePullFromProgressComparisons = () => {
-    if (isReadonly || !onSaveEfyPlans) return;
+    if (isEffectiveReadonly || !onSaveEfyPlans) return;
     const activeMonthLabel = project.progressPlanLabels?.monthLabel || activeProgressSlot.gregorianMonthLabel;
     const activeEfyLabel = project.progressPlanLabels?.efyLabel || `EFY ${activeProgressSlot.efyYear}`;
     const contractorMonth = Number(project.progressPlan?.contractor?.month ?? 0);
     const eraMonth = Number(project.progressPlan?.era?.month ?? 0);
     const actualMonth = Number(project.progressPlan?.actual?.month ?? 0);
+    if (project.efyPlans?.[activeProgressSlot.efyYear]?.isLocked) {
+      alert(`Locked Plan: ${activeProgressSlot.efyYear} EFY Plan is approved and locked by Directorate Admin. Master Admin must unlock it before importing updates.`);
+      return;
+    }
     const { nextEfyPlans, slot } = buildEfyPlansFromProgressPlan(
       project.efyPlans,
       activeMonthLabel,
@@ -260,8 +272,9 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
       actualMonth
     );
 
-    // Backfill all recorded Progress Comparisons Actual months across EFY years
+    // Backfill all recorded Progress Comparisons Actual months across unlocked EFY years
     Object.entries(progressActualMap).forEach(([yrKey, monthMap]) => {
+      if (nextEfyPlans[yrKey]?.isLocked) return;
       const normalizedYr = normalizeEfyYearPlan(yrKey, nextEfyPlans[yrKey]);
       const actualArr = [...normalize12(normalizedYr.physicalActual)];
       let yrChanged = false;
@@ -292,7 +305,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   };
 
   const handleCellCommit = (field: EfyPlanFieldKey, monthIdx: number, nextVal: number | null) => {
-    if (isReadonly || !onSaveEfyPlans) return;
+    if (isEffectiveReadonly || !onSaveEfyPlans) return;
 
     if (field === 'physicalActual') {
       const cellKey = `${selectedEfyYear}::${monthIdx}`;
@@ -335,7 +348,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   };
 
   const handleClearYear = () => {
-    if (isReadonly || !onSaveEfyPlans) return;
+    if (isEffectiveReadonly || !onSaveEfyPlans) return;
     const nextPlans: Record<string, EfyAnnualLayerPlan> = {
       ...(project.efyPlans || {}),
       [selectedEfyYear]: {
@@ -345,6 +358,59 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     };
     onSaveEfyPlans(nextPlans, `Cleared ${selectedEfyYear} EFY Plan entries`);
     setConfirmClearYear(false);
+  };
+
+  const handleToggleLockEfyPlan = () => {
+    if (!onSaveEfyPlans) return;
+    const currentlyLocked = Boolean(activePlan.isLocked);
+    if (currentlyLocked) {
+      if (!isMasterAdmin) {
+        alert(`Unauthorized: ${selectedEfyYear} EFY Plan is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`);
+        return;
+      }
+      if (!window.confirm(`Unlock ${selectedEfyYear} EFY Plan & Pavement Progress Schedule so authorized personnel can edit it until Directorate Admin re-approves and locks it?`)) {
+        return;
+      }
+    } else {
+      if (!isDirectorateAdmin) {
+        alert('Unauthorized: Approving and locking EFY Plans is restricted exclusively to Directorate Admin.');
+        return;
+      }
+      if (!window.confirm(`Approve & Lock ${selectedEfyYear} EFY Plan & Pavement Progress Schedule? Once approved and locked, all figures for ${selectedEfyYear} EFY will be read-only for all users until unlocked by Master Admin.`)) {
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName =
+      currentUser?.fullName ||
+      currentUser?.username ||
+      (currentlyLocked ? 'Master Admin' : 'Directorate Admin');
+
+    const updatedYearPlan: EfyAnnualLayerPlan = {
+      ...activePlan,
+      isLocked: !currentlyLocked,
+      approvedByDirectorate: !currentlyLocked,
+      approvedBy: !currentlyLocked ? actorName : undefined,
+      approvedAt: !currentlyLocked ? nowIso : undefined,
+      lockedBy: !currentlyLocked ? actorName : undefined,
+      lockedAt: !currentlyLocked ? nowIso : undefined,
+      unlockedBy: currentlyLocked ? actorName : undefined,
+      unlockedAt: currentlyLocked ? nowIso : undefined,
+      updatedAt: nowIso
+    };
+
+    const nextPlans: Record<string, EfyAnnualLayerPlan> = {
+      ...(project.efyPlans || {}),
+      [selectedEfyYear]: updatedYearPlan
+    };
+
+    onSaveEfyPlans(
+      nextPlans,
+      !currentlyLocked
+        ? `Directorate Admin (${actorName}) approved & locked ${selectedEfyYear} EFY Plan & Pavement Progress Schedule`
+        : `Master Admin (${actorName}) unlocked ${selectedEfyYear} EFY Plan & Pavement Progress Schedule`
+    );
   };
 
   const handleAddYearSubmit = (e: React.FormEvent) => {
@@ -474,7 +540,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
             </button>
           )}
 
-          {!isReadonly && onSaveEfyPlans && (
+          {!isEffectiveReadonly && onSaveEfyPlans && (
             <button
               type="button"
               onClick={handlePullFromProgressComparisons}
@@ -496,7 +562,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
             <span>Export CSV</span>
           </button>
 
-          {!isReadonly && hasAnyValueInYear && (
+          {!isEffectiveReadonly && hasAnyValueInYear && (
             confirmClearYear ? (
               <div className="flex items-center gap-1">
                 <button
@@ -526,8 +592,50 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
               </button>
             )
           )}
+
+          {onSaveEfyPlans && !isEfyYearLocked && isDirectorateAdmin && (
+            <button
+              type="button"
+              onClick={handleToggleLockEfyPlan}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+              title={`Directorate Admin Only: Approve & Lock ${selectedEfyYear} EFY Plan against further edits`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Approve &amp; Lock {selectedEfyYear} Plan</span>
+            </button>
+          )}
+
+          {onSaveEfyPlans && isEfyYearLocked && isMasterAdmin && (
+            <button
+              type="button"
+              onClick={handleToggleLockEfyPlan}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+              title={`Master Admin Only: Unlock ${selectedEfyYear} EFY Plan for edits`}
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Unlock {selectedEfyYear} Plan</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Directorate Admin Approval & Lock Banner */}
+      {isEfyYearLocked && (
+        <div className="px-4 py-2.5 bg-rose-50/90 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-800/60 flex flex-wrap items-center justify-between gap-2 text-rose-950 dark:text-rose-200">
+          <div className="flex items-center gap-2 text-xs">
+            <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>
+              <strong className="font-bold uppercase tracking-wide">{selectedEfyYear} EFY Plan Approved &amp; Locked</strong>
+              {' '}by <strong>{activePlan.lockedBy || activePlan.approvedBy || 'Directorate Admin'}</strong>
+              {activePlan.approvedAt ? ` on ${new Date(activePlan.approvedAt).toLocaleDateString()}` : ''}.
+              {' '}All plan cells are read-only until unlocked by Master Admin.
+            </span>
+          </div>
+          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-rose-600 text-white shrink-0">
+            Directorate Admin Locked
+          </span>
+        </div>
+      )}
 
       {/* 4 Stacked EFY Plan Tables matching reference format */}
       <div className="p-3.5 space-y-4 overflow-x-auto">
@@ -593,7 +701,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                           <span>{row.label}</span>
                           {isActualPhysicalRow && (
                             <span
-                              className="inline-flex items-center gap-0.5 px-1 py-0.2 text-[9px] font-bold uppercase tracking-tight rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-700/60"
+                              className="inline-flex items-center gap-0.5 px-1 py-0.5 text-[9px] font-bold uppercase tracking-tight rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-700/60"
                               title="Bidirectionally linked with Progress Comparisons Actual"
                             >
                               <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -630,7 +738,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                           >
                             <EfyCellInput
                               value={rowValues[mIdx] ?? null}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               ariaLabel={`${selectedEfyYear} ${block.titleSuffix} - ${row.label} - ${mLabel}`}
                               onCommit={val => handleCellCommit(row.field, mIdx, val)}
                             />

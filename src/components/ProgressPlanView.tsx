@@ -648,6 +648,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
       return;
     }
+    if (project.efyPlans?.[linkedEfy.slot.efyYear]?.isLocked) {
+      alert(`Locked Plan: ${linkedEfy.slot.efyYear} EFY Plan is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
+      return;
+    }
     const { nextEfyPlans, slot } = buildEfyPlansFromProgressPlan(
       project.efyPlans,
       monthLabel,

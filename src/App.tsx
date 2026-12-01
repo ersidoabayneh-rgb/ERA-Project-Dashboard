@@ -57,6 +57,7 @@ import {
 } from './lib/reportExclusionUtils';
 import { sortProgressPlanHistoryDescending } from './lib/monthlySync';
 import { buildProjectUpdatesFromEfyPlans } from './lib/efyPlanSync';
+import { isStrictDirectorateAdmin, isStrictMasterAdmin } from './lib/monthlyEvaluationLocks';
 
 export function hasApprovalCredentials(user: User | null): boolean {
   if (!user) return false;
@@ -3240,9 +3241,55 @@ let isBatchSyncRunning = false;
       return;
     }
 
+    // 2b. Monthly Cumulative S-Curve Plans Lock Governance (Approve & Lock: Directorate Admin ONLY; Unlock: Master Admin ONLY)
+    if (fields.isMonthlyPlansLocked !== undefined && fields.isMonthlyPlansLocked !== Boolean(currentProject.isMonthlyPlansLocked)) {
+      if (fields.isMonthlyPlansLocked && !isStrictDirectorateAdmin(currentUserObj)) {
+        alert('Unauthorized: Approving and locking Monthly Cumulative Plans is restricted exclusively to Directorate Admin.');
+        return;
+      }
+      if (!fields.isMonthlyPlansLocked && !isStrictMasterAdmin(currentUserObj)) {
+        alert('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+        return;
+      }
+    }
+    if (currentProject.isMonthlyPlansLocked && fields.monthly !== undefined && fields.isMonthlyPlansLocked !== false) {
+      alert('🔒 MONTHLY CUMULATIVE PLANS LOCKED\n\nMonthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+      return;
+    }
+
+    // 2c. EFY Plan Year Lock Governance (Approve & Lock: Directorate Admin ONLY; Unlock: Master Admin ONLY)
+    let guardedEfyPlans = fields.efyPlans;
+    if (fields.efyPlans !== undefined) {
+      const nextEfyCopy: typeof fields.efyPlans = { ...fields.efyPlans };
+      const allYrKeys = new Set([
+        ...Object.keys(currentProject.efyPlans || {}),
+        ...Object.keys(fields.efyPlans || {})
+      ]);
+      for (const yrKey of allYrKeys) {
+        const prevYr = currentProject.efyPlans?.[yrKey];
+        const nextYr = fields.efyPlans?.[yrKey];
+        const wasLocked = Boolean(prevYr?.isLocked);
+        const willLock = Boolean(nextYr?.isLocked);
+        if (!wasLocked && willLock && !isStrictDirectorateAdmin(currentUserObj)) {
+          alert(`Unauthorized: Approving and locking ${yrKey} EFY Plan is restricted exclusively to Directorate Admin.`);
+          return;
+        }
+        if (wasLocked && !willLock && !isStrictMasterAdmin(currentUserObj)) {
+          alert(`Unauthorized: ${yrKey} EFY Plan is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`);
+          return;
+        }
+        // Preserve already-locked EFY year schedule untouched if another action touched efyPlans
+        if (wasLocked && willLock && prevYr) {
+          nextEfyCopy[yrKey] = prevYr;
+        }
+      }
+      guardedEfyPlans = nextEfyCopy;
+    }
+
     const updatedProject = {
       ...currentProject,
       ...fields,
+      ...(guardedEfyPlans !== undefined ? { efyPlans: guardedEfyPlans } : {}),
       lastModifiedBy: currentUserObj.username,
       lastModifiedAt: new Date().toISOString(),
       lastModifiedSection: sectionName
@@ -3299,12 +3346,14 @@ let isBatchSyncRunning = false;
 
     // 1. S-Curve & Overall Physical Progress automatic bidirectional integration
     if (fields.physicalProgress !== undefined) {
-      const syncResult = updateMonthlyWithProgress(currentProject, fields.physicalProgress);
-      if (syncResult.error) {
-        alert(`Progress Update Validation Notice:\n\n${syncResult.error}`);
-        return;
+      if (!currentProject.isMonthlyPlansLocked) {
+        const syncResult = updateMonthlyWithProgress(currentProject, fields.physicalProgress);
+        if (syncResult.error) {
+          alert(`Progress Update Validation Notice:\n\n${syncResult.error}`);
+          return;
+        }
+        updatedProject.monthly = syncResult.updatedMonthly;
       }
-      updatedProject.monthly = syncResult.updatedMonthly;
       updatedProject.physicalProgress = fields.physicalProgress;
     } else if (fields.monthly !== undefined) {
       // Keep overall physicalProgress synchronized with the exact live Actual value in the monthly table
@@ -6033,7 +6082,9 @@ let isBatchSyncRunning = false;
               {activeTab === 'monthly' && (
                 <MonthlyScurveView
                   project={currentProject}
+                  currentUser={currentUserObj}
                   isReadonly={!canUserEditPage(currentUserObj, 'monthly')}
+                  onProjectUpdate={handleProjectUpdate}
                   onUpdateMonthly={(monthly) => handleProjectUpdate({ monthly }, 'Cumulative S-Curve records Updated')}
                   onUpdateEfyPlans={(efyPlans, desc) => {
                     const progressPatch = buildProjectUpdatesFromEfyPlans(currentProject, efyPlans);
