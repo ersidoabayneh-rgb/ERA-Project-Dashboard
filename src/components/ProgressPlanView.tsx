@@ -45,6 +45,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import {
+  getCanonicalProgressPlanMonthKey,
   parseMonthKey,
   sortProgressPlanHistoryDescending,
   sortProgressPlanHistoryWithOrder
@@ -279,8 +280,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   // Check if current active comparison month is validated and locked
   const activeRecordMatch = useMemo(() => {
-    return historyList.find(h => h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()) || null;
-  }, [historyList, monthLabel]);
+    const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+    return (
+      historyList.find(
+        h =>
+          h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase() ||
+          getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeKey
+      ) || null
+    );
+  }, [historyList, monthLabel, efyLabel]);
 
   const isActiveMonthLocked = Boolean(activeRecordMatch?.isLocked);
 
@@ -470,16 +478,23 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       : (project.physicalProgress || 0);
 
     const snapshotId = `hist_${monthLabel.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`;
+    const targetMonthKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel, snapshotId);
     const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
-    const existingTarget = existing.find(h => h.id === snapshotId || h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase());
+    const existingTarget = existing.find(
+      h =>
+        h.id === snapshotId ||
+        h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase() ||
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetMonthKey
+    );
 
     if (existingTarget?.isLocked) {
       alert(`Locked Record: The monthly record for "${existingTarget.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it before any changes can be saved.`);
       return;
     }
 
+    const resolvedId = existingTarget?.id || snapshotId;
     const newSnapshot: ProgressPlanHistoryItem = {
-      id: snapshotId,
+      id: resolvedId,
       monthLabel,
       quarterLabel,
       efyLabel,
@@ -504,7 +519,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       lockedBy: existingTarget?.lockedBy
     };
 
-    const filtered = existing.filter(h => h.id !== snapshotId && h.monthLabel !== monthLabel);
+    const filtered = existing.filter(
+      h =>
+        h.id !== resolvedId &&
+        h.id !== snapshotId &&
+        h.monthLabel.trim().toLowerCase() !== monthLabel.trim().toLowerCase() &&
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) !== targetMonthKey
+    );
     const updatedHistory = sortProgressPlanHistoryDescending([newSnapshot, ...filtered]);
 
     try {
@@ -558,8 +579,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     setActivePlan(mergedPlan);
 
     const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
     const matchIdx = existing.findIndex(
-      h => h.monthLabel && h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()
+      h =>
+        (h.monthLabel && h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()) ||
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeKey
     );
     const updates: Partial<Project> = {
       progressPlan: mergedPlan,
@@ -797,11 +821,27 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     if (!editingItem) return;
 
     const existingAll = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
-    const existingSameMonth = existingAll.find(
-      h => h.id === editingItem.id || h.monthLabel.trim().toLowerCase() === editingItem.monthLabel.trim().toLowerCase()
+    const targetMonthKey = getCanonicalProgressPlanMonthKey(
+      editingItem.monthLabel,
+      editingItem.efyLabel,
+      editingItem.id
     );
+    const conflictingLockedSameMonth = existingAll.find(
+      h =>
+        h.isLocked &&
+        (h.monthLabel.trim().toLowerCase() === editingItem.monthLabel.trim().toLowerCase() ||
+          getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetMonthKey)
+    );
+    const existingSameMonth =
+      conflictingLockedSameMonth ||
+      existingAll.find(
+        h =>
+          h.monthLabel.trim().toLowerCase() === editingItem.monthLabel.trim().toLowerCase() ||
+          getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetMonthKey
+      ) ||
+      existingAll.find(h => h.id === editingItem.id);
     if (editingItem.isLocked || existingSameMonth?.isLocked) {
-      alert(`Locked Record: Monthly record for "${editingItem.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first before saving edits.`);
+      alert(`Locked Record: Monthly record for "${existingSameMonth?.monthLabel || editingItem.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first before saving edits.`);
       return;
     }
 
@@ -816,6 +856,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
     const updatedItem: ProgressPlanHistoryItem = {
       ...editingItem,
+      id: existingSameMonth?.id || editingItem.id,
       contractorTodate: cappedContractorTodate,
       eraTodate: cappedEraTodate,
       actualTodate: cappedActualTodate,
@@ -823,18 +864,24 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     };
 
     const existing = project.progressPlanHistory || historyList;
-    let updatedHistory: ProgressPlanHistoryItem[];
-    if (existing.some(h => h.id === updatedItem.id)) {
-      updatedHistory = existing.map(h => h.id === updatedItem.id ? updatedItem : h);
-    } else {
-      updatedHistory = [updatedItem, ...existing.filter(h => h.id !== updatedItem.id && h.monthLabel !== updatedItem.monthLabel)];
-    }
+    // Remove any duplicate entry for this ID or this canonical month (even if it had a different Quarter label)
+    const remaining = existing.filter(
+      h =>
+        h.id !== updatedItem.id &&
+        h.id !== editingItem.id &&
+        h.monthLabel.trim().toLowerCase() !== updatedItem.monthLabel.trim().toLowerCase() &&
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) !== targetMonthKey
+    );
+    const updatedHistory = [updatedItem, ...remaining];
 
     const sortedHistory = sortProgressPlanHistoryDescending(updatedHistory);
     try {
       localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
     } catch {}
-    const isCurrentlyActive = updatedItem.monthLabel === monthLabel;
+    const isCurrentlyActive =
+      updatedItem.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase() ||
+      getCanonicalProgressPlanMonthKey(updatedItem.monthLabel, updatedItem.efyLabel, updatedItem.id) ===
+        getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
     const projectUpdates: Partial<Project> = {
       progressPlanHistory: sortedHistory
     };
@@ -1750,9 +1797,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const newId = `hist_${Date.now()}`;
+                  const targetKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+                  const existingMatch = historyList.find(
+                    h => getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
+                  );
+                  if (existingMatch?.isLocked) {
+                    alert(`Locked Record: "${existingMatch.monthLabel}" already has a locked monthly record. Only one record per month is allowed, and Master Admin must unlock it first to modify.`);
+                    return;
+                  }
+                  const snapshotId = existingMatch?.id || `hist_${monthLabel.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`;
                   const newItem: ProgressPlanHistoryItem = {
-                    id: newId,
+                    id: snapshotId,
                     monthLabel: monthLabel,
                     quarterLabel: quarterLabel,
                     efyLabel: efyLabel,
@@ -1775,7 +1830,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   setIsModalOpen(true);
                 }}
                 className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wide flex items-center gap-1.5 transition cursor-pointer"
-                title="Capture custom milestone snapshot"
+                title="Capture or update single milestone snapshot for the selected month"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Record</span>
@@ -2390,46 +2445,73 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             </div>
 
             {/* Period Labels Inputs */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Month Label</label>
-                <input
-                  type="text"
-                  value={editingItem.monthLabel}
-                  disabled={editingItem.isLocked}
-                  onChange={(e) => setEditingItem({ ...editingItem, monthLabel: e.target.value })}
-                  placeholder="e.g. Aug '24"
-                  className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                    editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
-                  }`}
-                />
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Month Label</label>
+                  <input
+                    type="text"
+                    value={editingItem.monthLabel}
+                    disabled={editingItem.isLocked}
+                    onChange={(e) => setEditingItem({ ...editingItem, monthLabel: e.target.value })}
+                    placeholder="e.g. Aug '24"
+                    className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
+                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Quarter Label</label>
+                  <input
+                    type="text"
+                    value={editingItem.quarterLabel || ''}
+                    disabled={editingItem.isLocked}
+                    onChange={(e) => setEditingItem({ ...editingItem, quarterLabel: e.target.value })}
+                    placeholder="e.g. July 2024-September 2024"
+                    className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
+                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">EFY Label</label>
+                  <input
+                    type="text"
+                    value={editingItem.efyLabel}
+                    disabled={editingItem.isLocked}
+                    onChange={(e) => setEditingItem({ ...editingItem, efyLabel: e.target.value })}
+                    placeholder="e.g. EFY 2017"
+                    className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
+                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    }`}
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Quarter Label</label>
-                <input
-                  type="text"
-                  value={editingItem.quarterLabel || ''}
-                  disabled={editingItem.isLocked}
-                  onChange={(e) => setEditingItem({ ...editingItem, quarterLabel: e.target.value })}
-                  placeholder="e.g. July 2024-September 2024"
-                  className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                    editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
-                  }`}
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">EFY Label</label>
-                <input
-                  type="text"
-                  value={editingItem.efyLabel}
-                  disabled={editingItem.isLocked}
-                  onChange={(e) => setEditingItem({ ...editingItem, efyLabel: e.target.value })}
-                  placeholder="e.g. EFY 2017"
-                  className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                    editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
-                  }`}
-                />
-              </div>
+              {(() => {
+                const targetKey = getCanonicalProgressPlanMonthKey(editingItem.monthLabel, editingItem.efyLabel, editingItem.id);
+                const clash = historyList.find(
+                  h =>
+                    h.id !== editingItem.id &&
+                    getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
+                );
+                if (!clash) return null;
+                return (
+                  <div
+                    className={`text-[11px] font-bold px-3 py-1.5 rounded-xl border flex items-center gap-2 ${
+                      clash.isLocked
+                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                        : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {clash.isLocked
+                        ? `Locked record already exists for "${clash.monthLabel}" (${clash.quarterLabel || 'Q1'}). Only one record per month is allowed and it cannot be overwritten while locked.`
+                        : `Record for "${clash.monthLabel}" (${clash.quarterLabel || 'Q1'}) already exists — saving will update this single monthly record (no duplicate Quarter entry will be kept).`}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Modal Matrix Table */}
@@ -2683,19 +2765,31 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={handleSaveModalUpdates}
-                disabled={editingItem.isLocked}
-                className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide shadow-xs transition flex items-center gap-1.5 ${
-                  editingItem.isLocked
-                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
-                    : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white cursor-pointer'
-                }`}
-              >
-                <Check className="w-4 h-4" />
-                <span>{editingItem.isLocked ? 'Locked Record (Master Admin Only)' : (modalMode === 'add_previous' ? 'Save Previous Milestone Record' : 'Save Updates')}</span>
-              </button>
+              {(() => {
+                const targetKey = getCanonicalProgressPlanMonthKey(editingItem.monthLabel, editingItem.efyLabel, editingItem.id);
+                const lockedClash = historyList.some(
+                  h =>
+                    h.id !== editingItem.id &&
+                    h.isLocked &&
+                    getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
+                );
+                const isBlocked = Boolean(editingItem.isLocked || lockedClash);
+                return (
+                  <button
+                    type="button"
+                    onClick={handleSaveModalUpdates}
+                    disabled={isBlocked}
+                    className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide shadow-xs transition flex items-center gap-1.5 ${
+                      isBlocked
+                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                        : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white cursor-pointer'
+                    }`}
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{isBlocked ? 'Locked Record (Master Admin Only)' : (modalMode === 'add_previous' ? 'Save Previous Milestone Record' : 'Save Updates')}</span>
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>

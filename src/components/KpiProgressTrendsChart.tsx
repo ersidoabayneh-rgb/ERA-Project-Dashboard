@@ -31,7 +31,7 @@ import {
 } from 'recharts';
 import { Project, MonthlyProgress, ProgressPlanHistoryItem } from '../types';
 import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
-import { sortProgressPlanHistoryDescending } from '../lib/monthlySync';
+import { getCanonicalProgressPlanMonthKey, sortProgressPlanHistoryDescending } from '../lib/monthlySync';
 
 interface KpiProgressTrendsChartProps {
   project: Project;
@@ -97,7 +97,13 @@ export default function KpiProgressTrendsChart({
       monthlyList.forEach((m, idx) => {
         if (m.actual !== null && m.actual !== undefined && m.actual !== '') {
           const monthLabel = m.month;
-          const exists = updatedHistory.some(h => h.monthLabel.toLowerCase() === monthLabel.toLowerCase());
+          const efyLabel = project.progressPlanLabels?.efyLabel || 'EFY 2018';
+          const targetKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+          const exists = updatedHistory.some(
+            h =>
+              h.monthLabel.toLowerCase() === monthLabel.toLowerCase() ||
+              getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
+          );
           if (!exists) {
             const newItem: ProgressPlanHistoryItem = {
               id: 'auto_archive_12m_' + Date.now() + '_' + idx,

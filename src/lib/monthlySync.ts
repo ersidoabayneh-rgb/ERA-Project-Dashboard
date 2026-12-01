@@ -878,13 +878,91 @@ function extractIdTimestamp(id?: string): number {
 }
 
 /**
- * Sorts elapsed month history items strictly in chronological order (latest month on top by default).
+ * Produces a canonical monthly key (ignoring Quarter label & formatting variants)
+ * so that a specific month can only ever have one record in ELAPSED MONTHS & EFY HISTORY LIST.
+ */
+export function getCanonicalProgressPlanMonthKey(
+  monthLabel?: string,
+  efyLabel?: string,
+  id?: string
+): string {
+  const safeLabel = (monthLabel || '').trim();
+  const safeId = (id || '').trim();
+
+  if (safeId.startsWith('efy_') || /baseline plan/i.test(safeLabel)) {
+    return `baseline::${(efyLabel || safeLabel || safeId).trim().toLowerCase()}`;
+  }
+
+  const rank = parseProgressPlanMonthRank(safeLabel, efyLabel);
+  if (rank > 0) {
+    return `ym::${Math.floor(rank / 100)}`;
+  }
+
+  return `raw::${safeLabel.toLowerCase().replace(/\s+/g, ' ') || safeId.toLowerCase()}`;
+}
+
+function getProgressPlanItemPriority(item: ProgressPlanHistoryItem): {
+  lockedRank: number;
+  auditTs: number;
+  idTs: number;
+  actualKm: number;
+} {
+  return {
+    lockedRank: item.isLocked || item.approvedByDirectorate ? 1 : 0,
+    auditTs: Date.parse(item.approvedAt || item.lockedAt || item.unlockedAt || '') || 0,
+    idTs: extractIdTimestamp(item.id),
+    actualKm: Number(item.actualTodate || item.physicalProgress || item.actualMonth || 0),
+  };
+}
+
+/**
+ * Collapses duplicate records sharing the same canonical month (including records with different Quarter labels)
+ * so only one authoritative record exists per specific month.
+ */
+export function deduplicateProgressPlanHistory(
+  items: ProgressPlanHistoryItem[]
+): ProgressPlanHistoryItem[] {
+  const map = new Map<string, ProgressPlanHistoryItem>();
+
+  for (const item of items || []) {
+    if (!item) continue;
+    const key = getCanonicalProgressPlanMonthKey(item.monthLabel, item.efyLabel, item.id);
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, item);
+      continue;
+    }
+
+    const pNew = getProgressPlanItemPriority(item);
+    const pOld = getProgressPlanItemPriority(existing);
+
+    const isNewBetter =
+      pNew.lockedRank !== pOld.lockedRank
+        ? pNew.lockedRank > pOld.lockedRank
+        : pNew.auditTs !== pOld.auditTs
+        ? pNew.auditTs > pOld.auditTs
+        : pNew.idTs !== pOld.idTs
+        ? pNew.idTs > pOld.idTs
+        : pNew.actualKm > pOld.actualKm;
+
+    if (isNewBetter) {
+      map.set(key, item);
+    }
+  }
+
+  return Array.from(map.values());
+}
+
+/**
+ * Deduplicates by canonical month and sorts elapsed month history items strictly in chronological order
+ * (latest month on top by default).
  */
 export function sortProgressPlanHistoryWithOrder(
   items: ProgressPlanHistoryItem[],
   order: 'desc' | 'asc' = 'desc'
 ): ProgressPlanHistoryItem[] {
-  return [...(items || [])].sort((a, b) => {
+  const deduped = deduplicateProgressPlanHistory(items || []);
+  return deduped.sort((a, b) => {
     const valA = parseProgressPlanMonthRank(a.monthLabel, a.efyLabel);
     const valB = parseProgressPlanMonthRank(b.monthLabel, b.efyLabel);
     if (valA !== valB) {
