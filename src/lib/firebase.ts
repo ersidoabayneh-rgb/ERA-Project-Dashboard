@@ -99,7 +99,6 @@ if (typeof window !== 'undefined') {
       if (msg.includes('QuotaExceededError') || msg.includes('b815')) {
         reclaimFirestoreWebStorageKeys();
       }
-      console.warn('Handled background Firebase notice gracefully:', msg);
     }
   });
 
@@ -110,7 +109,6 @@ if (typeof window !== 'undefined') {
       if (msg.includes('QuotaExceededError') || msg.includes('b815')) {
         reclaimFirestoreWebStorageKeys();
       }
-      console.warn('Handled background Firebase window error gracefully:', msg);
     }
   });
 }
@@ -123,21 +121,12 @@ export async function testFirestoreConnection() {
     const timeoutPromise = new Promise<'timeout'>((resolve) =>
       setTimeout(() => resolve('timeout'), 4500)
     );
-    const result = await Promise.race([
+    await Promise.race([
       getDocFromServer(doc(db, 'test', 'connection')).then(() => 'ok' as const),
       timeoutPromise
     ]);
-    if (result === 'ok') {
-      console.log("Firestore connection test passed.");
-    } else {
-      console.log("Firestore connection check deferred; running with local cache.");
-    }
-  } catch (error: any) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn("Firestore running in offline mode. Local persistence active.");
-    } else {
-      console.log("Firestore running with resilient offline-first cache.");
-    }
+  } catch {
+    // Resilient local & REST storage mode stays active when offline or unreachable
   }
 }
 

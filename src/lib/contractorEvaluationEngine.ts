@@ -2,6 +2,7 @@ import { Project, KpiAllocatedItem, MonthlyResourceRecord } from '../types';
 import { ProgressKpiCalculationResult } from './kpiProgressCalculator';
 import { EvmMetrics } from './evmCalculations';
 import { isRfiRecord, deduplicateSubmittals, isSubmittalApproved, isSubmittalRejected } from './submittalHelpers';
+import { getBondEvaluation, isBondNeutralStatus } from './bondUtils';
 
 export type PerformanceGrade = 'Excellent' | 'Good' | 'Satisfactory' | 'Marginal' | 'Unsatisfactory';
 
@@ -720,7 +721,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   // Linked KPIs: G3 (CM-1, CM-2), G7 (CL-4), G12/SC12.3 (CC-3A..CC-3F)
   // =========================================================================
   const bondsList = (project.bonds || []).filter(b => b.status !== 'N/A');
-  const expiredBonds = bondsList.filter(b => b.status === 'Expired').length;
+  const expiredBonds = bondsList.filter(b => !isBondNeutralStatus(b.status) && getBondEvaluation(b).isExpired).length;
   const validBonds = bondsList.length - expiredBonds;
 
   const sc123RawScore = getSscScore('SC12.3');

@@ -267,7 +267,7 @@ export interface BondGuarantee {
   amountUsd?: number;
   issueDate: string;
   expireDate: string;
-  status: 'Valid' | 'Recovered' | 'Expired' | 'N/A';
+  status: 'Valid' | 'Recovered' | 'Returned' | 'Expired' | 'N/A';
   policyOrBondRefNo?: string;
   attachments?: BondAttachment[];
   pdfGenerated?: boolean;

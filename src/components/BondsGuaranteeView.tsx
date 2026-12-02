@@ -19,6 +19,7 @@ import { DEFAULT_FINANCIAL_INSTITUTES } from '../data/defaultFinancialInstitutes
 import { DEFAULT_GUARANTY_POLICY_CATEGORIES } from '../data/defaultGuarantyCategories';
 import FinancialInstitutesAndGuarantiesModal from './FinancialInstitutesAndGuarantiesModal';
 import { generateBondGuaranteePdf } from '../lib/bondPdfGenerator';
+import { getBondEvaluation, isBondRecoveredOrReturned } from '../lib/bondUtils';
 
 interface BondsGuaranteeViewProps {
   project: Project;
@@ -118,11 +119,9 @@ export default function BondsGuaranteeView({ project, currentUser, onUpdateBonds
           }
         }
 
-        // Auto convert to Expired if expire date is in the past (unless Recovered or returned)
+        // Auto convert to Expired if expire date is in the past (unless Recovered, Returned, or Amortized)
         if (field === 'expireDate' && value) {
-          const st = String(item.status || '').toLowerCase();
-          const isRecoveredOrReturned = st === 'recovered' || st.includes('returned') || st.includes('amortized');
-          if (!isRecoveredOrReturned) {
+          if (!isBondRecoveredOrReturned(item.status) && item.status !== 'N/A') {
             const exp = new Date(value);
             const now = new Date();
             if (exp < now) {
@@ -258,20 +257,21 @@ export default function BondsGuaranteeView({ project, currentUser, onUpdateBonds
     formatAccounting(v, '');
 
   const checkStatus = (b: BondGuarantee) => {
-    const st = String(b.status || '').toLowerCase();
-    const isRecoveredOrReturned = st === 'recovered' || st.includes('recovered') || st.includes('returned') || st.includes('amortized');
-    if (isRecoveredOrReturned) return { text: 'Recovered / Valid', class: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/20 dark:text-emerald-400 border-emerald-200' };
-    if (b.status === 'N/A') return { text: 'N/A', class: 'bg-slate-100 text-slate-600 dark:bg-slate-800' };
+    const evalRes = getBondEvaluation(b, 45);
+    if (evalRes.isRecoveredOrReturned) {
+      const stLower = String(b.status || '').toLowerCase();
+      const label = stLower.includes('returned') && !stLower.includes('recovered')
+        ? 'Returned / Valid'
+        : 'Recovered / Valid';
+      return { text: label, class: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/20 dark:text-emerald-400 border-emerald-200' };
+    }
+    if (evalRes.isNA) return { text: 'N/A', class: 'bg-slate-100 text-slate-600 dark:bg-slate-800' };
 
-    const now = new Date();
-    const exp = new Date(b.expireDate);
-    
-    if (b.status === 'Expired' || exp < now) {
+    if (evalRes.isExpired) {
       return { text: 'Expired', class: 'bg-rose-50 text-rose-800 dark:bg-rose-950/30 dark:text-rose-400 border-rose-300 animate-pulse' };
     }
-    
-    const fortyFiveDays = 45 * 86450000;
-    if (exp.getTime() - now.getTime() < fortyFiveDays) {
+
+    if (evalRes.isExpiringSoon) {
       return { text: 'Expiring Soon', class: 'bg-amber-50 text-amber-800 dark:bg-amber-950/20 dark:text-amber-400 border-amber-300 font-bold' };
     }
 
@@ -552,7 +552,8 @@ export default function BondsGuaranteeView({ project, currentUser, onUpdateBonds
                     className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2 py-1 rounded-xl font-bold text-xs outline-none"
                   >
                     <option value="Valid">Valid</option>
-                    <option value="Recovered">Recovered / Returned</option>
+                    <option value="Recovered">Recovered</option>
+                    <option value="Returned">Returned</option>
                     <option value="Expired">Expired</option>
                     <option value="N/A">N/A</option>
                   </select>

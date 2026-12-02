@@ -180,18 +180,22 @@ export function handleFsError(err: any): void {
     return;
   }
   if (
-    msg.includes('resource-exhausted') || 
-    msg.includes('Quota limit exceeded') || 
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota limit exceeded') ||
     msg.includes('code=resource-exhausted') ||
     msg.includes('PERMISSION_DENIED') ||
     msg.includes('permission-denied') ||
     msg.includes('Cloud Firestore API has not been used') ||
     msg.includes('firestore.googleapis.com') ||
-    msg.includes('7 PERMISSION_DENIED')
+    msg.includes('7 PERMISSION_DENIED') ||
+    msg.includes('unavailable') ||
+    msg.includes('Could not reach Cloud Firestore') ||
+    msg.includes('Backend didn\'t respond') ||
+    msg.includes('client is offline') ||
+    msg.includes('failed-precondition')
   ) {
     if (!syncSuspendedState) {
       syncSuspendedState = true;
-      console.warn('[Firestore Notice]: Cloud Firestore unavailable or disabled on project. Operating seamlessly in resilient local & REST storage mode.');
     }
   }
 }
@@ -271,17 +275,22 @@ export async function safeFetchDeletedProjectIds(): Promise<string[]> {
     }
   } catch {}
 
-  try {
-    const querySnapshot = await getDocs(collection(db, 'deleted_projects')).catch(() => null);
-    if (querySnapshot && !querySnapshot.empty) {
-      querySnapshot.forEach(docSnap => {
-        const data = docSnap.data();
-        if (data && data.id) localSet.add(data.id);
-        if (docSnap.id) localSet.add(docSnap.id);
+  if (!isSyncSuspended()) {
+    try {
+      const querySnapshot = await getDocs(collection(db, 'deleted_projects')).catch((err) => {
+        handleFsError(err);
+        return null;
       });
+      if (querySnapshot && !querySnapshot.empty) {
+        querySnapshot.forEach(docSnap => {
+          const data = docSnap.data();
+          if (data && data.id) localSet.add(data.id);
+          if (docSnap.id) localSet.add(docSnap.id);
+        });
+      }
+    } catch (e) {
+      handleFsError(e);
     }
-  } catch (e) {
-    // Silently handle offline/missing collection without console warning
   }
 
   const result = Array.from(localSet);
@@ -489,7 +498,6 @@ export async function safeDeleteProject(id: string, projectName?: string, delete
         deletedBy: deletedBy || 'Administrator'
       }, { merge: true }).catch(err => {
         handleFsError(err);
-        console.warn('Firestore write deleted_project tombstone notice:', err);
       })
     );
 
@@ -497,7 +505,6 @@ export async function safeDeleteProject(id: string, projectName?: string, delete
     syncPromises.push(
       deleteDoc(doc(db, 'projects', id)).catch(fsErr => {
         handleFsError(fsErr);
-        console.warn('Firestore delete project notice:', fsErr);
       })
     );
 
@@ -553,60 +560,65 @@ export async function safeFetchProjects(): Promise<Project[] | null> {
     // Optional backend REST disabled/not present
   }
 
-  try {
-    const querySnapshot = await getDocs(collection(db, 'projects')).catch(() => null);
-    if (querySnapshot && !querySnapshot.empty) {
-      const fsProjects: Project[] = [];
-      querySnapshot.forEach(docSnap => {
-        const data = docSnap.data() as Project;
-        if (data && data.id && !deletedSet.has(data.id)) {
-          fsProjects.push(normalizeProject(data));
-        }
+  if (!isSyncSuspended()) {
+    try {
+      const querySnapshot = await getDocs(collection(db, 'projects')).catch((err) => {
+        handleFsError(err);
+        return null;
       });
-      if (fsProjects.length > 0) {
-        if (!fetched) {
-          fetched = fsProjects;
-        } else {
-          // Merge Firestore projects into fetched projects
-          const map = new Map<string, Project>();
-          fetched.forEach(p => {
-            if (!deletedSet.has(p.id)) map.set(p.id, p);
-          });
-          fsProjects.forEach(p => {
-            if (deletedSet.has(p.id)) return;
-            const existing = map.get(p.id);
-            if (!existing) {
-              map.set(p.id, p);
-            } else {
-              const existingTime = existing.lastModifiedAt ? new Date(existing.lastModifiedAt).getTime() : 0;
-              const fsTime = p.lastModifiedAt ? new Date(p.lastModifiedAt).getTime() : 0;
-              
-              // Ensure no progressPlanHistory records are lost during project sync
-              const existingHist = existing.progressPlanHistory || [];
-              const fsHist = p.progressPlanHistory || [];
-              let combinedHist = fsHist;
-              if (existingHist.length > 0 && fsHist.length === 0) {
-                combinedHist = existingHist;
-              } else if (existingHist.length > 0 && fsHist.length > 0) {
-                const hMap = new Map<string, any>();
-                existingHist.forEach(h => { if (h?.id) hMap.set(h.id, h); });
-                fsHist.forEach(h => { if (h?.id) hMap.set(h.id, h); });
-                combinedHist = Array.from(hMap.values());
-              }
-
-              if (fsTime >= existingTime) {
-                map.set(p.id, { ...existing, ...p, progressPlanHistory: combinedHist });
+      if (querySnapshot && !querySnapshot.empty) {
+        const fsProjects: Project[] = [];
+        querySnapshot.forEach(docSnap => {
+          const data = docSnap.data() as Project;
+          if (data && data.id && !deletedSet.has(data.id)) {
+            fsProjects.push(normalizeProject(data));
+          }
+        });
+        if (fsProjects.length > 0) {
+          if (!fetched) {
+            fetched = fsProjects;
+          } else {
+            // Merge Firestore projects into fetched projects
+            const map = new Map<string, Project>();
+            fetched.forEach(p => {
+              if (!deletedSet.has(p.id)) map.set(p.id, p);
+            });
+            fsProjects.forEach(p => {
+              if (deletedSet.has(p.id)) return;
+              const existing = map.get(p.id);
+              if (!existing) {
+                map.set(p.id, p);
               } else {
-                map.set(p.id, { ...p, ...existing, progressPlanHistory: combinedHist });
+                const existingTime = existing.lastModifiedAt ? new Date(existing.lastModifiedAt).getTime() : 0;
+                const fsTime = p.lastModifiedAt ? new Date(p.lastModifiedAt).getTime() : 0;
+                
+                // Ensure no progressPlanHistory records are lost during project sync
+                const existingHist = existing.progressPlanHistory || [];
+                const fsHist = p.progressPlanHistory || [];
+                let combinedHist = fsHist;
+                if (existingHist.length > 0 && fsHist.length === 0) {
+                  combinedHist = existingHist;
+                } else if (existingHist.length > 0 && fsHist.length > 0) {
+                  const hMap = new Map<string, any>();
+                  existingHist.forEach(h => { if (h?.id) hMap.set(h.id, h); });
+                  fsHist.forEach(h => { if (h?.id) hMap.set(h.id, h); });
+                  combinedHist = Array.from(hMap.values());
+                }
+
+                if (fsTime >= existingTime) {
+                  map.set(p.id, { ...existing, ...p, progressPlanHistory: combinedHist });
+                } else {
+                  map.set(p.id, { ...p, ...existing, progressPlanHistory: combinedHist });
+                }
               }
-            }
-          });
-          fetched = Array.from(map.values()).filter(p => !deletedSet.has(p.id));
+            });
+            fetched = Array.from(map.values()).filter(p => !deletedSet.has(p.id));
+          }
         }
       }
+    } catch (e) {
+      handleFsError(e);
     }
-  } catch (e) {
-    console.warn('Firestore fetch projects notice:', e);
   }
 
   return fetched ? fetched.filter(p => !deletedSet.has(p.id)) : null;
@@ -626,7 +638,6 @@ export async function safeSaveSingleUser(user: AppUser): Promise<void> {
       });
     } catch (e) {
       handleFsError(e);
-      console.warn('Firestore single user sync notice:', e);
       recordSyncLog({
         recordType: 'user',
         recordId: user.username,
@@ -651,7 +662,6 @@ export async function safeDeleteUser(username: string): Promise<void> {
       });
     } catch (e) {
       handleFsError(e);
-      console.warn('Firestore delete user notice:', e);
     }
   }
 }
@@ -664,20 +674,22 @@ export async function safeSyncUsers(users: AppUser[]): Promise<void> {
   if (!isSyncSuspended()) {
     try {
       for (const u of users) {
+        if (isSyncSuspended()) break;
         if (u && u.username) {
           const userDocRef = doc(db, 'users', u.username.toLowerCase());
           await setDoc(userDocRef, { ...u, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => handleFsError(err));
         }
       }
-      recordSyncLog({
-        recordType: 'user',
-        recordId: `${users.length} users`,
-        status: 'firestore_synced',
-        details: `Synchronized ${users.length} user accounts to Cloud Firestore`
-      });
+      if (!isSyncSuspended()) {
+        recordSyncLog({
+          recordType: 'user',
+          recordId: `${users.length} users`,
+          status: 'firestore_synced',
+          details: `Synchronized ${users.length} user accounts to Cloud Firestore`
+        });
+      }
     } catch (e) {
       handleFsError(e);
-      console.warn('Firestore user sync notice:', e);
       recordSyncLog({
         recordType: 'user',
         recordId: `${users.length} users`,
@@ -721,31 +733,36 @@ export async function safeFetchUsers(): Promise<AppUser[] | null> {
     }
   } catch (err: any) {}
 
-  try {
-    const querySnapshot = await getDocs(collection(db, 'users')).catch(() => null);
-    if (querySnapshot && !querySnapshot.empty) {
-      const fsUsers: AppUser[] = [];
-      querySnapshot.forEach(docSnap => {
-        const data = docSnap.data() as AppUser;
-        if (data && data.username) fsUsers.push(data);
+  if (!isSyncSuspended()) {
+    try {
+      const querySnapshot = await getDocs(collection(db, 'users')).catch((err) => {
+        handleFsError(err);
+        return null;
       });
-      if (fsUsers.length > 0) {
-        if (!fetched) {
-          fetched = fsUsers;
-        } else {
-          // Merge Firestore users into fetched users
-          const map = new Map<string, AppUser>();
-          fetched.forEach(u => map.set(u.username.toLowerCase(), u));
-          fsUsers.forEach(u => {
-            const existing = map.get(u.username.toLowerCase());
-            map.set(u.username.toLowerCase(), existing ? { ...existing, ...u } : u);
-          });
-          fetched = Array.from(map.values());
+      if (querySnapshot && !querySnapshot.empty) {
+        const fsUsers: AppUser[] = [];
+        querySnapshot.forEach(docSnap => {
+          const data = docSnap.data() as AppUser;
+          if (data && data.username) fsUsers.push(data);
+        });
+        if (fsUsers.length > 0) {
+          if (!fetched) {
+            fetched = fsUsers;
+          } else {
+            // Merge Firestore users into fetched users
+            const map = new Map<string, AppUser>();
+            fetched.forEach(u => map.set(u.username.toLowerCase(), u));
+            fsUsers.forEach(u => {
+              const existing = map.get(u.username.toLowerCase());
+              map.set(u.username.toLowerCase(), existing ? { ...existing, ...u } : u);
+            });
+            fetched = Array.from(map.values());
+          }
         }
       }
+    } catch (e) {
+      handleFsError(e);
     }
-  } catch (e) {
-    console.warn('Firestore fetch users notice:', e);
   }
 
   return fetched;
@@ -758,19 +775,21 @@ export async function safeSyncApprovals(approvals: ApprovalRequest[]): Promise<v
   if (!isSyncSuspended()) {
     try {
       for (const a of approvals) {
+        if (isSyncSuspended()) break;
         if (a && a.id) {
           await setDoc(doc(db, 'approvals', a.id), { ...a, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => handleFsError(err));
         }
       }
-      recordSyncLog({
-        recordType: 'approval',
-        recordId: `${approvals.length} requests`,
-        status: 'firestore_synced',
-        details: `Synchronized ${approvals.length} approval records to Cloud Firestore`
-      });
+      if (!isSyncSuspended()) {
+        recordSyncLog({
+          recordType: 'approval',
+          recordId: `${approvals.length} requests`,
+          status: 'firestore_synced',
+          details: `Synchronized ${approvals.length} approval records to Cloud Firestore`
+        });
+      }
     } catch (e) {
       handleFsError(e);
-      console.warn('Firestore approvals sync notice:', e);
       recordSyncLog({
         recordType: 'approval',
         status: 'server_error',
@@ -813,27 +832,32 @@ export async function safeFetchApprovals(): Promise<ApprovalRequest[] | null> {
     }
   } catch (err: any) {}
 
-  try {
-    const querySnapshot = await getDocs(collection(db, 'approvals')).catch(() => null);
-    if (querySnapshot && !querySnapshot.empty) {
-      const fsApprovals: ApprovalRequest[] = [];
-      querySnapshot.forEach(docSnap => {
-        const data = docSnap.data() as ApprovalRequest;
-        if (data && data.id) fsApprovals.push(data);
+  if (!isSyncSuspended()) {
+    try {
+      const querySnapshot = await getDocs(collection(db, 'approvals')).catch((err) => {
+        handleFsError(err);
+        return null;
       });
-      if (fsApprovals.length > 0) {
-        if (!fetched) {
-          fetched = fsApprovals;
-        } else {
-          const map = new Map<string, ApprovalRequest>();
-          fetched.forEach(a => map.set(a.id, a));
-          fsApprovals.forEach(a => map.set(a.id, a));
-          fetched = Array.from(map.values());
+      if (querySnapshot && !querySnapshot.empty) {
+        const fsApprovals: ApprovalRequest[] = [];
+        querySnapshot.forEach(docSnap => {
+          const data = docSnap.data() as ApprovalRequest;
+          if (data && data.id) fsApprovals.push(data);
+        });
+        if (fsApprovals.length > 0) {
+          if (!fetched) {
+            fetched = fsApprovals;
+          } else {
+            const map = new Map<string, ApprovalRequest>();
+            fetched.forEach(a => map.set(a.id, a));
+            fsApprovals.forEach(a => map.set(a.id, a));
+            fetched = Array.from(map.values());
+          }
         }
       }
+    } catch (e) {
+      handleFsError(e);
     }
-  } catch (e) {
-    console.warn('Firestore fetch approvals notice:', e);
   }
 
   return fetched;
@@ -846,14 +870,15 @@ export async function safeSyncConfig(pmos: string[], directorates: string[]): Pr
   if (!isSyncSuspended()) {
     try {
       await setDoc(doc(db, 'config', 'taxonomy'), { pmos, directorates, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => handleFsError(err));
-      recordSyncLog({
-        recordType: 'config',
-        status: 'firestore_synced',
-        details: `Updated PMO taxonomy (${pmos.length}) & Directorate taxonomy (${directorates.length})`
-      });
+      if (!isSyncSuspended()) {
+        recordSyncLog({
+          recordType: 'config',
+          status: 'firestore_synced',
+          details: `Updated PMO taxonomy (${pmos.length}) & Directorate taxonomy (${directorates.length})`
+        });
+      }
     } catch (e) {
       handleFsError(e);
-      console.warn('Firestore config sync notice:', e);
       recordSyncLog({
         recordType: 'config',
         status: 'server_error',
@@ -895,23 +920,28 @@ export async function safeFetchConfig(): Promise<{ pmos: string[], directorates:
     }
   } catch (err: any) {}
 
-  try {
-    const querySnapshot = await getDocs(collection(db, 'config')).catch(() => null);
-    if (querySnapshot && !querySnapshot.empty) {
-      querySnapshot.forEach(docSnap => {
-        if (docSnap.id === 'taxonomy') {
-          const data = docSnap.data();
-          if (data && (Array.isArray(data.pmos) || Array.isArray(data.directorates))) {
-            fetched = {
-              pmos: data.pmos || fetched?.pmos || [],
-              directorates: data.directorates || fetched?.directorates || []
-            };
-          }
-        }
+  if (!isSyncSuspended()) {
+    try {
+      const querySnapshot = await getDocs(collection(db, 'config')).catch((err) => {
+        handleFsError(err);
+        return null;
       });
+      if (querySnapshot && !querySnapshot.empty) {
+        querySnapshot.forEach(docSnap => {
+          if (docSnap.id === 'taxonomy') {
+            const data = docSnap.data();
+            if (data && (Array.isArray(data.pmos) || Array.isArray(data.directorates))) {
+              fetched = {
+                pmos: data.pmos || fetched?.pmos || [],
+                directorates: data.directorates || fetched?.directorates || []
+              };
+            }
+          }
+        });
+      }
+    } catch (e) {
+      handleFsError(e);
     }
-  } catch (e) {
-    console.warn('Firestore fetch config notice:', e);
   }
 
   return fetched;
@@ -934,14 +964,15 @@ export async function safeSyncScoringWeights(
         updatedBy: updatedBy || 'master_admin'
       }, { merge: true }).catch(err => handleFsError(err));
 
-      recordSyncLog({
-        recordType: 'config',
-        status: 'firestore_synced',
-        details: `Updated Contractor & Consultant Scoring Weights in configuration database`
-      });
+      if (!isSyncSuspended()) {
+        recordSyncLog({
+          recordType: 'config',
+          status: 'firestore_synced',
+          details: `Updated Contractor & Consultant Scoring Weights in configuration database`
+        });
+      }
     } catch (e) {
       handleFsError(e);
-      console.warn('Firestore scoring weights sync notice:', e);
       recordSyncLog({
         recordType: 'config',
         status: 'server_error',
@@ -969,19 +1000,24 @@ export async function safeFetchScoringWeights(): Promise<{
   contractorWeights: ContractorScoringWeights;
   consultantWeights: ConsultantScoringWeights;
 } | null> {
-  try {
-    const docSnap = await getDoc(doc(db, 'config', 'scoring_weights')).catch(() => null);
-    if (docSnap && docSnap.exists()) {
-      const data = docSnap.data();
-      if (data && data.contractorWeights && data.consultantWeights) {
-        return {
-          contractorWeights: data.contractorWeights,
-          consultantWeights: data.consultantWeights
-        };
+  if (!isSyncSuspended()) {
+    try {
+      const docSnap = await getDoc(doc(db, 'config', 'scoring_weights')).catch((err) => {
+        handleFsError(err);
+        return null;
+      });
+      if (docSnap && docSnap.exists()) {
+        const data = docSnap.data();
+        if (data && data.contractorWeights && data.consultantWeights) {
+          return {
+            contractorWeights: data.contractorWeights,
+            consultantWeights: data.consultantWeights
+          };
+        }
       }
+    } catch (e) {
+      handleFsError(e);
     }
-  } catch (e) {
-    console.warn('Firestore fetch scoring weights notice:', e);
   }
   return null;
 }

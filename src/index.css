@@ -1,5 +1,22 @@
 @import "tailwindcss";
 
+@theme {
+  --color-slate-150: #e9eff6;
+  --color-slate-250: #d5dfec;
+  --color-slate-350: #b0becf;
+  --color-slate-450: #7c8ca3;
+  --color-slate-650: #3f4e63;
+  --color-slate-705: #364458;
+  --color-slate-750: #293548;
+  --color-slate-850: #172033;
+  --color-zinc-150: #ececf0;
+  --color-blue-150: #cde2fe;
+  --color-rose-150: #fecdd8;
+  --color-amber-250: #fcd866;
+  --text-2xs: 0.65rem;
+  --spacing-0\.2: 0.05rem;
+}
+
 :root {
   --bg-app: #f8fafc;
   --bg-card: #ffffff;

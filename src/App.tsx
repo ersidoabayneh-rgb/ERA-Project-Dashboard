@@ -800,42 +800,49 @@ export default function App() {
   const [editingPd, setEditingPd] = useState<string | null>(null);
   const [editingPdVal, setEditingPdVal] = useState('');
 
-  useEffect(() => {
-    if (currentProject) {
-      setEditProjectName(currentProject.name || '');
-      setEditClient(currentProject.client || '');
-      setEditConsultant(currentProject.supervisionConsultant?.firmName || currentProject.consultant || '');
-      setEditContractor(currentProject.contractor || '');
-      setEditSignDate(currentProject.signDate || '');
-      setEditStartDate(currentProject.startDate || '');
-      setEditOrigDays(currentProject.origDays || 0);
-      setEditEotDays(currentProject.eotDays || 0);
-      setEditInterimEotDays(currentProject.interimEotDays || 0);
-      setEditDlpDays(currentProject.dlpDays !== undefined ? currentProject.dlpDays : 365);
-      setEditDlpStartDate(currentProject.dlpStartDate || '');
-      setEditOrigAmount((currentProject.origAmount || 0) * 1_000_000);
-      setEditProvisionalSum(currentProject.provisionalSum || 0);
-      const vVal = currentProject.variation || 0;
-      setEditVariation(vVal);
-      setEditVariationStr(formatAccounting(vVal, ''));
-      setEditEnableUsdPayments(currentProject.enableUsdPayments !== undefined ? Boolean(currentProject.enableUsdPayments) : Boolean(currentProject.supervisionConsultant?.enableUsdPayments));
-      setEditLengthKm(currentProject.lengthKm || 0);
-      setEditClassification(currentProject.classification || '');
-      const cType = currentProject.contractType || 'DBB';
-      setEditContractType(cType);
-      if (['DB', 'DBB', 'EPC', 'BOOT', 'ItemRate'].includes(cType)) {
-        setIsCustomContractType(false);
-        setCustomContractTypeInput('');
-      } else {
-        setIsCustomContractType(true);
-        setCustomContractTypeInput(cType);
-      }
-      setEditProgramDirectorate(currentProject.programDirectorate || 'Southern');
-      setEditPmo(currentProject.pmo || 'PMO 1');
-      const regVal = currentProject.regionalStates || currentProject.regionalState;
-      setEditRegionalState(Array.isArray(regVal) ? regVal : [regVal || 'Sidama']);
-      setEditFidicContractType(currentProject.fidicContractType || '');
+  const resetDossierEditFields = (proj?: Project | null) => {
+    if (!proj) return;
+    setEditProjectName(proj.name || '');
+    setEditClient(proj.client || '');
+    setEditConsultant(proj.supervisionConsultant?.firmName || proj.consultant || '');
+    setEditContractor(proj.contractor || '');
+    setEditSignDate(proj.signDate || '');
+    setEditStartDate(proj.startDate || '');
+    setEditOrigDays(proj.origDays || 0);
+    setEditEotDays(proj.eotDays || 0);
+    setEditInterimEotDays(proj.interimEotDays || 0);
+    setEditDlpDays(proj.dlpDays !== undefined ? proj.dlpDays : 365);
+    setEditDlpStartDate(proj.dlpStartDate || '');
+    setEditOrigAmount((proj.origAmount || 0) * 1_000_000);
+    setEditProvisionalSum(proj.provisionalSum || 0);
+    const vVal = proj.variation || 0;
+    setEditVariation(vVal);
+    setEditVariationStr(formatAccounting(vVal, ''));
+    setEditEnableUsdPayments(
+      proj.enableUsdPayments !== undefined
+        ? Boolean(proj.enableUsdPayments)
+        : Boolean(proj.supervisionConsultant?.enableUsdPayments)
+    );
+    setEditLengthKm(proj.lengthKm || 0);
+    setEditClassification(proj.classification || '');
+    const cType = proj.contractType || 'DBB';
+    setEditContractType(cType);
+    if (['DB', 'DBB', 'EPC', 'BOOT', 'ItemRate'].includes(cType)) {
+      setIsCustomContractType(false);
+      setCustomContractTypeInput('');
+    } else {
+      setIsCustomContractType(true);
+      setCustomContractTypeInput(cType);
     }
+    setEditProgramDirectorate(proj.programDirectorate || 'Southern');
+    setEditPmo(proj.pmo || 'PMO 1');
+    const regVal = proj.regionalStates || proj.regionalState;
+    setEditRegionalState(Array.isArray(regVal) ? regVal : [regVal || 'Sidama']);
+    setEditFidicContractType(proj.fidicContractType || '');
+  };
+
+  useEffect(() => {
+    resetDossierEditFields(currentProject);
   }, [currentProject?.id, currentProject?.lastModifiedAt, currentProject?.consultant, currentProject?.supervisionConsultant?.firmName]);
 
   const initialSampleDrafts: PrivateDraft[] = [
@@ -1995,9 +2002,12 @@ let isBatchSyncRunning = false;
     // Handle real-time Open-Ended WebSocket connection
     let isDisposed = false;
     let wsSocket: WebSocket | null = null;
-    let wsReconnectTimeout: any = null;
+    let wsInitTimeout: ReturnType<typeof setTimeout> | null = null;
+    let wsReconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+    let wsPingInterval: ReturnType<typeof setInterval> | null = null;
 
     const handleRealtimePayload = (payload: any) => {
+      if (!payload || payload.type === 'pong') return;
       if (payload.type === 'users_update' && Array.isArray(payload.data)) {
         mergeAndApplyUsers(payload.data);
       } else if (payload.type === 'approvals_update' && Array.isArray(payload.data)) {
@@ -2033,41 +2043,54 @@ let isBatchSyncRunning = false;
       if (isDisposed || typeof window === 'undefined' || typeof window.WebSocket !== 'function') return;
       const host = window.location.hostname || '';
       if (window.location.protocol === 'file:' || host.includes('github.io') || host.includes('gitlab.io')) return;
-      if (wsFailedAttempts >= 2) return; // Gracefully fallback to Firestore real-time sync if WebSocket server is not deployed/active
+      if (wsFailedAttempts >= 2) return;
+      if (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING)) return;
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/ws`;
-        wsSocket = new WebSocket(wsUrl);
-        globalWsRef.current = wsSocket;
+        const nextSocket = new WebSocket(wsUrl);
+        wsSocket = nextSocket;
+        globalWsRef.current = nextSocket;
 
-        wsSocket.onopen = () => {
+        nextSocket.onopen = () => {
+          if (isDisposed) {
+            try { nextSocket.close(1000, 'Disposed before open'); } catch {}
+            return;
+          }
           wsFailedAttempts = 0;
-          console.log('[Real-Time WS] Open-ended WebSocket connected successfully!');
+          if (wsPingInterval) clearInterval(wsPingInterval);
+          wsPingInterval = setInterval(() => {
+            if (nextSocket.readyState === WebSocket.OPEN) {
+              try { nextSocket.send(JSON.stringify({ type: 'ping' })); } catch {}
+            }
+          }, 25000);
         };
 
-        wsSocket.onmessage = (event) => {
+        nextSocket.onmessage = (event) => {
           try {
             const payload = JSON.parse(event.data);
             handleRealtimePayload(payload);
-          } catch (e) {
-            console.warn('[Real-Time WS] Failed to parse message event data:', e);
-          }
+          } catch {}
         };
 
-        wsSocket.onerror = () => {
+        nextSocket.onerror = () => {
           wsFailedAttempts++;
-          // Silent or graceful fallback without console spam when WebSocket server is absent
         };
 
-        wsSocket.onclose = () => {
-          globalWsRef.current = null;
+        nextSocket.onclose = () => {
+          if (wsPingInterval) {
+            clearInterval(wsPingInterval);
+            wsPingInterval = null;
+          }
+          if (wsSocket === nextSocket) wsSocket = null;
+          if (globalWsRef.current === nextSocket) globalWsRef.current = null;
           if (isDisposed) return;
           if (wsFailedAttempts < 2) {
-            clearTimeout(wsReconnectTimeout);
+            if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
             wsReconnectTimeout = setTimeout(initWebSocket, 5000);
           }
         };
-      } catch (err) {
+      } catch {
         wsFailedAttempts++;
       }
     };
@@ -2125,165 +2148,165 @@ let isBatchSyncRunning = false;
       }
     };
 
+    const teardownFirestoreListeners = () => {
+      if (unsubscribeDeletedProjectsListener) { try { unsubscribeDeletedProjectsListener(); } catch {} unsubscribeDeletedProjectsListener = null; }
+      if (unsubscribeUsersListener) { try { unsubscribeUsersListener(); } catch {} unsubscribeUsersListener = null; }
+      if (unsubscribeProjectsListener) { try { unsubscribeProjectsListener(); } catch {} unsubscribeProjectsListener = null; }
+      if (unsubscribeApprovalsListener) { try { unsubscribeApprovalsListener(); } catch {} unsubscribeApprovalsListener = null; }
+      if (unsubscribeConfigListener) { try { unsubscribeConfigListener(); } catch {} unsubscribeConfigListener = null; }
+      if (unsubscribeScoringWeightsListener) { try { unsubscribeScoringWeightsListener(); } catch {} unsubscribeScoringWeightsListener = null; }
+    };
+
+    const handleListenerError = (err: any) => {
+      handleFsError(err);
+      if (isSyncSuspended()) {
+        teardownFirestoreListeners();
+      }
+    };
+
     try {
-      // 0. Initialize real-time WebSocket stream
-      initWebSocket();
+      // 0. Defer WebSocket startup slightly so React StrictMode double-mount cleanup cancels cleanly before opening
+      wsInitTimeout = setTimeout(initWebSocket, 150);
 
-      // 1. Listen for real-time deletions across all users and devices
-      unsubscribeDeletedProjectsListener = onSnapshot(collection(db, 'deleted_projects'), (snapshot) => {
-        if (snapshot && !snapshot.empty) {
-          const remoteDeletedIds: string[] = [];
-          snapshot.forEach(docSnap => {
-            const data = docSnap.data();
-            if (data && data.id) remoteDeletedIds.push(data.id);
-            else if (docSnap.id) remoteDeletedIds.push(docSnap.id);
-          });
-          if (remoteDeletedIds.length > 0) {
-            applyGlobalProjectDeletions(remoteDeletedIds);
-          }
-        }
-      }, err => {
-        handleFsError(err);
-        console.warn('[Firestore Deleted Projects Listener Notice]:', err?.message || err);
-      });
-
-      // 2. Listen for registered users
-      unsubscribeUsersListener = onSnapshot(collection(db, 'users'), (snapshot) => {
-        if (snapshot && !snapshot.empty) {
-          const liveUsers: User[] = [];
-          snapshot.forEach(docSnap => {
-            const data = docSnap.data() as User;
-            if (data && data.username) liveUsers.push(data);
-          });
-          if (liveUsers.length > 0) mergeAndApplyUsers(liveUsers);
-        }
-      }, err => {
-        handleFsError(err);
-        console.warn('[Firestore Users Listener Notice]:', err?.message || err);
-      });
-
-      // 3. Listen for live projects changes
-      unsubscribeProjectsListener = onSnapshot(collection(db, 'projects'), (snapshot) => {
-        if (snapshot) {
-          let deletedIds: string[] = [];
-          try {
-            const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
-            deletedIds = JSON.parse(delStr);
-          } catch {}
-          const delSet = new Set(deletedIds);
-
-          const liveProjects: Project[] = [];
-          snapshot.forEach(docSnap => {
-            const data = docSnap.data() as Project;
-            if (data && data.id && !delSet.has(data.id)) {
-              liveProjects.push(syncProjectPayment(data));
-            }
-          });
-
-          // Check if any deleted projects were removed in snapshot changes
-          const removedDocIds = snapshot.docChanges()
-            .filter(change => change.type === 'removed')
-            .map(change => change.doc.id);
-          if (removedDocIds.length > 0) {
-            applyGlobalProjectDeletions(removedDocIds);
-          }
-
-          setProjects(prev => {
-            const merged = [...prev.filter(p => !delSet.has(p.id))];
-            liveProjects.forEach(inc => {
-              const idx = merged.findIndex(p => p.id === inc.id);
-              if (idx === -1) {
-                merged.push(inc);
-              } else {
-                const existingTime = merged[idx].lastModifiedAt ? new Date(merged[idx].lastModifiedAt!).getTime() : 0;
-                const incTime = inc.lastModifiedAt ? new Date(inc.lastModifiedAt!).getTime() : 0;
-                if (incTime >= existingTime) merged[idx] = inc;
-              }
+      if (!isSyncSuspended()) {
+        // 1. Listen for real-time deletions across all users and devices
+        unsubscribeDeletedProjectsListener = onSnapshot(collection(db, 'deleted_projects'), (snapshot) => {
+          if (snapshot && !snapshot.empty) {
+            const remoteDeletedIds: string[] = [];
+            snapshot.forEach(docSnap => {
+              const data = docSnap.data();
+              if (data && data.id) remoteDeletedIds.push(data.id);
+              else if (docSnap.id) remoteDeletedIds.push(docSnap.id);
             });
-            const filtered = merged.filter(p => !delSet.has(p.id));
-            setTimeout(() => {
-              safeSetItem('era_proj_v28', JSON.stringify(filtered));
-            }, 0);
-            return filtered;
-          });
-        }
-      }, err => {
-        handleFsError(err);
-        console.warn('[Firestore Projects Listener Notice]:', err?.message || err);
-      });
+            if (remoteDeletedIds.length > 0) {
+              applyGlobalProjectDeletions(remoteDeletedIds);
+            }
+          }
+        }, handleListenerError);
 
-      // 4. Listen for approvals
-      unsubscribeApprovalsListener = onSnapshot(collection(db, 'approvals'), (snapshot) => {
-        if (snapshot && !snapshot.empty) {
-          const liveApprovals: ApprovalRequest[] = [];
-          snapshot.forEach(docSnap => {
-            const data = docSnap.data() as ApprovalRequest;
-            if (data && data.id) liveApprovals.push(data);
-          });
-          if (liveApprovals.length > 0) {
+        // 2. Listen for registered users
+        unsubscribeUsersListener = onSnapshot(collection(db, 'users'), (snapshot) => {
+          if (snapshot && !snapshot.empty) {
+            const liveUsers: User[] = [];
+            snapshot.forEach(docSnap => {
+              const data = docSnap.data() as User;
+              if (data && data.username) liveUsers.push(data);
+            });
+            if (liveUsers.length > 0) mergeAndApplyUsers(liveUsers);
+          }
+        }, handleListenerError);
+
+        // 3. Listen for live projects changes
+        unsubscribeProjectsListener = onSnapshot(collection(db, 'projects'), (snapshot) => {
+          if (snapshot) {
             let deletedIds: string[] = [];
             try {
               const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
               deletedIds = JSON.parse(delStr);
             } catch {}
             const delSet = new Set(deletedIds);
-            const filteredApprovals = liveApprovals.filter(a => !delSet.has(a.projectId));
-            setPendingApprovals(filteredApprovals);
-            setTimeout(() => {
-              safeSetItem('era_appr_v28', JSON.stringify(filteredApprovals));
-            }, 0);
-          }
-        }
-      }, err => {
-        handleFsError(err);
-        console.warn('[Firestore Approvals Listener Notice]:', err?.message || err);
-      });
 
-      // 5. Listen for taxonomy configuration
-      unsubscribeConfigListener = onSnapshot(doc(db, 'config', 'taxonomy'), (docSnap) => {
-        if (docSnap && docSnap.exists()) {
-          const data = docSnap.data();
-          if (data && Array.isArray(data.pmos)) setPmos(data.pmos);
-          if (data && Array.isArray(data.directorates)) setProgramDirectorates(data.directorates);
-        }
-      }, err => {
-        handleFsError(err);
-        console.warn('[Firestore Config Listener Notice]:', err?.message || err);
-      });
-
-      // 6. Listen for scoring weights configuration database
-      unsubscribeScoringWeightsListener = onSnapshot(doc(db, 'config', 'scoring_weights'), (docSnap) => {
-        if (docSnap && docSnap.exists()) {
-          const data = docSnap.data();
-          if (data && data.contractorWeights) {
-            const sanitized = { ...data.contractorWeights };
-            delete sanitized.materialApproval;
-            delete sanitized.workInspection;
-            if (sanitized.labels) {
-              delete sanitized.labels.materialApproval;
-              delete sanitized.labels.workInspection;
-              if (sanitized.labels.resourceMobilization && (sanitized.labels.resourceMobilization.startsWith('9.') || sanitized.labels.resourceMobilization.startsWith('8.'))) {
-                sanitized.labels.resourceMobilization = '7. Resource Mobilization';
+            const liveProjects: Project[] = [];
+            snapshot.forEach(docSnap => {
+              const data = docSnap.data() as Project;
+              if (data && data.id && !delSet.has(data.id)) {
+                liveProjects.push(syncProjectPayment(data));
               }
+            });
+
+            // Check if any deleted projects were removed in snapshot changes
+            const removedDocIds = snapshot.docChanges()
+              .filter(change => change.type === 'removed')
+              .map(change => change.doc.id);
+            if (removedDocIds.length > 0) {
+              applyGlobalProjectDeletions(removedDocIds);
             }
-            if (sanitized.descriptions) {
-              delete sanitized.descriptions.materialApproval;
-              delete sanitized.descriptions.workInspection;
+
+            setProjects(prev => {
+              const merged = [...prev.filter(p => !delSet.has(p.id))];
+              liveProjects.forEach(inc => {
+                const idx = merged.findIndex(p => p.id === inc.id);
+                if (idx === -1) {
+                  merged.push(inc);
+                } else {
+                  const existingTime = merged[idx].lastModifiedAt ? new Date(merged[idx].lastModifiedAt!).getTime() : 0;
+                  const incTime = inc.lastModifiedAt ? new Date(inc.lastModifiedAt!).getTime() : 0;
+                  if (incTime >= existingTime) merged[idx] = inc;
+                }
+              });
+              const filtered = merged.filter(p => !delSet.has(p.id));
+              setTimeout(() => {
+                safeSetItem('era_proj_v28', JSON.stringify(filtered));
+              }, 0);
+              return filtered;
+            });
+          }
+        }, handleListenerError);
+
+        // 4. Listen for approvals
+        unsubscribeApprovalsListener = onSnapshot(collection(db, 'approvals'), (snapshot) => {
+          if (snapshot && !snapshot.empty) {
+            const liveApprovals: ApprovalRequest[] = [];
+            snapshot.forEach(docSnap => {
+              const data = docSnap.data() as ApprovalRequest;
+              if (data && data.id) liveApprovals.push(data);
+            });
+            if (liveApprovals.length > 0) {
+              let deletedIds: string[] = [];
+              try {
+                const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
+                deletedIds = JSON.parse(delStr);
+              } catch {}
+              const delSet = new Set(deletedIds);
+              const filteredApprovals = liveApprovals.filter(a => !delSet.has(a.projectId));
+              setPendingApprovals(filteredApprovals);
+              setTimeout(() => {
+                safeSetItem('era_appr_v28', JSON.stringify(filteredApprovals));
+              }, 0);
             }
-            setContractorWeights(sanitized);
-            safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(sanitized));
           }
-          if (data && data.consultantWeights) {
-            setConsultantWeights(data.consultantWeights);
-            safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(data.consultantWeights));
+        }, handleListenerError);
+
+        // 5. Listen for taxonomy configuration
+        unsubscribeConfigListener = onSnapshot(doc(db, 'config', 'taxonomy'), (docSnap) => {
+          if (docSnap && docSnap.exists()) {
+            const data = docSnap.data();
+            if (data && Array.isArray(data.pmos)) setPmos(data.pmos);
+            if (data && Array.isArray(data.directorates)) setProgramDirectorates(data.directorates);
           }
-        }
-      }, err => {
-        handleFsError(err);
-        console.warn('[Firestore Scoring Weights Listener Notice]:', err?.message || err);
-      });
+        }, handleListenerError);
+
+        // 6. Listen for scoring weights configuration database
+        unsubscribeScoringWeightsListener = onSnapshot(doc(db, 'config', 'scoring_weights'), (docSnap) => {
+          if (docSnap && docSnap.exists()) {
+            const data = docSnap.data();
+            if (data && data.contractorWeights) {
+              const sanitized = { ...data.contractorWeights };
+              delete sanitized.materialApproval;
+              delete sanitized.workInspection;
+              if (sanitized.labels) {
+                delete sanitized.labels.materialApproval;
+                delete sanitized.labels.workInspection;
+                if (sanitized.labels.resourceMobilization && (sanitized.labels.resourceMobilization.startsWith('9.') || sanitized.labels.resourceMobilization.startsWith('8.'))) {
+                  sanitized.labels.resourceMobilization = '7. Resource Mobilization';
+                }
+              }
+              if (sanitized.descriptions) {
+                delete sanitized.descriptions.materialApproval;
+                delete sanitized.descriptions.workInspection;
+              }
+              setContractorWeights(sanitized);
+              safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(sanitized));
+            }
+            if (data && data.consultantWeights) {
+              setConsultantWeights(data.consultantWeights);
+              safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(data.consultantWeights));
+            }
+          }
+        }, handleListenerError);
+      }
     } catch (e) {
-      console.warn('[Firestore Listeners Setup Notice]:', e);
+      handleListenerError(e);
     }
 
     const pollAllBackendData = () => {
@@ -2463,34 +2486,35 @@ let isBatchSyncRunning = false;
       if (eraChannel) {
         try { eraChannel.close(); } catch (e) {}
       }
+      if (wsInitTimeout) {
+        clearTimeout(wsInitTimeout);
+        wsInitTimeout = null;
+      }
       if (wsReconnectTimeout) {
         clearTimeout(wsReconnectTimeout);
         wsReconnectTimeout = null;
       }
+      if (wsPingInterval) {
+        clearInterval(wsPingInterval);
+        wsPingInterval = null;
+      }
       if (wsSocket) {
-        try { wsSocket.close(); } catch (e) {}
+        const socketToClose = wsSocket;
         wsSocket = null;
+        socketToClose.onmessage = null;
+        socketToClose.onerror = null;
+        socketToClose.onclose = null;
+        if (socketToClose.readyState === WebSocket.OPEN) {
+          socketToClose.onopen = null;
+          try { socketToClose.close(1000, 'Client cleanup'); } catch {}
+        } else if (socketToClose.readyState === WebSocket.CONNECTING) {
+          socketToClose.onopen = () => {
+            try { socketToClose.close(1000, 'Deferred client cleanup'); } catch {}
+          };
+        }
       }
       globalWsRef.current = null;
-      if (unsubscribeDeletedProjectsListener) {
-        try { unsubscribeDeletedProjectsListener(); } catch (e) {}
-      }
-      if (unsubscribeUsersListener) {
-        try { unsubscribeUsersListener(); } catch (e) {}
-      }
-      if (unsubscribeProjectsListener) {
-        try { unsubscribeProjectsListener(); } catch (e) {}
-      }
-      if (unsubscribeApprovalsListener) {
-        try { unsubscribeApprovalsListener(); } catch (e) {}
-      }
-      if (unsubscribeConfigListener) {
-        try { unsubscribeConfigListener(); } catch (e) {}
-      }
-      if (unsubscribeScoringWeightsListener) {
-        try { unsubscribeScoringWeightsListener(); } catch (e) {}
-      }
-      clearTimeout(wsReconnectTimeout);
+      teardownFirestoreListeners();
       clearInterval(interval);
     };
   }, []);
@@ -4849,6 +4873,68 @@ let isBatchSyncRunning = false;
             </section>
 
             {/* Collapsible Contract Specifications & Project Information Section above Page Selection */}
+            {(() => {
+              const savedRegionsRaw = currentProject.regionalStates || currentProject.regionalState;
+              const savedRegions = Array.isArray(savedRegionsRaw)
+                ? savedRegionsRaw
+                : [savedRegionsRaw || 'Sidama'];
+              const savedConsultant = (currentProject.supervisionConsultant?.firmName || currentProject.consultant || '').trim();
+              const savedUsd = currentProject.enableUsdPayments !== undefined
+                ? Boolean(currentProject.enableUsdPayments)
+                : Boolean(currentProject.supervisionConsultant?.enableUsdPayments);
+              const savedDlpDays = currentProject.dlpDays !== undefined ? currentProject.dlpDays : 365;
+              const savedDlpStartDate = (currentProject.dlpStartDate || '').trim();
+
+              const dossierDirty = {
+                name: editProjectName.trim() !== (currentProject.name || '').trim(),
+                client: editClient !== (currentProject.client || ''),
+                consultant: editConsultant.trim() !== savedConsultant,
+                contractor: editContractor !== (currentProject.contractor || ''),
+                programDirectorate: editProgramDirectorate !== (currentProject.programDirectorate || 'Southern'),
+                pmo: editPmo !== (currentProject.pmo || 'PMO 1'),
+                regionalState: [...editRegionalState].sort().join('|') !== [...savedRegions].sort().join('|'),
+                signDate: editSignDate !== (currentProject.signDate || ''),
+                startDate: editStartDate !== (currentProject.startDate || ''),
+                origDays: editOrigDays !== (currentProject.origDays || 0),
+                eotDays: editEotDays !== (currentProject.eotDays || 0),
+                interimEotDays: editInterimEotDays !== (currentProject.interimEotDays || 0),
+                dlpStartDate: editDlpStartDate.trim() !== savedDlpStartDate,
+                dlpDays: editDlpDays !== savedDlpDays,
+                origAmount: Math.abs((editOrigAmount || 0) - ((currentProject.origAmount || 0) * 1_000_000)) > 0.01,
+                provisionalSum: Math.abs((editProvisionalSum || 0) - (currentProject.provisionalSum || 0)) > 0.0001,
+                variation: Math.abs((editVariation || 0) - (currentProject.variation || 0)) > 0.01,
+                enableUsdPayments: editEnableUsdPayments !== savedUsd,
+                lengthKm: Math.abs((editLengthKm || 0) - (currentProject.lengthKm || 0)) > 0.0001,
+                classification: editClassification !== (currentProject.classification || ''),
+                contractType: editContractType !== (currentProject.contractType || 'DBB'),
+                fidicContractType: (editFidicContractType || '') !== (currentProject.fidicContractType || ''),
+              };
+
+              const pendingChangesCount = Object.values(dossierDirty).filter(Boolean).length;
+
+              const renderPendingBadge = (isPending: boolean, compact = false) => {
+                if (!isPending) return null;
+                return (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-extrabold uppercase tracking-wider shrink-0 ${
+                      compact ? 'px-1.5 py-0.2 text-[7.5px]' : 'px-1.5 py-0.5 text-[8px]'
+                    }`}
+                    title="Pending local change (not yet saved to database)"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                    <span>Pending Save</span>
+                  </span>
+                );
+              };
+
+              const getEditBoxClass = (isPending: boolean, defaultBorder = 'border-slate-100 dark:border-slate-800', bg = 'bg-slate-50 dark:bg-slate-900/50') =>
+                `space-y-1 p-1.5 rounded-lg border transition-colors ${
+                  isPending
+                    ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-400/90 dark:border-amber-600/80 shadow-2xs'
+                    : `${bg} ${defaultBorder}`
+                }`;
+
+              return (
             <section className="bg-white dark:bg-slate-850 border border-slate-150 dark:border-slate-800 p-5 rounded-3xl shadow-sm space-y-4 print:hidden">
               <div className="w-full flex flex-wrap justify-between items-center gap-3">
                 <div 
@@ -4866,6 +4952,15 @@ let isBatchSyncRunning = false;
                   {isEditingDossier && (
                     <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 animate-pulse">
                       ✏️ Editing Active
+                    </span>
+                  )}
+                  {pendingChangesCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
+                      title="Dossier has unsaved local edits pending database save"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                      <span>{pendingChangesCount} Unsaved {pendingChangesCount === 1 ? 'Change' : 'Changes'}</span>
                     </span>
                   )}
                 </div>
@@ -4903,7 +4998,7 @@ let isBatchSyncRunning = false;
                             <span className="text-xs font-black uppercase tracking-wide text-amber-900 dark:text-amber-200">
                               Project Information Validated & Locked by Directorate Admin
                             </span>
-                            <span className="text-[10px] bg-amber-200 dark:bg-amber-800 text-amber-850 dark:text-amber-100 px-2 py-0.2 rounded-full font-mono font-bold">
+                            <span className="text-[10px] bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100 px-2 py-0.2 rounded-full font-mono font-bold">
                               Interim EOT Accessible
                             </span>
                           </div>
@@ -4983,28 +5078,7 @@ let isBatchSyncRunning = false;
                             type="button"
                             onClick={() => {
                               setIsEditingDossier(false);
-                              setEditProjectName(currentProject.name || '');
-                              setEditClient(currentProject.client);
-                              setEditConsultant(currentProject.supervisionConsultant?.firmName || currentProject.consultant || '');
-                              setEditContractor(currentProject.contractor);
-                              setEditSignDate(currentProject.signDate);
-                              setEditStartDate(currentProject.startDate);
-                              setEditOrigDays(currentProject.origDays);
-                              setEditEotDays(currentProject.eotDays);
-                              setEditInterimEotDays(currentProject.interimEotDays || 0);
-                              setEditOrigAmount((currentProject.origAmount || 0) * 1_000_000);
-                              setEditProvisionalSum(currentProject.provisionalSum);
-                              const vVal = currentProject.variation || 0;
-                              setEditVariation(vVal);
-                              setEditVariationStr(formatAccounting(vVal, ''));
-                              setEditEnableUsdPayments(currentProject.enableUsdPayments !== undefined ? Boolean(currentProject.enableUsdPayments) : Boolean(currentProject.supervisionConsultant?.enableUsdPayments));
-                              setEditLengthKm(currentProject.lengthKm);
-                              setEditClassification(currentProject.classification);
-                              setEditContractType(currentProject.contractType);
-                              setEditProgramDirectorate(currentProject.programDirectorate || 'Southern');
-                              setEditPmo(currentProject.pmo || 'PMO 1');
-                              setEditRegionalState(currentProject.regionalState || 'Sidama');
-                              setEditFidicContractType(currentProject.fidicContractType || '');
+                              resetDossierEditFields(currentProject);
                             }}
                             className="text-xs font-bold uppercase bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 transition cursor-pointer"
                           >
@@ -5019,6 +5093,11 @@ let isBatchSyncRunning = false;
                             <span>
                               {isInfoLockedForUser ? 'Save Interim EOT' : 'Save Project Information'}
                             </span>
+                            {pendingChangesCount > 0 && (
+                              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-black text-[9px]">
+                                {pendingChangesCount}
+                              </span>
+                            )}
                           </button>
                         </div>
                       )}
@@ -5034,21 +5113,30 @@ let isBatchSyncRunning = false;
                           <h4 className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide">Project Stakeholders</h4>
                           
                           <div className="space-y-1">
-                            <span className="text-[9px] text-blue-600 dark:text-blue-400 block font-mono font-bold">PROJECT TITLE</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-blue-600 dark:text-blue-400 block font-mono font-bold">PROJECT TITLE</span>
+                              {renderPendingBadge(dossierDirty.name, true)}
+                            </div>
                             <span className="text-slate-850 dark:text-white block font-black text-xs leading-snug" title={currentProject.name}>{currentProject.name}</span>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-mono">CLIENT / EMPLOYER</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">CLIENT / EMPLOYER</span>
+                              {renderPendingBadge(dossierDirty.client, true)}
+                            </div>
                             <span className="text-slate-800 dark:text-zinc-150 block truncate font-bold" title={currentProject.client}>{currentProject.client}</span>
                           </div>
 
                           <div className="space-y-1">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-1">
                               <span className="text-[9px] text-slate-400 block font-mono">CONSTRUCTION SUPERVISION CONSULTANT</span>
-                              <span className="text-[8.5px] font-semibold text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-0.5" title="Bidirectionally linked with Supervision Agreement & Contractual Terms">
-                                🔗 Linked
-                              </span>
+                              <div className="flex items-center gap-1">
+                                {renderPendingBadge(dossierDirty.consultant, true)}
+                                <span className="text-[8.5px] font-semibold text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-0.5" title="Bidirectionally linked with Supervision Agreement & Contractual Terms">
+                                  🔗 Linked
+                                </span>
+                              </div>
                             </div>
                             <span className="text-slate-800 dark:text-zinc-150 block truncate font-bold" title={currentProject.supervisionConsultant?.firmName || currentProject.consultant}>
                               {currentProject.supervisionConsultant?.firmName || currentProject.consultant || 'N/A'}
@@ -5056,28 +5144,40 @@ let isBatchSyncRunning = false;
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-mono">CONTRACTOR</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">CONTRACTOR</span>
+                              {renderPendingBadge(dossierDirty.contractor, true)}
+                            </div>
                             <span className="text-slate-800 dark:text-zinc-150 block truncate font-bold" title={currentProject.contractor}>{currentProject.contractor}</span>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-indigo-500 block font-mono font-bold">PROGRAM DIRECTORATE</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-indigo-500 block font-mono font-bold">PROGRAM DIRECTORATE</span>
+                              {renderPendingBadge(dossierDirty.programDirectorate, true)}
+                            </div>
                             <span className="inline-flex text-[10px] font-extrabold uppercase bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 rounded border border-indigo-100 dark:border-indigo-900/50">
                               {currentProject.programDirectorate || 'Southern'}
                             </span>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-purple-500 block font-mono font-bold">PMO ASSIGNMENT</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-purple-500 block font-mono font-bold">PMO ASSIGNMENT</span>
+                              {renderPendingBadge(dossierDirty.pmo, true)}
+                            </div>
                             <span className="inline-flex text-[10px] font-extrabold uppercase bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 px-2 py-0.5 rounded border border-purple-100 dark:border-purple-900/50">
                               {currentProject.pmo || 'PMO 1'}
                             </span>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-amber-600 dark:text-amber-400 block font-mono font-bold flex items-center gap-1">
-                              🏛️ ETHIOPIAN REGIONAL STATES
-                            </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-amber-600 dark:text-amber-400 block font-mono font-bold flex items-center gap-1">
+                                🏛️ ETHIOPIAN REGIONAL STATES
+                              </span>
+                              {renderPendingBadge(dossierDirty.regionalState, true)}
+                            </div>
                             <div className="flex flex-wrap gap-1">
                               {(() => {
                                 const regs = currentProject.regionalStates || (Array.isArray(currentProject.regionalState) ? currentProject.regionalState : [currentProject.regionalState || 'Sidama']);
@@ -5097,26 +5197,41 @@ let isBatchSyncRunning = false;
                           <h4 className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide">Milestones & Durations</h4>
                           
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-mono">CONTRACT SIGNING DATE</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">CONTRACT SIGNING DATE</span>
+                              {renderPendingBadge(dossierDirty.signDate, true)}
+                            </div>
                             <span className="text-slate-800 dark:text-zinc-150 block font-mono font-bold">{formatDateStr(currentProject.signDate)}</span>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-mono">COMMENCEMENT DATE</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">COMMENCEMENT DATE</span>
+                              {renderPendingBadge(dossierDirty.startDate, true)}
+                            </div>
                             <span className="text-slate-800 dark:text-zinc-150 block font-mono font-bold">{formatDateStr(currentProject.startDate)}</span>
                           </div>
 
                           <div className="grid grid-cols-3 gap-1 pt-0.5">
                             <div className="space-y-0.5">
-                              <span className="text-[8px] text-slate-400 block font-mono">ORIGINAL DAYS</span>
+                              <div className="flex items-center gap-1">
+                                <span className="text-[8px] text-slate-400 block font-mono">ORIGINAL DAYS</span>
+                                {dossierDirty.origDays && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" title="Unsaved local change" />}
+                              </div>
                               <span className="text-slate-800 dark:text-zinc-200 block font-mono font-bold text-2xs">{currentProject.origDays} Days</span>
                             </div>
                             <div className="space-y-0.5">
-                              <span className="text-[8px] text-slate-400 block font-mono">APPROVED EOT</span>
+                              <div className="flex items-center gap-1">
+                                <span className="text-[8px] text-slate-400 block font-mono">APPROVED EOT</span>
+                                {dossierDirty.eotDays && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" title="Unsaved local change" />}
+                              </div>
                               <span className="text-rose-500 block font-mono font-extrabold text-2xs">+{currentProject.eotDays || 0} Days</span>
                             </div>
                             <div className="space-y-0.5">
-                              <span className="text-[8px] text-slate-400 block font-mono">INTERIM EOT</span>
+                              <div className="flex items-center gap-1">
+                                <span className="text-[8px] text-slate-400 block font-mono">INTERIM EOT</span>
+                                {dossierDirty.interimEotDays && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" title="Unsaved local change" />}
+                              </div>
                               <span className="text-amber-500 dark:text-amber-400 block font-mono font-extrabold text-2xs">+{currentProject.interimEotDays || 0} Days</span>
                             </div>
                           </div>
@@ -5206,7 +5321,7 @@ let isBatchSyncRunning = false;
                         </div>
 
                         {/* Section 3: Value Outlay Structure */}
-                        <div className="bg-slate-50/50 dark:bg-slate-900/10 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-805 space-y-2.5">
+                        <div className="bg-slate-50/50 dark:bg-slate-900/10 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-2.5">
                           <div className="flex items-center justify-between">
                             <h4 className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide">Financial Cost Outlay</h4>
                             <button
@@ -5220,9 +5335,12 @@ let isBatchSyncRunning = false;
                           </div>
                           
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-sans font-bold">
-                              {costDisplayMode === 'million' ? 'ORIGINAL COST (M. Birr)' : 'Original Contract Amount (Br)'}
-                            </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-sans font-bold">
+                                {costDisplayMode === 'million' ? 'ORIGINAL COST (M. Birr)' : 'Original Contract Amount (Br)'}
+                              </span>
+                              {renderPendingBadge(dossierDirty.origAmount, true)}
+                            </div>
                             <span className="text-slate-850 dark:text-white block font-mono font-black text-2xs">
                               {costDisplayMode === 'million' ? (
                                 <span>{currentProject.origAmount || 0} <span className="text-[9px] font-normal text-slate-500">M. Birr</span></span>
@@ -5236,7 +5354,10 @@ let isBatchSyncRunning = false;
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-sans font-bold">Approved Variations</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-sans font-bold">Approved Variations</span>
+                              {renderPendingBadge(dossierDirty.variation, true)}
+                            </div>
                             <span className="text-emerald-600 dark:text-emerald-400 block font-mono font-black text-2xs bg-emerald-50 dark:bg-emerald-950/20 px-1 py-0.5 rounded max-w-max">
                               <AnimatedCounter value={currentProject.variation || 0} prefix="Br. " />
                             </span>
@@ -5258,7 +5379,10 @@ let isBatchSyncRunning = false;
                           </div>
 
                           <div className="space-y-1 border-t border-dashed border-slate-200 dark:border-slate-800 pt-2 mt-2">
-                            <span className="text-[9px] text-slate-400 block font-mono">CURRENCY REMUNERATION</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">CURRENCY REMUNERATION</span>
+                              {renderPendingBadge(dossierDirty.enableUsdPayments, true)}
+                            </div>
                             <span className={`inline-flex items-center gap-1 font-bold text-[10px] px-2 py-0.5 rounded-md ${
                               (currentProject.enableUsdPayments !== undefined ? currentProject.enableUsdPayments : currentProject.supervisionConsultant?.enableUsdPayments)
                                 ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
@@ -5276,18 +5400,25 @@ let isBatchSyncRunning = false;
                           <h4 className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide">Physical & Legal Framework</h4>
                           
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-mono">TOTAL SECTION LENGTH</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">TOTAL SECTION LENGTH</span>
+                              {renderPendingBadge(dossierDirty.lengthKm, true)}
+                            </div>
                             <span className="text-slate-850 dark:text-white block font-mono font-bold text-xs">{currentProject.lengthKm ? currentProject.lengthKm.toFixed(2) : '0.00'} Km</span>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="text-[9px] text-slate-400 block font-mono">ROAD WAY CLASSIFICATION</span>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-slate-400 block font-mono">ROAD WAY CLASSIFICATION</span>
+                              {renderPendingBadge(dossierDirty.classification, true)}
+                            </div>
                             <span className="text-slate-800 dark:text-zinc-150 block truncate font-bold" title={currentProject.classification}>{currentProject.classification}</span>
                           </div>
 
                           <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 mb-0.5">
+                            <div className="flex items-center justify-between gap-1 mb-0.5">
                               <span className="text-[9px] text-slate-400 block font-sans font-bold">Project Delivery & FIDIC Contract</span>
+                              {renderPendingBadge(dossierDirty.contractType || dossierDirty.fidicContractType, true)}
                             </div>
                             <span className="text-blue-600 dark:text-blue-400 block font-bold">
                               {currentProject.contractType === 'DB'
@@ -5339,8 +5470,11 @@ let isBatchSyncRunning = false;
                         <div className="bg-blue-50/10 dark:bg-slate-900/20 p-3.5 rounded-2xl border border-blue-150/20 dark:border-blue-900/40 space-y-3">
                           <h4 className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wide">Project Stakeholders & Identity</h4>
                           
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-blue-600 dark:text-blue-400 block font-mono font-bold">PROJECT TITLE / NAME</label>
+                          <div className={getEditBoxClass(dossierDirty.name)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-blue-600 dark:text-blue-400 block font-mono font-bold">PROJECT TITLE / NAME</label>
+                              {renderPendingBadge(dossierDirty.name)}
+                            </div>
                             <input
                               type="text"
                               value={editProjectName}
@@ -5351,8 +5485,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono">CLIENT / EMPLOYER</label>
+                          <div className={getEditBoxClass(dossierDirty.client)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono">CLIENT / EMPLOYER</label>
+                              {renderPendingBadge(dossierDirty.client)}
+                            </div>
                             <input
                               type="text"
                               value={editClient}
@@ -5362,10 +5499,13 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <div className="flex items-center justify-between">
+                          <div className={getEditBoxClass(dossierDirty.consultant)}>
+                            <div className="flex items-center justify-between gap-1">
                               <label className="text-[9px] text-slate-400 block font-mono">CONSTRUCTION SUPERVISION CONSULTANT</label>
-                              <span className="text-[8.5px] font-mono text-emerald-600 dark:text-emerald-400">🔗 Syncs with Agreement</span>
+                              <div className="flex items-center gap-1">
+                                {renderPendingBadge(dossierDirty.consultant)}
+                                <span className="text-[8.5px] font-mono text-emerald-600 dark:text-emerald-400">🔗 Syncs with Agreement</span>
+                              </div>
                             </div>
                             <input
                               type="text"
@@ -5377,8 +5517,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono">CONTRACTOR</label>
+                          <div className={getEditBoxClass(dossierDirty.contractor)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono">CONTRACTOR</label>
+                              {renderPendingBadge(dossierDirty.contractor)}
+                            </div>
                             <input
                               type="text"
                               value={editContractor}
@@ -5388,8 +5531,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-indigo-500 block font-mono font-bold">PROGRAM DIRECTORATE</label>
+                          <div className={getEditBoxClass(dossierDirty.programDirectorate)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-indigo-500 block font-mono font-bold">PROGRAM DIRECTORATE</label>
+                              {renderPendingBadge(dossierDirty.programDirectorate)}
+                            </div>
                             <select
                               value={editProgramDirectorate}
                               disabled={isInfoLockedForUser}
@@ -5402,8 +5548,11 @@ let isBatchSyncRunning = false;
                             </select>
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-purple-500 block font-mono font-bold">PMO ASSIGNMENT</label>
+                          <div className={getEditBoxClass(dossierDirty.pmo)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-purple-500 block font-mono font-bold">PMO ASSIGNMENT</label>
+                              {renderPendingBadge(dossierDirty.pmo)}
+                            </div>
                             <select
                               value={editPmo}
                               disabled={isInfoLockedForUser}
@@ -5416,10 +5565,13 @@ let isBatchSyncRunning = false;
                             </select>
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-2 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-amber-600 dark:text-amber-400 block font-mono font-bold flex items-center justify-between">
+                          <div className={getEditBoxClass(dossierDirty.regionalState)}>
+                            <label className="text-[9px] text-amber-600 dark:text-amber-400 block font-mono font-bold flex items-center justify-between gap-1">
                               <span className="flex items-center gap-1">🏛️ ETHIOPIAN REGIONAL STATES (MULTIPLE SELECT)</span>
-                              <span className="text-[8px] text-slate-400 font-sans">{editRegionalState.length} selected</span>
+                              <div className="flex items-center gap-1">
+                                {renderPendingBadge(dossierDirty.regionalState)}
+                                <span className="text-[8px] text-slate-400 font-sans">{editRegionalState.length} selected</span>
+                              </div>
                             </label>
                             <div className="max-h-36 overflow-y-auto space-y-1 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
                               {ETHIOPIAN_REGIONAL_STATES.map((region, rIdx) => {
@@ -5455,8 +5607,11 @@ let isBatchSyncRunning = false;
                         <div className="bg-blue-50/10 dark:bg-slate-900/20 p-3.5 rounded-2xl border border-blue-150/20 dark:border-blue-900/40 space-y-3">
                           <h4 className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wide">Milestones & Durations</h4>
                           
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono font-bold">CONTRACT SIGNING DATE</label>
+                          <div className={getEditBoxClass(dossierDirty.signDate)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono font-bold">CONTRACT SIGNING DATE</label>
+                              {renderPendingBadge(dossierDirty.signDate)}
+                            </div>
                             <input
                               type="date"
                               value={editSignDate}
@@ -5466,8 +5621,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono font-bold">COMMENCEMENT DATE</label>
+                          <div className={getEditBoxClass(dossierDirty.startDate)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono font-bold">COMMENCEMENT DATE</label>
+                              {renderPendingBadge(dossierDirty.startDate)}
+                            </div>
                             <input
                               type="date"
                               value={editStartDate}
@@ -5478,34 +5636,43 @@ let isBatchSyncRunning = false;
                           </div>
 
                           <div className="grid grid-cols-3 gap-1.5 mt-1">
-                            <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1 rounded-lg border border-slate-100">
-                              <label className="text-[8px] text-slate-400 block font-mono">ORIG. DAYS</label>
+                            <div className={getEditBoxClass(dossierDirty.origDays)}>
+                              <div className="flex items-center justify-between gap-0.5">
+                                <label className="text-[8px] text-slate-400 block font-mono">ORIG. DAYS</label>
+                                {dossierDirty.origDays && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" title="Pending Save" />}
+                              </div>
                               <input
                                 type="number"
                                 value={editOrigDays}
                                 disabled={isInfoLockedForUser}
                                 onChange={(e) => setEditOrigDays(parseInt(e.target.value) || 0)}
-                                className={`w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-705 text-center py-0.5 rounded font-mono text-slate-850 text-2xs outline-none ${isInfoLockedForUser ? 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-800' : ''}`}
+                                className={`w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-705 text-center py-0.5 rounded font-mono text-slate-850 dark:text-zinc-100 text-2xs outline-none ${isInfoLockedForUser ? 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-800' : ''}`}
                               />
                             </div>
-                            <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1 rounded-lg border border-slate-100">
-                              <label className="text-[8px] text-slate-400 block font-mono">APP. EOT</label>
+                            <div className={getEditBoxClass(dossierDirty.eotDays)}>
+                              <div className="flex items-center justify-between gap-0.5">
+                                <label className="text-[8px] text-slate-400 block font-mono">APP. EOT</label>
+                                {dossierDirty.eotDays && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" title="Pending Save" />}
+                              </div>
                               <input
                                 type="number"
                                 value={editEotDays}
                                 disabled={isInfoLockedForUser}
                                 onChange={(e) => setEditEotDays(parseInt(e.target.value) || 0)}
-                                className={`w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-705 text-center py-0.5 rounded font-mono text-slate-850 text-2xs outline-none ${isInfoLockedForUser ? 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-800' : ''}`}
+                                className={`w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-705 text-center py-0.5 rounded font-mono text-slate-850 dark:text-zinc-100 text-2xs outline-none ${isInfoLockedForUser ? 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-800' : ''}`}
                               />
                             </div>
-                            <div className={`space-y-1 ${isInfoLockedForUser ? 'bg-amber-50/90 dark:bg-amber-950/70 p-1 rounded-lg border-2 border-amber-500 shadow-xs' : 'bg-slate-50 dark:bg-slate-900/50 p-1 rounded-lg border border-slate-100'}`}>
-                              <div className="flex items-center justify-between">
+                            <div className={`space-y-1 ${isInfoLockedForUser ? 'bg-amber-50/90 dark:bg-amber-950/70 p-1.5 rounded-lg border-2 border-amber-500 shadow-xs' : dossierDirty.interimEotDays ? 'bg-amber-50/70 dark:bg-amber-950/20 p-1.5 rounded-lg border border-amber-400/90' : 'bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800'}`}>
+                              <div className="flex items-center justify-between gap-0.5">
                                 <label className="text-[8px] text-slate-500 dark:text-slate-300 block font-mono font-bold">INT. EOT</label>
-                                {isInfoLockedForUser && (
-                                  <span className="text-[7.5px] font-mono font-black text-amber-700 dark:text-amber-300">
-                                    Accessible
-                                  </span>
-                                )}
+                                <div className="flex items-center gap-0.5">
+                                  {dossierDirty.interimEotDays && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" title="Pending Save" />}
+                                  {isInfoLockedForUser && (
+                                    <span className="text-[7.5px] font-mono font-black text-amber-700 dark:text-amber-300">
+                                      Accessible
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                               <input
                                 type="number"
@@ -5518,7 +5685,7 @@ let isBatchSyncRunning = false;
                           </div>
 
                           {/* Defect Liability Period (DLP) Edit Inputs: Start Date & Settings */}
-                          <div className="space-y-2 bg-emerald-50/30 dark:bg-emerald-950/20 p-2.5 rounded-xl border border-emerald-200/60 dark:border-emerald-900/50">
+                          <div className={`space-y-2 p-2.5 rounded-xl border ${dossierDirty.dlpStartDate || dossierDirty.dlpDays ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-400/80' : 'bg-emerald-50/30 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-900/50'}`}>
                             <div className="flex items-center justify-between">
                               <label className="text-[9.5px] text-emerald-700 dark:text-emerald-300 block font-mono font-bold">
                                 DEFECT LIABILITY PERIOD (DLP SETTINGS)
@@ -5530,9 +5697,10 @@ let isBatchSyncRunning = false;
 
                             {/* DLP Start Date Input */}
                             <div className="space-y-1">
-                              <div className="flex items-center justify-between">
-                                <label className="text-[8.5px] font-mono font-semibold text-slate-600 dark:text-slate-300">
-                                  Assign DLP Start Date
+                              <div className="flex items-center justify-between gap-1">
+                                <label className="text-[8.5px] font-mono font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                                  <span>Assign DLP Start Date</span>
+                                  {renderPendingBadge(dossierDirty.dlpStartDate, true)}
                                 </label>
                                 <div className="flex items-center gap-1">
                                   <button
@@ -5577,9 +5745,10 @@ let isBatchSyncRunning = false;
 
                             {/* DLP Duration in Days Input */}
                             <div className="space-y-1">
-                              <div className="flex items-center justify-between">
-                                <label className="text-[8.5px] font-mono font-semibold text-slate-600 dark:text-slate-300">
-                                  DLP Duration (Calendar Days)
+                              <div className="flex items-center justify-between gap-1">
+                                <label className="text-[8.5px] font-mono font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                                  <span>DLP Duration (Calendar Days)</span>
+                                  {renderPendingBadge(dossierDirty.dlpDays, true)}
                                 </label>
                                 <span className="text-[8px] font-mono text-slate-400">Settings</span>
                               </div>
@@ -5634,10 +5803,13 @@ let isBatchSyncRunning = false;
                         <div className="bg-blue-50/10 dark:bg-slate-900/20 p-3.5 rounded-2xl border border-blue-150/20 dark:border-blue-900/40 space-y-3">
                           <h4 className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wide">Financial Cost Outlay</h4>
                           
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800" title="Original contract cost in Millions ETB">
-                            <div className="flex items-center justify-between">
+                          <div className={getEditBoxClass(dossierDirty.origAmount)} title="Original contract cost in full Birr">
+                            <div className="flex items-center justify-between gap-1">
                               <label className="text-[9px] text-slate-400 block font-mono font-bold">Original Contract Amount (Br)</label>
-                              <span className="text-[8px] text-slate-400 font-mono">Insert value in full Birr</span>
+                              <div className="flex items-center gap-1">
+                                {renderPendingBadge(dossierDirty.origAmount)}
+                                <span className="text-[8px] text-slate-400 font-mono">Insert value in full Birr</span>
+                              </div>
                             </div>
                             <input
                               type="number"
@@ -5649,8 +5821,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono font-sans">PROVISIONAL SUM (M.)</label>
+                          <div className={getEditBoxClass(dossierDirty.provisionalSum)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono font-sans">PROVISIONAL SUM (M.)</label>
+                              {renderPendingBadge(dossierDirty.provisionalSum)}
+                            </div>
                             <input
                               type="number"
                               step="0.01"
@@ -5661,14 +5836,17 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <div className="flex items-center justify-between">
-                              <label className="text-[9px] text-slate-400 block font-sans font-bold text-amber-500 uppercase">
+                          <div className={getEditBoxClass(dossierDirty.variation)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] block font-sans font-bold text-amber-500 uppercase">
                                 APPROVED VARIATIONS (Br.)
                               </label>
-                              <span className="text-[8px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                                Accounting Format
-                              </span>
+                              <div className="flex items-center gap-1">
+                                {renderPendingBadge(dossierDirty.variation)}
+                                <span className="text-[8px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                                  Accounting Format
+                                </span>
+                              </div>
                             </div>
                             <div className="relative flex items-center">
                               <span className="absolute left-2.5 text-xs font-mono font-bold text-slate-400 select-none pointer-events-none">
@@ -5701,9 +5879,12 @@ let isBatchSyncRunning = false;
                             </span>
                           </div>
 
-                          <div className="flex items-center justify-between p-2 rounded-lg bg-blue-50/50 dark:bg-blue-950/30 border border-blue-200/60 dark:border-blue-900/40">
+                          <div className={`flex items-center justify-between p-2 rounded-lg border ${dossierDirty.enableUsdPayments ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-400/90' : 'bg-blue-50/50 dark:bg-blue-950/30 border-blue-200/60 dark:border-blue-900/40'}`}>
                             <div className="flex flex-col">
-                              <span className="text-[10px] font-bold text-slate-750 dark:text-zinc-150">Foreign Currency (USD) Remuneration</span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] font-bold text-slate-750 dark:text-zinc-150">Foreign Currency (USD) Remuneration</span>
+                                {renderPendingBadge(dossierDirty.enableUsdPayments, true)}
+                              </div>
                               <span className="text-[9px] text-slate-400">Enable USD certified columns and foreign invoices</span>
                             </div>
                             <label className="relative inline-flex items-center cursor-pointer">
@@ -5723,8 +5904,11 @@ let isBatchSyncRunning = false;
                         <div className="bg-blue-50/10 dark:bg-slate-900/20 p-3.5 rounded-2xl border border-blue-150/20 dark:border-blue-900/40 space-y-3">
                           <h4 className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wide">Physical & Legal Framework</h4>
                           
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono">TOTAL SECTION LENGTH (Km)</label>
+                          <div className={getEditBoxClass(dossierDirty.lengthKm)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono">TOTAL SECTION LENGTH (Km)</label>
+                              {renderPendingBadge(dossierDirty.lengthKm)}
+                            </div>
                             <input
                               type="number"
                               step="0.01"
@@ -5735,8 +5919,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono">ROAD WAY CLASSIFICATION</label>
+                          <div className={getEditBoxClass(dossierDirty.classification)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono">ROAD WAY CLASSIFICATION</label>
+                              {renderPendingBadge(dossierDirty.classification)}
+                            </div>
                             <input
                               type="text"
                               value={editClassification}
@@ -5746,8 +5933,11 @@ let isBatchSyncRunning = false;
                             />
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono">ORIGINAL CONTRACT TYPE</label>
+                          <div className={getEditBoxClass(dossierDirty.contractType)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono">ORIGINAL CONTRACT TYPE</label>
+                              {renderPendingBadge(dossierDirty.contractType)}
+                            </div>
                             <select
                               value={
                                 isCustomContractType 
@@ -5801,8 +5991,11 @@ let isBatchSyncRunning = false;
                             )}
                           </div>
 
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                            <label className="text-[9px] text-slate-400 block font-mono">FIDIC CONTRACT TYPE</label>
+                          <div className={getEditBoxClass(dossierDirty.fidicContractType)}>
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[9px] text-slate-400 block font-mono">FIDIC CONTRACT TYPE</label>
+                              {renderPendingBadge(dossierDirty.fidicContractType)}
+                            </div>
                             <select
                               value={editFidicContractType || getFidicOptions(editContractType)[0]}
                               disabled={isInfoLockedForUser}
@@ -5820,36 +6013,24 @@ let isBatchSyncRunning = false;
 
                       {/* Bottom Action Bar in Editing Mode */}
                       <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3">
-                        <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                          Click Save Project Information to persist your changes to the project baseline and update all reports.
+                        <span className="text-xs text-slate-500 dark:text-slate-400 font-medium flex items-center gap-2">
+                          {pendingChangesCount > 0 ? (
+                            <>
+                              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                              <span>
+                                <strong className="text-amber-700 dark:text-amber-300">{pendingChangesCount} field{pendingChangesCount > 1 ? 's' : ''}</strong> modified locally — click Save Project Information to persist to database.
+                              </span>
+                            </>
+                          ) : (
+                            <span>Click Save Project Information to persist your changes to the project baseline and update all reports.</span>
+                          )}
                         </span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
                               setIsEditingDossier(false);
-                              setEditProjectName(currentProject.name || '');
-                              setEditClient(currentProject.client);
-                              setEditConsultant(currentProject.supervisionConsultant?.firmName || currentProject.consultant || '');
-                              setEditContractor(currentProject.contractor);
-                              setEditSignDate(currentProject.signDate);
-                              setEditStartDate(currentProject.startDate);
-                              setEditOrigDays(currentProject.origDays);
-                              setEditEotDays(currentProject.eotDays);
-                              setEditInterimEotDays(currentProject.interimEotDays || 0);
-                              setEditOrigAmount(currentProject.origAmount);
-                              setEditProvisionalSum(currentProject.provisionalSum);
-                              const vVal = currentProject.variation || 0;
-                              setEditVariation(vVal);
-                              setEditVariationStr(formatAccounting(vVal, ''));
-                              setEditEnableUsdPayments(currentProject.enableUsdPayments !== undefined ? Boolean(currentProject.enableUsdPayments) : Boolean(currentProject.supervisionConsultant?.enableUsdPayments));
-                              setEditLengthKm(currentProject.lengthKm);
-                              setEditClassification(currentProject.classification);
-                              setEditContractType(currentProject.contractType);
-                              setEditProgramDirectorate(currentProject.programDirectorate || 'Southern');
-                              setEditPmo(currentProject.pmo || 'PMO 1');
-                              setEditRegionalState(currentProject.regionalState || 'Sidama');
-                              setEditFidicContractType(currentProject.fidicContractType || '');
+                              resetDossierEditFields(currentProject);
                             }}
                             className="px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 transition cursor-pointer"
                           >
@@ -5862,6 +6043,11 @@ let isBatchSyncRunning = false;
                           >
                             <Save className="w-3.5 h-3.5" />
                             <span>Save Project Information</span>
+                            {pendingChangesCount > 0 && (
+                              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-black text-[9px]">
+                                {pendingChangesCount}
+                              </span>
+                            )}
                           </button>
                         </div>
                       </div>
@@ -5871,6 +6057,8 @@ let isBatchSyncRunning = false;
                 );
               })()}
             </section>
+              );
+            })()}
 
             {/* Navigation Tabs Bar */}
             <div className="flex items-center gap-1 overflow-x-auto scroller-none py-1 border-b border-slate-200 dark:border-slate-800 text-xs font-bold font-mono print:hidden">

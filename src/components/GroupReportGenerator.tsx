@@ -2,8 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db } from '../lib/firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { safeSyncScoringWeights, handleFsError } from '../lib/apiSync';
+import { safeSyncScoringWeights, handleFsError, isSyncSuspended } from '../lib/apiSync';
 import { safeSetSmallItem } from '../lib/storage';
+import { getBondEvaluation, isBondRecoveredOrReturned, isBondValidOrRecovered } from '../lib/bondUtils';
 import { 
   FileText, 
   Download, 
@@ -1423,8 +1424,10 @@ export default function GroupReportGenerator({
 
   // Listen to Firestore scoring weights configuration database in real-time
   useEffect(() => {
+    if (isSyncSuspended()) return undefined;
+    let unsub: (() => void) | null = null;
     try {
-      const unsub = onSnapshot(doc(db, 'config', 'scoring_weights'), (docSnap) => {
+      unsub = onSnapshot(doc(db, 'config', 'scoring_weights'), (docSnap) => {
         if (docSnap && docSnap.exists()) {
           const data = docSnap.data();
           if (data && data.contractorWeights) {
@@ -1438,10 +1441,18 @@ export default function GroupReportGenerator({
         }
       }, (err) => {
         handleFsError(err);
+        if (isSyncSuspended() && unsub) {
+          try { unsub(); } catch {}
+          unsub = null;
+        }
       });
-      return () => unsub();
+      return () => {
+        if (unsub) {
+          try { unsub(); } catch {}
+        }
+      };
     } catch (e) {
-      console.warn('Scoring weights listener notice:', e);
+      handleFsError(e);
     }
     return undefined;
   }, []);
@@ -6386,10 +6397,10 @@ export default function GroupReportGenerator({
       const bonds = p.bonds || [];
       const totalCount = bonds.length;
       const totalVal = bonds.reduce((sum, b) => sum + (b.amount || 0), 0);
-      const validCount = bonds.filter(b => b.status === 'Valid').length;
-      const validVal = bonds.filter(b => b.status === 'Valid').reduce((sum, b) => sum + (b.amount || 0), 0);
-      const expiredCount = bonds.filter(b => b.status === 'Expired').length;
-      const expiredVal = bonds.filter(b => b.status === 'Expired').reduce((sum, b) => sum + (b.amount || 0), 0);
+      const validCount = bonds.filter(b => isBondValidOrRecovered(b.status)).length;
+      const validVal = bonds.filter(b => isBondValidOrRecovered(b.status)).reduce((sum, b) => sum + (b.amount || 0), 0);
+      const expiredCount = bonds.filter(b => getBondEvaluation(b).isExpired).length;
+      const expiredVal = bonds.filter(b => getBondEvaluation(b).isExpired).reduce((sum, b) => sum + (b.amount || 0), 0);
 
       // Pre-calculate wrapped texts with strict boundary limits
       // Col 1: Name & Contractor (boundary: 228pt)
@@ -6495,7 +6506,7 @@ export default function GroupReportGenerator({
       doc.setFontSize(12);
       let currentBondsY = curY + 18 + (wrappedBondsSummary.length * 15) + 3;
       wrappedBonds.forEach((wb) => {
-        if (wb.status === 'Valid') {
+        if (isBondValidOrRecovered(wb.status)) {
             doc.setTextColor(16, 185, 129); // green
         } else if (wb.status === 'Expired') {
             doc.setTextColor(220, 38, 38); // red
@@ -12658,7 +12669,7 @@ export default function GroupReportGenerator({
                       </tr>
                     ) : reportMode === 'performance' ? (
                       processedProjects.map((p, pIdx) => {
-                        const expiredCount = (p.bonds || []).filter(b => b.status === 'Expired').length;
+                        const expiredCount = (p.bonds || []).filter(b => getBondEvaluation(b).isExpired).length;
                         return (
                           <tr key={p.id ? `${p.id}_${pIdx}` : `proj_${pIdx}`} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/25 transition">
                             <td className="px-3 py-2.5">
@@ -14081,10 +14092,10 @@ export default function GroupReportGenerator({
                         const bonds = p.bonds || [];
                         const totalCount = bonds.length;
                         const totalVal = bonds.reduce((sum, b) => sum + (b.amount || 0), 0);
-                        const validCount = bonds.filter(b => b.status === 'Valid').length;
-                        const validVal = bonds.filter(b => b.status === 'Valid').reduce((sum, b) => sum + (b.amount || 0), 0);
-                        const expiredCount = bonds.filter(b => b.status === 'Expired').length;
-                        const expiredVal = bonds.filter(b => b.status === 'Expired').reduce((sum, b) => sum + (b.amount || 0), 0);
+                        const validCount = bonds.filter(b => isBondValidOrRecovered(b.status)).length;
+                        const validVal = bonds.filter(b => isBondValidOrRecovered(b.status)).reduce((sum, b) => sum + (b.amount || 0), 0);
+                        const expiredCount = bonds.filter(b => getBondEvaluation(b).isExpired).length;
+                        const expiredVal = bonds.filter(b => getBondEvaluation(b).isExpired).reduce((sum, b) => sum + (b.amount || 0), 0);
                         const isExpanded = expandedProjectId === p.id;
 
                         return (
@@ -14113,7 +14124,7 @@ export default function GroupReportGenerator({
                               <td className="px-3 py-2.5 text-right font-mono">
                                 <div className="flex flex-col items-end gap-0.5">
                                   <span className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400">
-                                    {validCount} Active
+                                    {validCount} Active / Valid
                                   </span>
                                   <span className="text-[9px] text-slate-400 font-medium font-sans">
                                     ETB {validVal.toLocaleString()}
@@ -14162,11 +14173,13 @@ export default function GroupReportGenerator({
                                     ) : (
                                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                         {bonds.map((bond, bIdx) => {
-                                          const isExpired = bond.status === 'Expired';
+                                          const evalRes = getBondEvaluation(bond);
+                                          const isExpired = evalRes.isExpired;
+                                          const isRecOrRet = isBondRecoveredOrReturned(bond.status);
                                           
                                           return (
                                             <div 
-                                              key={`${p.id}_bond_${bond.id || bIdx}_${bIdx}`} 
+                                              key={`${p.id}_bond_${bond.policyOrBondRefNo || bond.sno || bIdx}_${bIdx}`} 
                                               className={`p-3 rounded-xl border flex flex-col justify-between gap-2 transition-all bg-white dark:bg-slate-900 ${
                                                 isExpired 
                                                   ? 'border-rose-150 dark:border-rose-900/30 bg-rose-50/5 dark:bg-rose-950/5' 
@@ -14179,13 +14192,17 @@ export default function GroupReportGenerator({
                                                     {bond.type}
                                                   </span>
                                                   <span className="text-[9px] text-slate-400 dark:text-slate-500 block">
-                                                    Ref: {bond.refNo} | Bank: {bond.bank}
+                                                    Ref: {bond.policyOrBondRefNo || `SEC-${bond.sno}`} | Bank: {bond.bank}
                                                   </span>
                                                 </div>
                                                 <div>
                                                   {isExpired ? (
                                                     <span className="text-[8px] font-black bg-red-600 text-white px-1.5 py-0.5 rounded">
                                                       ⚠️ EXPIRED
+                                                    </span>
+                                                  ) : isRecOrRet ? (
+                                                    <span className="text-[8px] font-extrabold bg-emerald-600 text-white px-1.5 py-0.5 rounded">
+                                                      ✓ {String(bond.status).toUpperCase()} / VALID
                                                     </span>
                                                   ) : (
                                                     <span className="text-[8px] font-extrabold bg-emerald-500 text-white px-1.5 py-0.5 rounded">
@@ -14205,7 +14222,7 @@ export default function GroupReportGenerator({
                                                 <div>
                                                   <span className="text-slate-400 block text-[8px] uppercase font-bold">Expiry Date</span>
                                                   <span className={`font-semibold font-mono ${isExpired ? 'text-red-500 font-bold' : 'text-slate-700 dark:text-zinc-300'}`}>
-                                                    {bond.expiryDate}
+                                                    {bond.expireDate}
                                                   </span>
                                                 </div>
                                               </div>

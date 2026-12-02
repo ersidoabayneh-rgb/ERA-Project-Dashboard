@@ -15,6 +15,7 @@
 
 import { Project } from '../types';
 import { calculateProjectEvm } from './evmCalculations';
+import { getBondEvaluation } from './bondUtils';
 
 export interface FidicClauseMapping {
   eot: string;
@@ -622,12 +623,8 @@ export function generateFidicContractualAnalysis(project: Project): FidicAnalysi
     });
   }
 
-  // A2. Contractor Guarantees & Bank Securities Expiration Default
-  const expiredBonds = (project.bonds || []).filter(b => {
-    if (b.status === 'Recovered' || b.status === 'N/A') return false;
-    const exp = new Date(b.expireDate);
-    return b.status === 'Expired' || isNaN(exp.getTime()) || exp < now;
-  });
+  // A2. Contractor Guarantees & Bank Securities Expiration Default (Recovered/Returned treated as valid)
+  const expiredBonds = (project.bonds || []).filter(b => getBondEvaluation(b, 0, now).isExpired);
 
   if (expiredBonds.length > 0) {
     analysis.push({
@@ -1077,7 +1074,7 @@ export function getFidicProjectDocuments(project: Project): FidicProjectDocument
       documentSummary: `Register of active bank guarantees and performance securities (${(project.bonds || []).length} bonds registered).`,
       contractualAnalysis: `Under ${info.fidicName} ${info.clauses.performanceSecurity}, the Contractor must keep the Performance Security valid until Taking-Over Certificate issuance. If the completion date is extended via EOT, the Contractor is contractually obligated to extend the guarantee validity at its own expense. Failure to do so grants Employer right to draw down securities.`,
       analysisRecommendation: `Maintain an automated 60-day advance audit window for bond expirations and issue formal ${info.clauses.performanceSecurity} renewal notices to the Contractor prior to guarantee expiry.`,
-      status: (project.bonds || []).some(b => b.status === 'Expired') ? 'Critical Risk' : 'Compliant',
+      status: (project.bonds || []).some(b => getBondEvaluation(b).isExpired) ? 'Critical Risk' : 'Compliant',
       dateLogged: '2026-08-20',
     },
     {

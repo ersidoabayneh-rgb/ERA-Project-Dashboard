@@ -38,6 +38,7 @@ import { Project, User, ApprovalRequest, ProjectLifecycleStatus, isProjectClosed
 import { canUserApproveRequest, hasApprovalCredentials } from '../App';
 import eraLogo from '../assets/logo.png';
 import GroupReportGenerator from './GroupReportGenerator';
+import { getBondEvaluation } from '../lib/bondUtils';
 import ProjectLifecycleStatusDropdown from './ProjectLifecycleStatusDropdown';
 import { isProjectExcludedFromReports } from '../lib/reportExclusionUtils';
 import { downloadUserManual } from '../data/userManual';
@@ -643,16 +644,7 @@ export default function ProjectsPage({
       }
       
       const getCriticalBondsCount = (p: Project) => {
-        return p.bonds ? p.bonds.filter(b => {
-          if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-          const exp = new Date(b.expireDate);
-          const now = new Date();
-          if (b.status === 'Expired' || isNaN(exp.getTime()) || exp < now) {
-            return true;
-          }
-          const fortyFiveDays = 45 * 24 * 60 * 60 * 1000;
-          return (exp.getTime() - now.getTime() < fortyFiveDays);
-        }).length : 0;
+        return p.bonds ? p.bonds.filter(b => getBondEvaluation(b, 45).hasWarning).length : 0;
       };
 
       if (sortBy === 'bondWarnings') {
@@ -662,10 +654,11 @@ export default function ProjectsPage({
           // Default sorting for warnings is highest warning first
           return sortOrder === 'asc' ? countA - countB : countB - countA;
         }
-        // Fallback to earliest expiration
+        // Fallback to earliest active bond expiration (excluding Recovered/Returned/N/A)
         const getEarliestExpire = (p: Project) => {
           if (!p.bonds || p.bonds.length === 0) return Infinity;
           const times = p.bonds
+            .filter(b => !getBondEvaluation(b, 45).isRecoveredOrReturned && b.status !== 'N/A')
             .map(b => new Date(b.expireDate).getTime())
             .filter(t => !isNaN(t));
           return times.length > 0 ? Math.min(...times) : Infinity;
@@ -725,14 +718,9 @@ export default function ProjectsPage({
         avgProgress: sortedProjects.length > 0 
           ? sortedProjects.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / sortedProjects.length 
           : 0,
-        criticalBondsCount: sortedProjects.filter(p => {
-          return (p.bonds || []).some(b => {
-            if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-            const exp = new Date(b.expireDate);
-            const now = new Date();
-            return b.status === 'Expired' || exp < now || (exp.getTime() - now.getTime() < 45 * 24 * 60 * 60 * 1000);
-          });
-        }).length
+        criticalBondsCount: sortedProjects.filter(p =>
+          (p.bonds || []).some(b => getBondEvaluation(b, 45).hasWarning)
+        ).length
       }];
     }
 
@@ -760,14 +748,9 @@ export default function ProjectsPage({
         const totalLength = projs.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
         const totalBudget = projs.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
         const avgProgress = projs.length > 0 ? projs.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / projs.length : 0;
-        const criticalBondsCount = projs.filter(p => {
-          return (p.bonds || []).some(b => {
-            if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-            const exp = new Date(b.expireDate);
-            const now = new Date();
-            return b.status === 'Expired' || exp < now || (exp.getTime() - now.getTime() < 45 * 24 * 60 * 60 * 1000);
-          });
-        }).length;
+        const criticalBondsCount = projs.filter(p =>
+          (p.bonds || []).some(b => getBondEvaluation(b, 45).hasWarning)
+        ).length;
 
         groups.push({
           key: pKey,
@@ -809,14 +792,9 @@ export default function ProjectsPage({
         const totalLength = projs.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
         const totalBudget = projs.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
         const avgProgress = projs.length > 0 ? projs.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / projs.length : 0;
-        const criticalBondsCount = projs.filter(p => {
-          return (p.bonds || []).some(b => {
-            if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-            const exp = new Date(b.expireDate);
-            const now = new Date();
-            return b.status === 'Expired' || exp < now || (exp.getTime() - now.getTime() < 45 * 24 * 60 * 60 * 1000);
-          });
-        }).length;
+        const criticalBondsCount = projs.filter(p =>
+          (p.bonds || []).some(b => getBondEvaluation(b, 45).hasWarning)
+        ).length;
 
         groups.push({
           key: dKey,
@@ -859,14 +837,9 @@ export default function ProjectsPage({
       const totalLength = projs.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
       const totalBudget = projs.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
       const avgProgress = projs.length > 0 ? projs.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / projs.length : 0;
-      const criticalBondsCount = projs.filter(p => {
-        return (p.bonds || []).some(b => {
-          if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-          const exp = new Date(b.expireDate);
-          const now = new Date();
-          return b.status === 'Expired' || exp < now || (exp.getTime() - now.getTime() < 45 * 24 * 60 * 60 * 1000);
-        });
-      }).length;
+      const criticalBondsCount = projs.filter(p =>
+        (p.bonds || []).some(b => getBondEvaluation(b, 45).hasWarning)
+      ).length;
 
       const displayTitle = rKey.includes('Ababa') || rKey.includes('Dawa')
         ? `${rKey} City Administration`
@@ -996,15 +969,7 @@ export default function ProjectsPage({
     const today = new Date();
     
     // 1. Critical Bonds check
-    const criticalBonds = p.bonds ? p.bonds.filter(b => {
-      if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-      const exp = new Date(b.expireDate);
-      if (b.status === 'Expired' || isNaN(exp.getTime()) || exp < today) {
-        return true;
-      }
-      const fortyFiveDays = 45 * 24 * 60 * 60 * 1000;
-      return (exp.getTime() - today.getTime() < fortyFiveDays);
-    }) : [];
+    const criticalBonds = p.bonds ? p.bonds.filter(b => getBondEvaluation(b, 45).hasWarning) : [];
 
     // 2. Matured Overdue Unpaid IPC claims (> 56 days) check
     const hasMaturedUnpaidIpc = p.ipcTracker ? p.ipcTracker.some(item => {
@@ -1035,15 +1000,10 @@ export default function ProjectsPage({
       };
     }
 
-    // 3. Warning Bonds / Low Progress / Deficiency check
+    // 3. Warning Bonds / Low Progress / Deficiency check (45-90d warning window, excluding Recovered/Returned)
     const warningBonds = p.bonds ? p.bonds.filter(b => {
-      if (b.status === 'Recovered' || b.status === 'N/A' || b.status === 'Expired' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-      const exp = new Date(b.expireDate);
-      if (isNaN(exp.getTime()) || exp < today) return false;
-      const ninetyDays = 90 * 24 * 60 * 60 * 1000;
-      const fortyFiveDays = 45 * 24 * 60 * 60 * 1000;
-      const diff = exp.getTime() - today.getTime();
-      return diff >= fortyFiveDays && diff < ninetyDays;
+      const ev = getBondEvaluation(b, 90);
+      return ev.isExpiringSoon && (ev.daysLeft === null || ev.daysLeft >= 45);
     }) : [];
 
     const hasUnpaidIpc = p.ipcTracker ? p.ipcTracker.some(item => {
@@ -1084,19 +1044,7 @@ export default function ProjectsPage({
   };
 
   const renderProjectCard = (p: Project) => {
-    const criticalBonds = p.bonds ? p.bonds.filter(b => {
-      if (b.status === 'Recovered' || b.status === 'N/A' || (b.status && (b.status.toLowerCase().includes('returned') || b.status.toLowerCase().includes('amortized')))) return false;
-      const exp = new Date(b.expireDate);
-      const now = new Date();
-      if (b.status === 'Expired' || isNaN(exp.getTime()) || exp < now) {
-        return true;
-      }
-      const fortyFiveDays = 45 * 24 * 60 * 60 * 1000;
-      if (exp.getTime() - now.getTime() < fortyFiveDays) {
-        return true;
-      }
-      return false;
-    }) : [];
+    const criticalBonds = p.bonds ? p.bonds.filter(b => getBondEvaluation(b, 45).hasWarning) : [];
     const statusInfo = getProjectStatus(p);
     const revBudget = getRevisedBudgetMillions(p);
     const { actual, planned, variance } = getPlannedAndActualProgress(p);
@@ -3222,25 +3170,33 @@ export default function ProjectsPage({
                     ) : (
                       <div className="space-y-1.5">
                         {inspectProject.bonds.map((b, bIdx) => {
-                          const exp = new Date(b.expireDate);
-                          const now = new Date();
-                          const isExp = b.status === 'Expired' || exp < now;
-                          const diffDays = Math.ceil((exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+                          const evalRes = getBondEvaluation(b, 45);
+                          const isExp = evalRes.isExpired;
+                          const isSoon = evalRes.isExpiringSoon;
+                          const badgeText = evalRes.isRecoveredOrReturned
+                            ? `${b.status} (Valid)`
+                            : evalRes.isNA
+                              ? 'N/A'
+                              : isExp
+                                ? `EXPIRED (${b.expireDate})`
+                                : `${evalRes.daysLeft ?? '-'}d left (${b.expireDate})`;
                           return (
                             <div key={bIdx} className="flex justify-between items-center p-2 bg-white dark:bg-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-[11px]">
                               <div>
                                 <span className="font-bold text-slate-800 dark:text-slate-200">{b.type}</span>
-                                <span className="text-[10px] text-slate-400 ml-2">({b.issuer || 'Bank/Insurer'})</span>
+                                <span className="text-[10px] text-slate-400 ml-2">({b.bank || 'Bank/Insurer'})</span>
                               </div>
                               <div className="text-right">
                                 <span className={`font-mono font-bold text-[10px] px-2 py-0.5 rounded ${
-                                  isExp 
-                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' 
-                                    : diffDays < 45 
-                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' 
-                                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  evalRes.isNA
+                                    ? 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                                    : isExp
+                                      ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : isSoon
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                                 }`}>
-                                  {isExp ? 'EXPIRED' : `${diffDays}d left`} ({b.expireDate})
+                                  {badgeText}
                                 </span>
                               </div>
                             </div>

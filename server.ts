@@ -466,32 +466,64 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
   const connectedClients = new Set<WebSocket>();
+  const aliveMap = new WeakMap<WebSocket, boolean>();
+
+  wss.on('error', () => {
+    // Prevent unhandled WebSocketServer errors from crashing dev/prod server
+  });
+
+  const heartbeatInterval = setInterval(() => {
+    for (const client of connectedClients) {
+      if (aliveMap.get(client) === false) {
+        connectedClients.delete(client);
+        try { client.terminate(); } catch {}
+        continue;
+      }
+      aliveMap.set(client, false);
+      if (client.readyState === WebSocket.OPEN) {
+        try { client.ping(); } catch {}
+      }
+    }
+  }, 30000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeatInterval);
+  });
 
   wss.on('connection', (ws: WebSocket) => {
     connectedClients.add(ws);
-    console.log('[ERA ERP WS] Client connected. Active clients:', connectedClients.size);
+    aliveMap.set(ws, true);
+
+    ws.on('pong', () => {
+      aliveMap.set(ws, true);
+    });
 
     ws.on('message', (message: RawData) => {
+      aliveMap.set(ws, true);
       try {
         const parsed = JSON.parse(message.toString());
+        if (parsed?.type === 'ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
+          return;
+        }
         for (const client of connectedClients) {
           if (client !== ws && client.readyState === WebSocket.OPEN) {
             client.send(JSON.stringify(parsed));
           }
         }
-      } catch (err) {
-        console.error('[ERA ERP WS] Error handling message:', err);
+      } catch {
+        // Ignore malformed client frames gracefully
       }
     });
 
-    ws.on('error', (err) => {
-      // Handle socket error gracefully
+    ws.on('error', () => {
       connectedClients.delete(ws);
     });
 
     ws.on('close', () => {
       connectedClients.delete(ws);
-      console.log('[ERA ERP WS] Client disconnected. Active clients:', connectedClients.size);
     });
   });
 

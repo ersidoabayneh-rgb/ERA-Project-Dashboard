@@ -33,6 +33,7 @@ import {
 } from '../lib/fidicClauseEngine';
 import eraLogo from '../assets/logo.png';
 import { drawEraLogo, STRICT_1_INCH_MARGIN, drawSafeTable } from '../lib/pdfReportEngine';
+import { getBondEvaluation, isBondRecoveredOrReturned } from '../lib/bondUtils';
 import ChangelogAuditHistory from './ChangelogAuditHistory';
 import {
   isStrictDirectorateAdmin,
@@ -1004,20 +1005,8 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
   
   const criticalActs = p.workProgram.filter(a => a.critical).map(a => a.name);
 
-  // Expired or soon expiring guarantees
-  const criticalGuarantees = p.bonds ? p.bonds.filter(b => {
-    if (b.status === 'Recovered' || b.status === 'N/A') return false;
-    const exp = new Date(b.expireDate);
-    const now = new Date();
-    if (b.status === 'Expired' || isNaN(exp.getTime()) || exp < now) {
-      return true;
-    }
-    const fortyFiveDays = 45 * 24 * 60 * 60 * 1000;
-    if (exp.getTime() - now.getTime() < fortyFiveDays) {
-      return true;
-    }
-    return false;
-  }) : [];
+  // Expired or soon expiring guarantees (excludes Recovered, Returned, and N/A)
+  const criticalGuarantees = p.bonds ? p.bonds.filter(b => getBondEvaluation(b, 45).hasWarning) : [];
 
   // Compile active warning alerts list
   const healthAlerts: { type: 'critical' | 'warning' | 'info'; title: string; desc: string; field: string }[] = [];
@@ -1054,13 +1043,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       desc: `Project physical progress of ${physicalProgress.toFixed(2)}% is lagging the original planned milestone of ${plannedPct.toFixed(2)}% by a gap of ${(plannedPct - physicalProgress).toFixed(2)}%.`
     });
   }
-  if (p.bonds && p.bonds.filter(b => {
-    if (b.status === 'Recovered' || b.status === 'N/A') return false;
-    const exp = new Date(b.expireDate);
-    const now = new Date();
-    if (b.status === 'Expired' || isNaN(exp.getTime()) || exp < now) return true;
-    return exp.getTime() - now.getTime() < 45 * 24 * 60 * 60 * 1000;
-  }).length > 0) {
+  if (criticalGuarantees.length > 0) {
     healthAlerts.push({
       type: 'critical',
       field: 'Bonds Guarantee',
@@ -1165,7 +1148,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
 
     // 6. Advance Payment Bank Guarantee vs Unrecovered Advance Payment Balance
     const advGuaranteeAmt = (p.bonds || [])
-      .filter(b => b.type && b.type.toLowerCase().includes('advance') && b.status !== 'Recovered')
+      .filter(b => b.type && b.type.toLowerCase().includes('advance') && !isBondRecoveredOrReturned(b.status) && b.status !== 'N/A')
       .reduce((sum, b) => sum + (b.amount || 0), 0) * 1_000_000;
     const unrecoveredAdvanceItem = (p.payment || []).find(x => x.item && x.item.trim().toLowerCase().includes('advance payment remaining'));
     const unrecoveredAdvance = unrecoveredAdvanceItem ? unrecoveredAdvanceItem.amount : 0;

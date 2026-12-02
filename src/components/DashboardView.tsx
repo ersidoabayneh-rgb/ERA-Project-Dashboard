@@ -58,6 +58,7 @@ import { getRevisedCompletionDate } from '../lib/dateUtils';
 import { getMonthlyReminderWindow } from '../lib/monthlyReminderWindow';
 import { resolveCurrentMonthKey, getLastActualProgress, isSameMonth, sortProgressPlanHistoryDescending } from '../lib/monthlySync';
 import { downloadMonthlyActivitiesSummaryPdf, resolveTargetMonthYYYYMM, formatMonthDisplayLabel } from '../lib/monthlyActivitiesPdfGenerator';
+import { getBondEvaluation } from '../lib/bondUtils';
 
 export { sortProgressPlanHistoryDescending };
 
@@ -232,20 +233,8 @@ export default function DashboardView({
   // Integrated KPIs
   const integratedKpis = getIntegratedKpiAllocated(project);
 
-  // Find bonds and guarantees that are expired or expiring in < 45 days (excluded for completed & closed projects)
-  const criticalBonds = (!isClosed && project.bonds) ? project.bonds.filter(b => {
-    if (b.status === 'Recovered' || b.status === 'N/A') return false;
-    const exp = new Date(b.expireDate);
-    const now = new Date();
-    if (b.status === 'Expired' || isNaN(exp.getTime()) || exp < now) {
-      return true;
-    }
-    const fortyFiveDays = 45 * 24 * 60 * 60 * 1000;
-    if (exp.getTime() - now.getTime() < fortyFiveDays) {
-      return true;
-    }
-    return false;
-  }) : [];
+  // Find bonds and guarantees that are expired or expiring in < 45 days (excluded for completed, closed, Recovered, or Returned bonds)
+  const criticalBonds = (!isClosed && project.bonds) ? project.bonds.filter(b => getBondEvaluation(b, 45).hasWarning) : [];
   const hasCriticalBonds = !isClosed && criticalBonds.length > 0;
 
   const getKpiSubScore = (sscId: string): number => {

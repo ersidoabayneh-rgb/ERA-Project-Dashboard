@@ -1,7 +1,7 @@
 import { Project, ProgressPlanHistoryItem } from '../types';
 import { db } from './firebase';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
-import { recordSyncLog } from './apiSync';
+import { recordSyncLog, isSyncSuspended, handleFsError } from './apiSync';
 
 let firestoreDisabled = false;
 
@@ -124,7 +124,7 @@ export async function syncProgressPlanHistoryToPersistentStorage(
   } catch (e) {}
 
   // Tier 3: Firebase Firestore Client Database
-  if (!firestoreDisabled && db) {
+  if (!firestoreDisabled && !isSyncSuspended() && db) {
     try {
       const backupDocRef = doc(db, 'progress_plan_history_backups', projectId);
       setDoc(backupDocRef, {
@@ -133,10 +133,12 @@ export async function syncProgressPlanHistoryToPersistentStorage(
         progressPlanHistory: history,
         backedUpAt: timestamp,
         recordCount: history.length
-      }, { merge: true }).catch(() => {
+      }, { merge: true }).catch((err) => {
+        handleFsError(err);
         firestoreDisabled = true;
       });
     } catch (e) {
+      handleFsError(e);
       firestoreDisabled = true;
     }
   }
@@ -230,7 +232,7 @@ export async function restoreProgressPlanHistoryFromPersistentStorage(projectId:
   } catch (e) {}
 
   // 3. Try Direct Firestore collection
-  if (!firestoreDisabled && db) {
+  if (!firestoreDisabled && !isSyncSuspended() && db) {
     try {
       const backupDocRef = doc(db, 'progress_plan_history_backups', projectId);
       const snap = await getDoc(backupDocRef);
@@ -242,6 +244,7 @@ export async function restoreProgressPlanHistoryFromPersistentStorage(projectId:
         }
       }
     } catch (e) {
+      handleFsError(e);
       firestoreDisabled = true;
     }
   }
