@@ -118,14 +118,18 @@ export default function BondsGuaranteeView({ project, currentUser, onUpdateBonds
           }
         }
 
-        // Auto convert to Expired if expire date is in the past
+        // Auto convert to Expired if expire date is in the past (unless Recovered or returned)
         if (field === 'expireDate' && value) {
-          const exp = new Date(value);
-          const now = new Date();
-          if (exp < now) {
-            item.status = 'Expired';
-          } else if (item.status === 'Expired') {
-            item.status = 'Valid';
+          const st = String(item.status || '').toLowerCase();
+          const isRecoveredOrReturned = st === 'recovered' || st.includes('returned') || st.includes('amortized');
+          if (!isRecoveredOrReturned) {
+            const exp = new Date(value);
+            const now = new Date();
+            if (exp < now) {
+              item.status = 'Expired';
+            } else if (item.status === 'Expired') {
+              item.status = 'Valid';
+            }
           }
         }
         return item;
@@ -254,9 +258,11 @@ export default function BondsGuaranteeView({ project, currentUser, onUpdateBonds
     formatAccounting(v, '');
 
   const checkStatus = (b: BondGuarantee) => {
-    if (b.status === 'Recovered') return { text: 'Fully Amortized', class: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/20 dark:text-emerald-400 border-emerald-200' };
+    const st = String(b.status || '').toLowerCase();
+    const isRecoveredOrReturned = st === 'recovered' || st.includes('recovered') || st.includes('returned') || st.includes('amortized');
+    if (isRecoveredOrReturned) return { text: 'Recovered / Valid', class: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/20 dark:text-emerald-400 border-emerald-200' };
     if (b.status === 'N/A') return { text: 'N/A', class: 'bg-slate-100 text-slate-600 dark:bg-slate-800' };
-    
+
     const now = new Date();
     const exp = new Date(b.expireDate);
     
