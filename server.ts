@@ -485,7 +485,7 @@ async function startServer() {
     });
 
     ws.on('error', (err) => {
-      console.warn('[ERA ERP WS] Socket error:', err?.message || err);
+      // Handle socket error gracefully
       connectedClients.delete(ws);
     });
 
