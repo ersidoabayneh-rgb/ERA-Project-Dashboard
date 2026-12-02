@@ -281,7 +281,7 @@ export async function safeFetchDeletedProjectIds(): Promise<string[]> {
       });
     }
   } catch (e) {
-    console.warn('Firestore fetch deleted projects notice:', e);
+    // Silently handle offline/missing collection without console warning
   }
 
   const result = Array.from(localSet);
