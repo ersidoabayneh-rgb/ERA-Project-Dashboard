@@ -724,6 +724,7 @@ export interface Project {
   pmo?: string;
   regionalState?: EthiopianRegionalState | string | (EthiopianRegionalState | string)[];
   regionalStates?: (EthiopianRegionalState | string)[]; // backward compatibility and multiple selection
+  regionalStateLengths?: Record<string, number>; // Length in Km per Ethiopian regional state when project spans 2+ regions
   physicalProgress: number;
   provisionalSum: number;
   progressPlanLabels: {

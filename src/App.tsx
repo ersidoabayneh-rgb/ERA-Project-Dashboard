@@ -777,6 +777,7 @@ export default function App() {
   const [editProgramDirectorate, setEditProgramDirectorate] = useState('');
   const [editPmo, setEditPmo] = useState('');
   const [editRegionalState, setEditRegionalState] = useState<string[]>(['Sidama']);
+  const [editRegionalStateLengths, setEditRegionalStateLengths] = useState<Record<string, number>>({});
   const [editFidicContractType, setEditFidicContractType] = useState('');
 
   const [programDirectorates, setProgramDirectorates] = useState<string[]>(() => {
@@ -837,7 +838,19 @@ export default function App() {
     setEditProgramDirectorate(proj.programDirectorate || 'Southern');
     setEditPmo(proj.pmo || 'PMO 1');
     const regVal = proj.regionalStates || proj.regionalState;
-    setEditRegionalState(Array.isArray(regVal) ? regVal : [regVal || 'Sidama']);
+    const regList = Array.isArray(regVal) ? regVal : [regVal || 'Sidama'];
+    setEditRegionalState(regList);
+    const rawRegLens = proj.regionalStateLengths && typeof proj.regionalStateLengths === 'object' ? proj.regionalStateLengths : {};
+    const cleanedRegLens: Record<string, number> = {};
+    if (regList.length >= 2) {
+      regList.forEach((r) => {
+        const val = rawRegLens[r];
+        if (val !== undefined && val !== null && !Number.isNaN(Number(val))) {
+          cleanedRegLens[r] = Number(val);
+        }
+      });
+    }
+    setEditRegionalStateLengths(cleanedRegLens);
     setEditFidicContractType(proj.fidicContractType || '');
   };
 
@@ -2950,7 +2963,14 @@ let isBatchSyncRunning = false;
     }
   };
 
-  const handleAddNewProject = (customId?: string, customName?: string, customDir?: string, customPmo?: string, customRegionalState?: string) => {
+  const handleAddNewProject = (
+    customId?: string,
+    customName?: string,
+    customDir?: string,
+    customPmo?: string,
+    customRegionalState?: string | string[],
+    customRegionalStateLengths?: Record<string, number>
+  ) => {
     const isMasterAdmin = currentUserObj?.role === 'admin' || 
                           currentUserObj?.role === 'master_admin' || 
                           currentUserObj?.role === 'cpm_admin' ||
@@ -2998,6 +3018,22 @@ let isBatchSyncRunning = false;
     } else {
       np.regionalState = 'Oromia';
       np.regionalStates = ['Oromia'];
+    }
+
+    if (Array.isArray(np.regionalStates) && np.regionalStates.length >= 2 && customRegionalStateLengths) {
+      const cleanedLens: Record<string, number> = {};
+      let sumKm = 0;
+      np.regionalStates.forEach((r) => {
+        const val = customRegionalStateLengths[r];
+        if (val !== undefined && val !== null && !Number.isNaN(Number(val)) && Number(val) >= 0) {
+          cleanedLens[r] = Number(val);
+          sumKm += Number(val);
+        }
+      });
+      if (Object.keys(cleanedLens).length > 0) {
+        np.regionalStateLengths = cleanedLens;
+        if (sumKm > 0) np.lengthKm = Number(sumKm.toFixed(2));
+      }
     }
 
     np.lastModifiedAt = new Date().toISOString();
@@ -3919,6 +3955,17 @@ let isBatchSyncRunning = false;
       pmo: editPmo,
       regionalState: editRegionalState.length === 1 ? editRegionalState[0] : editRegionalState,
       regionalStates: editRegionalState,
+      regionalStateLengths: (() => {
+        if (editRegionalState.length < 2) return {};
+        const cleaned: Record<string, number> = {};
+        editRegionalState.forEach((r) => {
+          const v = editRegionalStateLengths[r];
+          if (v !== undefined && v !== null && !Number.isNaN(Number(v)) && Number(v) >= 0) {
+            cleaned[r] = Number(v);
+          }
+        });
+        return cleaned;
+      })(),
       fidicContractType: editFidicContractType
     };
     handleProjectUpdate(fields, 'Project Information & Specifications updated');
@@ -4885,6 +4932,27 @@ let isBatchSyncRunning = false;
               const savedDlpDays = currentProject.dlpDays !== undefined ? currentProject.dlpDays : 365;
               const savedDlpStartDate = (currentProject.dlpStartDate || '').trim();
 
+              const savedRegLengths = currentProject.regionalStateLengths && typeof currentProject.regionalStateLengths === 'object'
+                ? currentProject.regionalStateLengths
+                : {};
+              const isRegionalLengthsDirty = (() => {
+                const editIsMulti = editRegionalState.length >= 2;
+                const savedIsMulti = savedRegions.length >= 2;
+                if (!editIsMulti && !savedIsMulti) return false;
+                const allKeys = new Set([
+                  ...(editIsMulti ? editRegionalState : []),
+                  ...(savedIsMulti ? savedRegions : [])
+                ]);
+                for (const reg of allKeys) {
+                  const eVal = editIsMulti && editRegionalState.includes(reg) ? (Number(editRegionalStateLengths[reg]) || 0) : 0;
+                  const sVal = savedIsMulti && savedRegions.includes(reg) ? (Number(savedRegLengths[reg]) || 0) : 0;
+                  const eHas = editIsMulti && editRegionalState.includes(reg) && editRegionalStateLengths[reg] !== undefined;
+                  const sHas = savedIsMulti && savedRegions.includes(reg) && savedRegLengths[reg] !== undefined;
+                  if (eHas !== sHas || Math.abs(eVal - sVal) > 0.0001) return true;
+                }
+                return false;
+              })();
+
               const dossierDirty = {
                 name: editProjectName.trim() !== (currentProject.name || '').trim(),
                 client: editClient !== (currentProject.client || ''),
@@ -4893,6 +4961,7 @@ let isBatchSyncRunning = false;
                 programDirectorate: editProgramDirectorate !== (currentProject.programDirectorate || 'Southern'),
                 pmo: editPmo !== (currentProject.pmo || 'PMO 1'),
                 regionalState: [...editRegionalState].sort().join('|') !== [...savedRegions].sort().join('|'),
+                regionalStateLengths: isRegionalLengthsDirty,
                 signDate: editSignDate !== (currentProject.signDate || ''),
                 startDate: editStartDate !== (currentProject.startDate || ''),
                 origDays: editOrigDays !== (currentProject.origDays || 0),
@@ -5176,17 +5245,26 @@ let isBatchSyncRunning = false;
                               <span className="text-[9px] text-amber-600 dark:text-amber-400 block font-mono font-bold flex items-center gap-1">
                                 🏛️ ETHIOPIAN REGIONAL STATES
                               </span>
-                              {renderPendingBadge(dossierDirty.regionalState, true)}
+                              {renderPendingBadge(dossierDirty.regionalState || dossierDirty.regionalStateLengths, true)}
                             </div>
                             <div className="flex flex-wrap gap-1">
                               {(() => {
                                 const regs = currentProject.regionalStates || (Array.isArray(currentProject.regionalState) ? currentProject.regionalState : [currentProject.regionalState || 'Sidama']);
-                                return regs.map((r, rIdx) => (
-                                  <span key={`view-reg-${r}-${rIdx}`} className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-900/50 shadow-2xs">
-                                    <span>🏛️</span>
-                                    <span>{r}</span>
-                                  </span>
-                                ));
+                                const regLens = currentProject.regionalStateLengths || {};
+                                return regs.map((r, rIdx) => {
+                                  const rKm = regs.length >= 2 ? regLens[r] : undefined;
+                                  return (
+                                    <span key={`view-reg-${r}-${rIdx}`} className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-900/50 shadow-2xs">
+                                      <span>🏛️</span>
+                                      <span>{r}</span>
+                                      {rKm !== undefined && !Number.isNaN(Number(rKm)) && (
+                                        <span className="ml-0.5 px-1 py-0.2 rounded bg-amber-200/70 dark:bg-amber-900/70 text-amber-900 dark:text-amber-100 font-mono text-[9px] font-black">
+                                          {Number(rKm).toFixed(2)} Km
+                                        </span>
+                                      )}
+                                    </span>
+                                  );
+                                });
                               })()}
                             </div>
                           </div>
@@ -5402,9 +5480,34 @@ let isBatchSyncRunning = false;
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-1">
                               <span className="text-[9px] text-slate-400 block font-mono">TOTAL SECTION LENGTH</span>
-                              {renderPendingBadge(dossierDirty.lengthKm, true)}
+                              {renderPendingBadge(dossierDirty.lengthKm || dossierDirty.regionalStateLengths, true)}
                             </div>
                             <span className="text-slate-850 dark:text-white block font-mono font-bold text-xs">{currentProject.lengthKm ? currentProject.lengthKm.toFixed(2) : '0.00'} Km</span>
+                            {(() => {
+                              const viewRegs = currentProject.regionalStates || (Array.isArray(currentProject.regionalState) ? currentProject.regionalState : [currentProject.regionalState || 'Sidama']);
+                              if (viewRegs.length < 2) return null;
+                              const viewLens = currentProject.regionalStateLengths || {};
+                              return (
+                                <div className="mt-1.5 pt-1.5 border-t border-dashed border-slate-200 dark:border-slate-700/70 space-y-1">
+                                  <span className="text-[8px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400 block">
+                                    Length by Regional State ({viewRegs.length} Regions)
+                                  </span>
+                                  <div className="grid grid-cols-1 gap-1">
+                                    {viewRegs.map((reg, idx) => {
+                                      const val = viewLens[reg];
+                                      return (
+                                        <div key={`view-reg-len-${reg}-${idx}`} className="flex items-center justify-between text-[10px] bg-white dark:bg-slate-800/70 px-2 py-0.5 rounded border border-slate-200/70 dark:border-slate-700/70">
+                                          <span className="font-bold text-slate-700 dark:text-slate-300 truncate">{reg}</span>
+                                          <span className={`font-mono font-bold ${val !== undefined ? 'text-amber-700 dark:text-amber-300' : 'text-slate-400 italic'}`}>
+                                            {val !== undefined ? `${Number(val).toFixed(2)} Km` : 'Not specified'}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           <div className="space-y-1">
@@ -5565,11 +5668,11 @@ let isBatchSyncRunning = false;
                             </select>
                           </div>
 
-                          <div className={getEditBoxClass(dossierDirty.regionalState)}>
+                          <div className={getEditBoxClass(dossierDirty.regionalState || dossierDirty.regionalStateLengths)}>
                             <label className="text-[9px] text-amber-600 dark:text-amber-400 block font-mono font-bold flex items-center justify-between gap-1">
                               <span className="flex items-center gap-1">🏛️ ETHIOPIAN REGIONAL STATES (MULTIPLE SELECT)</span>
                               <div className="flex items-center gap-1">
-                                {renderPendingBadge(dossierDirty.regionalState)}
+                                {renderPendingBadge(dossierDirty.regionalState || dossierDirty.regionalStateLengths)}
                                 <span className="text-[8px] text-slate-400 font-sans">{editRegionalState.length} selected</span>
                               </div>
                             </label>
@@ -5587,7 +5690,13 @@ let isBatchSyncRunning = false;
                                           setEditRegionalState([...editRegionalState, region]);
                                         } else {
                                           if (editRegionalState.length > 1) {
-                                            setEditRegionalState(editRegionalState.filter(r => r !== region));
+                                            const nextRegs = editRegionalState.filter(r => r !== region);
+                                            setEditRegionalState(nextRegs);
+                                            setEditRegionalStateLengths(prev => {
+                                              const next = { ...prev };
+                                              delete next[region];
+                                              return next;
+                                            });
                                           } else {
                                             alert('At least one Ethiopian regional state must be selected.');
                                           }
@@ -5600,6 +5709,91 @@ let isBatchSyncRunning = false;
                                 );
                               })}
                             </div>
+
+                            {editRegionalState.length >= 2 && (
+                              <div className="mt-2 pt-2 border-t border-amber-200/70 dark:border-amber-800/50 space-y-2 bg-amber-50/50 dark:bg-amber-950/20 p-2.5 rounded-lg border border-amber-200/80 dark:border-amber-800/60">
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <span className="text-[9px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                                    📏 Length per Regional State (Km)
+                                  </span>
+                                  {(() => {
+                                    const allocatedSum = editRegionalState.reduce((acc, reg) => acc + (Number(editRegionalStateLengths[reg]) || 0), 0);
+                                    const diff = Math.abs(allocatedSum - (editLengthKm || 0));
+                                    const hasAnyValue = editRegionalState.some(reg => editRegionalStateLengths[reg] !== undefined);
+                                    if (!hasAnyValue) {
+                                      return (
+                                        <span className="text-[8px] font-bold text-slate-500 dark:text-slate-400">
+                                          Target Total: {(editLengthKm || 0).toFixed(2)} Km
+                                        </span>
+                                      );
+                                    }
+                                    return (
+                                      <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded font-mono ${
+                                        diff <= 0.01
+                                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                          : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200'
+                                      }`}>
+                                        Sum: {allocatedSum.toFixed(2)} / {(editLengthKm || 0).toFixed(2)} Km
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  {editRegionalState.map((region, idx) => {
+                                    const val = editRegionalStateLengths[region];
+                                    return (
+                                      <div key={`edit-reg-len-${region}-${idx}`} className="flex items-center justify-between gap-2">
+                                        <label className="text-[10px] font-bold text-slate-700 dark:text-slate-200 truncate flex-1" title={region}>
+                                          🏛️ {region}
+                                        </label>
+                                        <div className="flex items-center gap-1 w-28 shrink-0">
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            placeholder="0.00"
+                                            disabled={isInfoLockedForUser}
+                                            value={val !== undefined ? val : ''}
+                                            onChange={(e) => {
+                                              const raw = e.target.value;
+                                              setEditRegionalStateLengths(prev => {
+                                                const next = { ...prev };
+                                                if (raw === '') {
+                                                  delete next[region];
+                                                } else {
+                                                  const parsed = parseFloat(raw);
+                                                  next[region] = Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
+                                                }
+                                                return next;
+                                              });
+                                            }}
+                                            className={`w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2 py-1 rounded text-right text-[11px] font-mono font-bold text-slate-850 dark:text-zinc-100 outline-none focus:border-amber-500 ${isInfoLockedForUser ? 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-800' : ''}`}
+                                          />
+                                          <span className="text-[9px] font-mono font-bold text-slate-400">Km</span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {(() => {
+                                  const allocatedSum = editRegionalState.reduce((acc, reg) => acc + (Number(editRegionalStateLengths[reg]) || 0), 0);
+                                  if (!isInfoLockedForUser && allocatedSum > 0 && Math.abs(allocatedSum - (editLengthKm || 0)) > 0.01) {
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditLengthKm(Number(allocatedSum.toFixed(2)))}
+                                        className="w-full py-1 px-2 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-400/50 text-[9px] font-extrabold uppercase tracking-wider transition cursor-pointer"
+                                      >
+                                        ⟳ Sync Total Section Length to {allocatedSum.toFixed(2)} Km
+                                      </button>
+                                    );
+                                  }
+                                  return null;
+                                })()}
+                              </div>
+                            )}
                           </div>
                         </div>
 

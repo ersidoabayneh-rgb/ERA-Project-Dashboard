@@ -216,6 +216,21 @@ export function normalizeProject(p: any): Project {
   } else {
     linkedConsultantFirm = scFirm || cFirm || tmpl.supervisionConsultant?.firmName || tmpl.consultant || '';
   }
+  const normRegions: string[] = Array.isArray(p.regionalStates)
+    ? p.regionalStates
+    : (Array.isArray(p.regionalState) ? p.regionalState : [p.regionalState || (p.id === 'proj_default' ? 'Sidama' : 'Sidama')]);
+  const normRegionalStateLengths: Record<string, number> = {};
+  if (normRegions.length >= 2 && p.regionalStateLengths && typeof p.regionalStateLengths === 'object' && !Array.isArray(p.regionalStateLengths)) {
+    for (const reg of normRegions) {
+      const rawVal = p.regionalStateLengths[reg];
+      if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+        const num = typeof rawVal === 'string' ? parseFloat(rawVal) : Number(rawVal);
+        if (!Number.isNaN(num) && num >= 0) {
+          normRegionalStateLengths[reg] = num;
+        }
+      }
+    }
+  }
   return syncProjectReportExclusionFlag({
     ...p,
     consultant: linkedConsultantFirm,
@@ -227,7 +242,8 @@ export function normalizeProject(p: any): Project {
     provisionalSum: typeof p.provisionalSum === 'string' ? parseFloat(p.provisionalSum) || 0 : (p.provisionalSum || 0),
     physicalProgress: typeof p.physicalProgress === 'string' ? parseFloat(p.physicalProgress) || 0 : (p.physicalProgress || 0),
     regionalState: p.regionalState || p.regionalStates || (p.id === 'proj_default' ? 'Sidama' : tmpl.regionalState || 'Sidama'),
-    regionalStates: Array.isArray(p.regionalStates) ? p.regionalStates : (Array.isArray(p.regionalState) ? p.regionalState : [p.regionalState || (p.id === 'proj_default' ? 'Sidama' : 'Sidama')]),
+    regionalStates: normRegions,
+    ...(Object.keys(normRegionalStateLengths).length > 0 ? { regionalStateLengths: normRegionalStateLengths } : { regionalStateLengths: {} }),
     rowMetrics: Array.isArray(p.rowMetrics) && p.rowMetrics.length > 0 
       ? p.rowMetrics 
       : (p.id === 'proj_default' ? tmpl.rowMetrics : defaultZeroRowMetrics()),

@@ -21,6 +21,8 @@
         "contractType": { "type": "string", "maxLength": 100 },
         "programDirectorate": { "type": "string", "maxLength": 100 },
         "pmo": { "type": "string", "maxLength": 100 },
+        "regionalStates": { "type": "array", "description": "List of Ethiopian regional states traversed by the project" },
+        "regionalStateLengths": { "type": "object", "description": "Per-regional-state road section lengths in Km" },
         "physicalProgress": { "type": "string", "maxLength": 50 },
         "provisionalSum": { "type": "string", "maxLength": 50 },
         "variationOrdersList": { "type": "array", "description": "Dynamic log list of variation orders" },

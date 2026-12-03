@@ -48,7 +48,7 @@ interface ProjectsPageProps {
   currentUserObj: User;
   pendingApprovals: ApprovalRequest[];
   onSelectProject: (id: string, autoOpenApprovals?: boolean, initialTab?: string) => void;
-  onAddNewProject: (customId?: string, customName?: string, customDir?: string, customPmo?: string, customRegionalState?: string | string[]) => void;
+  onAddNewProject: (customId?: string, customName?: string, customDir?: string, customPmo?: string, customRegionalState?: string | string[], customRegionalStateLengths?: Record<string, number>) => void;
   onDeleteProject: (id: string) => void;
   onUpdateProjectStatus?: (id: string, status: ProjectLifecycleStatus) => void;
   onUpdateProject?: (project: Project, sectionName: string) => void;
@@ -397,6 +397,7 @@ export default function ProjectsPage({
   const [newProjectDirectorate, setNewProjectDirectorate] = useState('Southern');
   const [newProjectPmo, setNewProjectPmo] = useState('PMO 1');
   const [newProjectRegionalStates, setNewProjectRegionalStates] = useState<string[]>(['Sidama']);
+  const [newProjectRegionalStateLengths, setNewProjectRegionalStateLengths] = useState<Record<string, number>>({});
   const [createError, setCreateError] = useState('');
 
 
@@ -477,6 +478,7 @@ export default function ProjectsPage({
       setNewProjectPmo(pmos[0] || 'PMO 1');
       setNewProjectRegionalStates(['Sidama']);
     }
+    setNewProjectRegionalStateLengths({});
     setCreateError('');
     setIsCreateModalOpen(true);
   };
@@ -505,7 +507,14 @@ export default function ProjectsPage({
     const assignedDir = isDirAdmin ? (currentUserObj.assignedDirectorate || newProjectDirectorate) : newProjectDirectorate;
     const assignedPmoVal = isPmoAdmin ? (currentUserObj.assignedPmo || newProjectPmo) : newProjectPmo;
 
-    onAddNewProject(trimmedId, trimmedName, assignedDir, assignedPmoVal, newProjectRegionalStates);
+    onAddNewProject(
+      trimmedId,
+      trimmedName,
+      assignedDir,
+      assignedPmoVal,
+      newProjectRegionalStates,
+      newProjectRegionalStates.length >= 2 ? newProjectRegionalStateLengths : undefined
+    );
     setIsCreateModalOpen(false);
   };
   
@@ -1122,24 +1131,31 @@ export default function ProjectsPage({
               </span>
               {(() => {
                 const regs = p.regionalStates || (Array.isArray(p.regionalState) ? p.regionalState : [p.regionalState || 'Sidama']);
-                return regs.map((r, rIdx) => (
-                  <button
-                    key={`card-reg-${r}-${rIdx}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedRegionalState(r);
-                    }}
-                    className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-md border transition flex items-center gap-0.5 cursor-pointer ${
-                      selectedRegionalState === r
-                        ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
-                        : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200/60 dark:border-amber-900/40'
-                    }`}
-                    title={`Filter contracts in ${r}`}
-                  >
-                    <span>🏛️</span>
-                    <span>{r}</span>
-                  </button>
-                ));
+                const regLens = p.regionalStateLengths || {};
+                return regs.map((r, rIdx) => {
+                  const rKm = regs.length >= 2 ? regLens[r] : undefined;
+                  return (
+                    <button
+                      key={`card-reg-${r}-${rIdx}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedRegionalState(r);
+                      }}
+                      className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-md border transition flex items-center gap-0.5 cursor-pointer ${
+                        selectedRegionalState === r
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                          : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200/60 dark:border-amber-900/40'
+                      }`}
+                      title={`Filter contracts in ${r}${rKm !== undefined ? ` (${Number(rKm).toFixed(2)} Km)` : ''}`}
+                    >
+                      <span>🏛️</span>
+                      <span>{r}</span>
+                      {rKm !== undefined && !Number.isNaN(Number(rKm)) && (
+                        <span className="ml-0.5 font-mono text-[8.5px] opacity-85">({Number(rKm).toFixed(1)} km)</span>
+                      )}
+                    </button>
+                  );
+                });
               })()}
               {isRecentlyUpdated(p.lastModifiedAt) && (
                 <span 
@@ -1510,9 +1526,21 @@ export default function ProjectsPage({
           <div className="text-[10px] text-slate-500 dark:text-slate-400">
             📁 {p.pmo || 'PMO 1'}
           </div>
-          <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-0.5 mt-0.5">
+          <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-0.5 mt-0.5 flex-wrap">
             <span>🏛️</span>
-            <span>{p.regionalState || 'Sidama'}</span>
+            <span>
+              {(() => {
+                const regs = p.regionalStates || (Array.isArray(p.regionalState) ? p.regionalState : [p.regionalState || 'Sidama']);
+                const regLens = p.regionalStateLengths || {};
+                if (regs.length >= 2) {
+                  return regs.map(r => {
+                    const rKm = regLens[r];
+                    return rKm !== undefined && !Number.isNaN(Number(rKm)) ? `${r} (${Number(rKm).toFixed(1)} km)` : r;
+                  }).join(', ');
+                }
+                return regs[0] || 'Sidama';
+              })()}
+            </span>
           </div>
         </td>
 
@@ -2917,6 +2945,11 @@ export default function ProjectsPage({
                             } else {
                               if (newProjectRegionalStates.length > 1) {
                                 setNewProjectRegionalStates(newProjectRegionalStates.filter(r => r !== state));
+                                setNewProjectRegionalStateLengths(prev => {
+                                  const next = { ...prev };
+                                  delete next[state];
+                                  return next;
+                                });
                               } else {
                                 alert('At least one Ethiopian regional state must be selected.');
                               }
@@ -2930,6 +2963,53 @@ export default function ProjectsPage({
                     );
                   })}
                 </div>
+
+                {newProjectRegionalStates.length >= 2 && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                        📏 Length per Regional State (Km)
+                      </span>
+                      <span className="text-[9px] font-mono font-bold text-amber-800 dark:text-amber-200">
+                        Total: {newProjectRegionalStates.reduce((s, r) => s + (Number(newProjectRegionalStateLengths[r]) || 0), 0).toFixed(2)} Km
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {newProjectRegionalStates.map((region, idx) => {
+                        const val = newProjectRegionalStateLengths[region];
+                        return (
+                          <div key={`new-proj-reg-len-${region}-${idx}`} className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 truncate">🏛️ {region}</span>
+                            <div className="flex items-center gap-1 w-28 shrink-0">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                placeholder="0.00"
+                                value={val !== undefined ? val : ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setNewProjectRegionalStateLengths(prev => {
+                                    const next = { ...prev };
+                                    if (raw === '') {
+                                      delete next[region];
+                                    } else {
+                                      const parsed = parseFloat(raw);
+                                      next[region] = Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2 py-1 rounded text-right text-[11px] font-mono font-bold text-slate-850 dark:text-zinc-100 outline-none focus:border-amber-500"
+                              />
+                              <span className="text-[9px] font-mono font-bold text-slate-400">Km</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {createError && (
@@ -2997,7 +3077,14 @@ export default function ProjectsPage({
                       {inspectProject.name}
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      🏢 {inspectProject.programDirectorate || 'Southern'} Directorate · 📁 {inspectProject.pmo || 'PMO 1'} · 🏛️ {inspectProject.regionalState || 'Sidama'}
+                      {(() => {
+                        const regs = inspectProject.regionalStates || (Array.isArray(inspectProject.regionalState) ? inspectProject.regionalState : [inspectProject.regionalState || 'Sidama']);
+                        const regLens = inspectProject.regionalStateLengths || {};
+                        const regDisplay = regs.length >= 2
+                          ? regs.map(r => regLens[r] !== undefined ? `${r} (${Number(regLens[r]).toFixed(2)} Km)` : r).join(', ')
+                          : (regs[0] || 'Sidama');
+                        return `🏢 ${inspectProject.programDirectorate || 'Southern'} Directorate · 📁 ${inspectProject.pmo || 'PMO 1'} · 🏛️ ${regDisplay}`;
+                      })()}
                     </p>
                   </div>
 
