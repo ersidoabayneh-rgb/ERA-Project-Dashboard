@@ -633,6 +633,33 @@ export default function ProjectsPage({
     pendingApprovals
   ]);
 
+  const getProjectRegions = (p: Project): string[] => {
+    const regs = p.regionalStates || (Array.isArray(p.regionalState) ? p.regionalState : [p.regionalState || 'Sidama']);
+    return regs.filter(Boolean);
+  };
+
+  const getEffectiveLengthKm = (
+    p: Project,
+    activeRegion?: string | null
+  ): { lengthKm: number; isRegionalSlice: boolean; hasAssignedRegionLength: boolean } => {
+    const regs = getProjectRegions(p);
+    const region = activeRegion && activeRegion !== 'All' ? activeRegion : null;
+    if (!region || regs.length < 2) {
+      return { lengthKm: p.lengthKm || 0, isRegionalSlice: false, hasAssignedRegionLength: true };
+    }
+    const regLens = p.regionalStateLengths;
+    if (
+      regLens &&
+      typeof regLens === 'object' &&
+      regLens[region] !== undefined &&
+      regLens[region] !== null &&
+      !Number.isNaN(Number(regLens[region]))
+    ) {
+      return { lengthKm: Number(regLens[region]), isRegionalSlice: true, hasAssignedRegionLength: true };
+    }
+    return { lengthKm: 0, isRegionalSlice: true, hasAssignedRegionLength: false };
+  };
+
   const sortedProjects = useMemo(() => {
     return [...filteredProjects].sort((a, b) => {
       if (sortBy === 'name') {
@@ -690,14 +717,14 @@ export default function ProjectsPage({
       }
 
       if (sortBy === 'length') {
-        return sortOrder === 'asc' 
-          ? a.lengthKm - b.lengthKm 
-          : b.lengthKm - a.lengthKm;
+        const lenA = getEffectiveLengthKm(a, selectedRegionalState).lengthKm;
+        const lenB = getEffectiveLengthKm(b, selectedRegionalState).lengthKm;
+        return sortOrder === 'asc' ? lenA - lenB : lenB - lenA;
       }
       
       return 0;
     });
-  }, [filteredProjects, sortBy, sortOrder]);
+  }, [filteredProjects, sortBy, sortOrder, selectedRegionalState]);
 
   const inspectProject = useMemo(() => {
     if (!inspectProjectId) return null;
@@ -706,13 +733,16 @@ export default function ProjectsPage({
 
   const portfolioTotals = useMemo(() => {
     const count = sortedProjects.length;
-    const totalLength = sortedProjects.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
+    const totalLength = sortedProjects.reduce(
+      (acc, p) => acc + getEffectiveLengthKm(p, selectedRegionalState).lengthKm,
+      0
+    );
     const totalBudget = sortedProjects.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
     const avgProgress = count > 0 
       ? sortedProjects.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / count 
       : 0;
     return { count, totalLength, totalBudget, avgProgress };
-  }, [sortedProjects]);
+  }, [sortedProjects, selectedRegionalState]);
 
   const projectGroups = useMemo(() => {
     if (groupBy === 'none') {
@@ -722,7 +752,10 @@ export default function ProjectsPage({
         icon: '💼',
         badge: `${sortedProjects.length} ${sortedProjects.length === 1 ? 'Contract' : 'Contracts'}`,
         projects: sortedProjects,
-        totalLength: sortedProjects.reduce((acc, p) => acc + (p.lengthKm || 0), 0),
+        totalLength: sortedProjects.reduce(
+          (acc, p) => acc + getEffectiveLengthKm(p, selectedRegionalState).lengthKm,
+          0
+        ),
         totalBudget: sortedProjects.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0),
         avgProgress: sortedProjects.length > 0 
           ? sortedProjects.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / sortedProjects.length 
@@ -754,7 +787,7 @@ export default function ProjectsPage({
       }> = [];
 
       pmoMap.forEach((projs, pKey) => {
-        const totalLength = projs.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
+        const totalLength = projs.reduce((acc, p) => acc + getEffectiveLengthKm(p, selectedRegionalState).lengthKm, 0);
         const totalBudget = projs.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
         const avgProgress = projs.length > 0 ? projs.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / projs.length : 0;
         const criticalBondsCount = projs.filter(p =>
@@ -798,7 +831,7 @@ export default function ProjectsPage({
       }> = [];
 
       dirMap.forEach((projs, dKey) => {
-        const totalLength = projs.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
+        const totalLength = projs.reduce((acc, p) => acc + getEffectiveLengthKm(p, selectedRegionalState).lengthKm, 0);
         const totalBudget = projs.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
         const avgProgress = projs.length > 0 ? projs.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / projs.length : 0;
         const criticalBondsCount = projs.filter(p =>
@@ -824,10 +857,14 @@ export default function ProjectsPage({
     // Default: groupBy === 'region' (Ethiopian Regional States)
     const regMap = new Map<string, Project[]>();
     sortedProjects.forEach(p => {
-      const regs = p.regionalStates || (Array.isArray(p.regionalState) ? p.regionalState : [p.regionalState || 'Sidama']);
-      const primaryReg = regs[0] || 'Sidama';
-      if (!regMap.has(primaryReg)) regMap.set(primaryReg, []);
-      regMap.get(primaryReg)!.push(p);
+      const regs = Array.from(new Set(getProjectRegions(p)));
+      const targetRegs = selectedRegionalState !== 'All'
+        ? regs.filter(r => r === selectedRegionalState)
+        : (regs.length > 0 ? regs : ['Sidama']);
+      targetRegs.forEach(reg => {
+        if (!regMap.has(reg)) regMap.set(reg, []);
+        regMap.get(reg)!.push(p);
+      });
     });
 
     const groups: Array<{
@@ -843,7 +880,7 @@ export default function ProjectsPage({
     }> = [];
 
     regMap.forEach((projs, rKey) => {
-      const totalLength = projs.reduce((acc, p) => acc + (p.lengthKm || 0), 0);
+      const totalLength = projs.reduce((acc, p) => acc + getEffectiveLengthKm(p, rKey).lengthKm, 0);
       const totalBudget = projs.reduce((acc, p) => acc + getRevisedBudgetMillions(p), 0);
       const avgProgress = projs.length > 0 ? projs.reduce((acc, p) => acc + (p.physicalProgress || 0), 0) / projs.length : 0;
       const criticalBondsCount = projs.filter(p =>
@@ -868,7 +905,7 @@ export default function ProjectsPage({
     });
 
     return groups.sort((a, b) => b.projects.length - a.projects.length || a.title.localeCompare(b.title));
-  }, [sortedProjects, groupBy]);
+  }, [sortedProjects, groupBy, selectedRegionalState]);
 
   const areAllGroupsCollapsed = useMemo(() => {
     if (projectGroups.length === 0) return false;
@@ -1052,11 +1089,15 @@ export default function ProjectsPage({
     };
   };
 
-  const renderProjectCard = (p: Project) => {
+  const renderProjectCard = (p: Project, contextRegion?: string | null) => {
     const criticalBonds = p.bonds ? p.bonds.filter(b => getBondEvaluation(b, 45).hasWarning) : [];
     const statusInfo = getProjectStatus(p);
     const revBudget = getRevisedBudgetMillions(p);
     const { actual, planned, variance } = getPlannedAndActualProgress(p);
+    const activeRegion = contextRegion && contextRegion !== 'All'
+      ? contextRegion
+      : (selectedRegionalState !== 'All' ? selectedRegionalState : null);
+    const { lengthKm: displayLengthKm, isRegionalSlice, hasAssignedRegionLength } = getEffectiveLengthKm(p, activeRegion);
     const hasPendingChangesForApprover = pendingApprovals.some(a => a.projectId === p.id && a.status === 'pending' && canUserApproveRequest(currentUserObj, a, projects));
     const mySubmittedPendingDraft = pendingApprovals.find(a => a.projectId === p.id && a.status === 'pending' && a.requestedBy === currentUserObj.username);
 
@@ -1064,7 +1105,7 @@ export default function ProjectsPage({
 
     return (
       <motion.div
-        key={p.id}
+        key={`card-${p.id}-${activeRegion || 'all'}`}
         layout
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
@@ -1139,7 +1180,7 @@ export default function ProjectsPage({
                       key={`card-reg-${r}-${rIdx}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedRegionalState(r);
+                        setSelectedRegionalState(prev => prev === r ? 'All' : r);
                       }}
                       className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-md border transition flex items-center gap-0.5 cursor-pointer ${
                         selectedRegionalState === r
@@ -1264,11 +1305,28 @@ export default function ProjectsPage({
           {/* 3-Column Micro-Grid Specs Layout */}
           <div className="grid grid-cols-3 gap-1 border-t border-slate-50 dark:border-slate-700/40 pt-1 text-center">
             <div>
-              <p className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400">Length</p>
-              <p className="text-xs font-bold font-mono tabular-nums flex items-center justify-center gap-0.5 mt-0.5 text-slate-800 dark:text-slate-100">
-                <Briefcase className="w-2.5 h-2.5 text-slate-400" />
-                {p.lengthKm} <span className="text-[9.5px] font-normal text-slate-400">km</span>
+              <p className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400">
+                {isRegionalSlice ? `Length (${activeRegion})` : 'Length'}
               </p>
+              <p
+                className="text-xs font-bold font-mono tabular-nums flex items-center justify-center gap-0.5 mt-0.5 text-slate-800 dark:text-slate-100"
+                title={
+                  isRegionalSlice
+                    ? (hasAssignedRegionLength
+                        ? `${activeRegion} section length: ${displayLengthKm.toFixed(2)} km (Total project length: ${p.lengthKm} km)`
+                        : `No length assigned to ${activeRegion} in Project Information yet (Total project length: ${p.lengthKm} km)`)
+                    : `Total project length: ${displayLengthKm} km`
+                }
+              >
+                <Briefcase className="w-2.5 h-2.5 text-slate-400" />
+                {Number.isInteger(displayLengthKm) ? displayLengthKm : displayLengthKm.toFixed(2)}{' '}
+                <span className="text-[9.5px] font-normal text-slate-400">km</span>
+              </p>
+              {isRegionalSlice && (
+                <p className={`text-[8px] font-bold truncate ${hasAssignedRegionLength ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 italic'}`}>
+                  {hasAssignedRegionLength ? `of ${p.lengthKm} km total` : `Unset (${p.lengthKm} km total)`}
+                </p>
+              )}
             </div>
             <div>
               <p className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400">Revised Budget</p>
@@ -1432,10 +1490,14 @@ export default function ProjectsPage({
     );
   };
 
-  const renderProjectRow = (p: Project) => {
+  const renderProjectRow = (p: Project, contextRegion?: string | null) => {
     const statusInfo = getProjectStatus(p);
     const { actual, planned, variance } = getPlannedAndActualProgress(p);
     const revBudget = getRevisedBudgetMillions(p);
+    const activeRegion = contextRegion && contextRegion !== 'All'
+      ? contextRegion
+      : (selectedRegionalState !== 'All' ? selectedRegionalState : null);
+    const { lengthKm: displayLengthKm, isRegionalSlice, hasAssignedRegionLength } = getEffectiveLengthKm(p, activeRegion);
     const hasPendingChangesForApprover = pendingApprovals.some(
       a => a.projectId === p.id && a.status === 'pending' && canUserApproveRequest(currentUserObj, a, projects)
     );
@@ -1444,7 +1506,7 @@ export default function ProjectsPage({
 
     return (
       <tr 
-        key={`tbl-row-${p.id}`}
+        key={`tbl-row-${p.id}-${activeRegion || 'all'}`}
         onClick={() => onSelectProject(p.id)}
         className={`transition-colors cursor-pointer group ${
           isSelected 
@@ -1566,7 +1628,15 @@ export default function ProjectsPage({
 
         {/* Length */}
         <td className="py-2 px-3 text-right font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums align-middle">
-          {p.lengthKm} <span className="text-[10px] font-normal text-slate-400">km</span>
+          <div>
+            {Number.isInteger(displayLengthKm) ? displayLengthKm : displayLengthKm.toFixed(2)}{' '}
+            <span className="text-[10px] font-normal text-slate-400">km</span>
+          </div>
+          {isRegionalSlice && (
+            <div className={`text-[9px] font-sans font-bold ${hasAssignedRegionLength ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 italic'}`}>
+              {hasAssignedRegionLength ? `${activeRegion} (of ${p.lengthKm} km)` : `Unset in ${activeRegion} (${p.lengthKm} km)`}
+            </div>
+          )}
         </td>
 
         {/* Revised Budget */}
@@ -2259,6 +2329,12 @@ export default function ProjectsPage({
                     <button onClick={() => setSelectedPmoFilter('All')} className="hover:text-indigo-900 dark:hover:text-white cursor-pointer ml-0.5">✕</button>
                   </span>
                 )}
+                {selectedRegionalState !== 'All' && (
+                  <span className="bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50 px-2 py-0.5 rounded-md font-semibold text-[11px] flex items-center gap-1">
+                    🏛️ Region: {selectedRegionalState} ({portfolioTotals.totalLength.toFixed(1)} km)
+                    <button onClick={() => setSelectedRegionalState('All')} className="hover:text-amber-900 dark:hover:text-white cursor-pointer ml-0.5">✕</button>
+                  </span>
+                )}
                 {selectedStatusFilter !== 'All' && (
                   <span className="bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 px-2 py-0.5 rounded-md font-semibold text-[11px] flex items-center gap-1">
                     Status: {selectedStatusFilter === 'All_With_Archived' ? 'All (Including Archived)' : selectedStatusFilter}
@@ -2279,7 +2355,7 @@ export default function ProjectsPage({
                 )}
               </div>
 
-              {(searchQuery || selectedClassification !== 'All' || selectedContractor !== 'All' || selectedDirectorate !== 'All' || selectedPmoFilter !== 'All' || selectedStatusFilter !== 'All' || similarityFilter.type !== 'none' || filterPendingApprovalsOnly) && (
+              {(searchQuery || selectedClassification !== 'All' || selectedContractor !== 'All' || selectedDirectorate !== 'All' || selectedPmoFilter !== 'All' || selectedRegionalState !== 'All' || selectedStatusFilter !== 'All' || similarityFilter.type !== 'none' || filterPendingApprovalsOnly) && (
                 <button
                   onClick={() => {
                     setSearchQuery('');
@@ -2287,6 +2363,7 @@ export default function ProjectsPage({
                     setSelectedContractor('All');
                     setSelectedDirectorate('All');
                     setSelectedPmoFilter('All');
+                    setSelectedRegionalState('All');
                     setSelectedStatusFilter('All');
                     setSimilarityFilter({ type: 'none', value: null });
                     setFilterPendingApprovalsOnly(false);
@@ -2494,6 +2571,8 @@ export default function ProjectsPage({
               onClick={() => {
                 setSearchQuery('');
                 setSelectedDirectorate('All');
+                setSelectedPmoFilter('All');
+                setSelectedRegionalState('All');
                 setSelectedStatusFilter('All');
                 setSimilarityFilter({ type: 'none', value: null });
               }}
@@ -2594,7 +2673,7 @@ export default function ProjectsPage({
                         {!isCollapsed && (
                           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-3 gap-x-3 gap-y-2 sm:gap-y-2">
                             <AnimatePresence>
-                              {group.projects.map(p => renderProjectCard(p))}
+                              {group.projects.map(p => renderProjectCard(p, groupBy === 'region' ? group.key : null))}
                             </AnimatePresence>
                           </div>
                         )}
@@ -2772,7 +2851,7 @@ export default function ProjectsPage({
                                   </div>
                                 </td>
                               </tr>
-                              {!isCollapsed && group.projects.map(p => renderProjectRow(p))}
+                              {!isCollapsed && group.projects.map(p => renderProjectRow(p, groupBy === 'region' ? group.key : null))}
                             </React.Fragment>
                           );
                         })
