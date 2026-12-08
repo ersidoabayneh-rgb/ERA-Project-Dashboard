@@ -36,11 +36,16 @@ import {
   ArrowRight,
   ExternalLink,
   HelpCircle,
-  Maximize2
+  Maximize2,
+  Copy,
+  Navigation,
+  RotateCcw,
+  ChevronsUpDown,
+  ArrowUpDown
 } from 'lucide-react';
 import { Project, DlpDefect, User, ProjectLifecycleStatus } from '../types';
 import { getProjectDlpInfo } from '../lib/dlpUtils';
-import { formatDateStr } from '../lib/dateUtils';
+import { formatDateStr, formatShortDateStr, parseLocalDate, addDaysToDate } from '../lib/dateUtils';
 import { drawEraLogo, drawSafeTable, drawUniversalSignatureBlock, STRICT_1_INCH_MARGIN } from '../lib/pdfReportEngine';
 
 interface DlpDefectModalProps {
@@ -102,6 +107,58 @@ export const INSPECTION_METHODS = [
   'Stakeholder / Road User Feedback'
 ] as const;
 
+export const COMMON_ROAD_COMPONENTS = [
+  'Asphalt Concrete Wearing Course',
+  'Bituminous Base Course',
+  'Granular Subbase / Roadbed',
+  'Pipe Culvert & Wingwall',
+  'Box Culvert Structure',
+  'Bridge Deck & Expansion Joint',
+  'Bridge Pier / Abutment / Bearing',
+  'Lined Side Drain / Ditch',
+  'W-Beam Guardrail & Posts',
+  'Retaining Wall / Gabion Protection',
+  'Cut / Fill Embankment Slope',
+  'Traffic Signs & Overhead Gantry',
+  'Thermoplastic Road Markings',
+  'Road Shoulder & Kerbstone'
+] as const;
+
+export const QUANTITY_UNIT_CHIPS = ['m²', 'm³', 'lin. m', 'units', 'mm depth'] as const;
+
+async function compressImageToDataUrl(file: File, maxWidth = 1000, quality = 0.72): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file format.'));
+      img.onload = () => {
+        try {
+          const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+          const targetW = Math.max(1, Math.round(img.width * scale));
+          const targetH = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(reader.result as string);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const compressed = canvas.toDataURL('image/jpeg', quality);
+          resolve(compressed);
+        } catch {
+          resolve(reader.result as string);
+        }
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function DlpDefectModal({
   isOpen,
   onClose,
@@ -134,12 +191,15 @@ export default function DlpDefectModal({
   // Active view tab: 'list' | 'add' | 'edit' | 'settings'
   const [activeTab, setActiveTab] = useState<'list' | 'add' | 'edit' | 'settings'>('list');
 
-  // Filter & Search states
+  // Filter, Sort & Search states
   const [searchQuery, setSearchQuery] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'All' | 'Critical' | 'High' | 'Medium' | 'Low'>('All');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Open' | 'Under Rectification' | 'Rectified' | 'Closed'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Open' | 'Under Rectification' | 'Rectified' | 'Closed' | 'RectifiedOrClosed'>('All');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'newest' | 'severity' | 'deadline' | 'cost' | 'station'>('newest');
   const [expandedDefectIds, setExpandedDefectIds] = useState<Record<string, boolean>>({});
+  const [copiedGpsId, setCopiedGpsId] = useState<string | null>(null);
 
   // Editing state
   const [editingDefectId, setEditingDefectId] = useState<string | null>(null);
@@ -166,7 +226,7 @@ export default function DlpDefectModal({
     return d.toISOString().slice(0, 16);
   });
   const [formInspectionMethod, setFormInspectionMethod] = useState<string>('Visual Site Walkover Inspection');
-  const [formContractorRep, setFormContractorRep] = useState('');
+  const [formContractorRep, setFormContractorRep] = useState(project.contractor || '');
   const [formDeadline, setFormDeadline] = useState('');
   const [formRemedialAction, setFormRemedialAction] = useState('');
   const [formRemarks, setFormRemarks] = useState('');
@@ -177,17 +237,102 @@ export default function DlpDefectModal({
   const [formClosureRemarks, setFormClosureRemarks] = useState('');
   const [formClosureSignOffBy, setFormClosureSignOffBy] = useState('');
 
-  const [showAdvancedFields, setShowAdvancedFields] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [geoLoading, setGeoLoading] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
 
-  // Photo modal preview
-  const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+  // Photo modal preview (supports Before, After, and Side-by-Side Compare)
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    title?: string;
+    beforeUrl?: string;
+    afterUrl?: string;
+    mode: 'before' | 'after' | 'compare';
+  } | null>(null);
 
   // DLP Settings Form State inside Modal
   const [editDlpStartDate, setEditDlpStartDate] = useState(project.dlpStartDate || project.completionDate || '');
   const [editDlpDays, setEditDlpDays] = useState(project.dlpDays !== undefined ? project.dlpDays : 365);
   const [markLifecycleCompleted, setMarkLifecycleCompleted] = useState(false);
+
+  const draftStorageKey = `era_dlp_draft_${project.id}`;
+
+  // Keyboard Escape handler (closes photo zoom first, then modal)
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (previewPhoto) {
+          setPreviewPhoto(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, previewPhoto, onClose]);
+
+  // Autosave lightweight form draft when in 'add' mode
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'add' || editingDefectId) return;
+    const hasContent = Boolean(
+      formTitle.trim() || formDesc.trim() || formLocation.trim() || formGps.trim() || formComponent.trim() || formQuantity.trim() || formRemedialAction.trim() || formRemarks.trim()
+    );
+    if (!hasContent) return;
+    try {
+      localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          title: formTitle,
+          description: formDesc,
+          severity: formSeverity,
+          status: formStatus,
+          category: formCategory,
+          rootCause: formRootCause,
+          locationStation: formLocation,
+          gpsCoordinates: formGps,
+          laneSide: formLaneSide,
+          componentAffected: formComponent,
+          estimatedQuantity: formQuantity,
+          estimatedRectificationCostEtb: formCostEtb,
+          reportedBy: formReporter,
+          inspectionMethod: formInspectionMethod,
+          assignedContractorRep: formContractorRep,
+          targetRectificationDate: formDeadline,
+          rectificationMethod: formRemedialAction,
+          remarks: formRemarks
+        })
+      );
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }, [
+    isOpen,
+    activeTab,
+    editingDefectId,
+    draftStorageKey,
+    formTitle,
+    formDesc,
+    formSeverity,
+    formStatus,
+    formCategory,
+    formRootCause,
+    formLocation,
+    formGps,
+    formLaneSide,
+    formComponent,
+    formQuantity,
+    formCostEtb,
+    formReporter,
+    formInspectionMethod,
+    formContractorRep,
+    formDeadline,
+    formRemedialAction,
+    formRemarks
+  ]);
 
   // Sync edit states when project changes
   useEffect(() => {
@@ -195,8 +340,40 @@ export default function DlpDefectModal({
     setEditDlpDays(project.dlpDays !== undefined ? project.dlpDays : 365);
     if (!editingDefectId) {
       setFormReporter(currentUserObj?.fullName || currentUserObj?.username || 'Resident Engineer Inspector');
+      setFormContractorRep(prev => prev || project.contractor || '');
     }
   }, [project, currentUserObj, editingDefectId]);
+
+  const tryRestoreDraft = (): boolean => {
+    try {
+      const raw = localStorage.getItem(draftStorageKey);
+      if (!raw) return false;
+      const draft = JSON.parse(raw);
+      if (!draft || typeof draft !== 'object') return false;
+      setFormTitle(draft.title || '');
+      setFormDesc(draft.description || '');
+      if (draft.severity) setFormSeverity(draft.severity);
+      if (draft.status) setFormStatus(draft.status);
+      if (draft.category) setFormCategory(draft.category);
+      if (draft.rootCause) setFormRootCause(draft.rootCause);
+      setFormLocation(draft.locationStation || '');
+      setFormGps(draft.gpsCoordinates || '');
+      if (draft.laneSide) setFormLaneSide(draft.laneSide);
+      setFormComponent(draft.componentAffected || '');
+      setFormQuantity(draft.estimatedQuantity || '');
+      setFormCostEtb(draft.estimatedRectificationCostEtb !== undefined ? draft.estimatedRectificationCostEtb : '');
+      if (draft.reportedBy) setFormReporter(draft.reportedBy);
+      if (draft.inspectionMethod) setFormInspectionMethod(draft.inspectionMethod);
+      if (draft.assignedContractorRep !== undefined) setFormContractorRep(draft.assignedContractorRep);
+      setFormDeadline(draft.targetRectificationDate || '');
+      setFormRemedialAction(draft.rectificationMethod || '');
+      setFormRemarks(draft.remarks || '');
+      setHasRestoredDraft(true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -208,7 +385,8 @@ export default function DlpDefectModal({
       }
     }
     if (initialTab === 'add') {
-      resetForm();
+      resetForm(false);
+      tryRestoreDraft();
       setActiveTab('add');
     } else if (initialTab === 'settings') {
       setActiveTab('settings');
@@ -225,7 +403,7 @@ export default function DlpDefectModal({
   };
 
   // Reset form to blank / defaults
-  const resetForm = () => {
+  const resetForm = (clearSavedDraft = false) => {
     setEditingDefectId(null);
     setFormTitle('');
     setFormDesc('');
@@ -255,11 +433,38 @@ export default function DlpDefectModal({
     setFormClosureRemarks('');
     setFormClosureSignOffBy('');
     setFormSuccess(null);
+    setGeoError(null);
+    setPhotoError(null);
+    setHasRestoredDraft(false);
+    if (clearSavedDraft) {
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {}
+    }
   };
 
-  // Start adding a new defect
+  // Start adding a new defect (restores draft if available)
   const handleOpenAdd = () => {
-    resetForm();
+    resetForm(false);
+    tryRestoreDraft();
+    setActiveTab('add');
+  };
+
+  // Duplicate an existing defect's corridor/category/contractor settings into a fresh Add form
+  const handleDuplicateDefect = (defect: DlpDefect) => {
+    resetForm(true);
+    setFormTitle(defect.title ? `${defect.title} (Next Section)` : '');
+    setFormDesc(defect.description || '');
+    setFormSeverity(defect.severity || 'Medium');
+    setFormStatus('Open');
+    setFormCategory(defect.category || 'Pavement / Asphalt Distress');
+    setFormRootCause(defect.rootCause || 'Workmanship / Construction Defect');
+    setFormLaneSide(defect.laneSide || 'Right Lane (RHS Carriageway)');
+    setFormComponent(defect.componentAffected || '');
+    setFormContractorRep(defect.assignedContractorRep || project.contractor || '');
+    setFormInspectionMethod(defect.inspectionMethod || 'Visual Site Walkover Inspection');
+    setFormRemedialAction(defect.rectificationMethod || '');
+    setFormDeadline(defect.targetRectificationDate || '');
     setActiveTab('add');
   };
 
@@ -308,19 +513,57 @@ export default function DlpDefectModal({
     setActiveTab('edit');
   };
 
-  // Handle Photo File Upload
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>, isAfter = false) => {
+  // Handle Compressed Photo File Upload (prevents exceeding Firestore 1MB doc limit)
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>, isAfter = false) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onloadend = () => {
+    setPhotoError(null);
+    if (!file.type.startsWith('image/')) {
+      setPhotoError('Please choose a valid image file (JPG, PNG, WebP).');
+      return;
+    }
+    try {
+      const compressed = await compressImageToDataUrl(file, 1000, 0.72);
       if (isAfter) {
-        setFormAfterPhotoUrl(reader.result as string);
+        setFormAfterPhotoUrl(compressed);
       } else {
-        setFormPhotoUrl(reader.result as string);
+        setFormPhotoUrl(compressed);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      setPhotoError('Unable to process the selected image. Please try another photo.');
+    }
+  };
+
+  // Capture Current GPS Coordinates from browser Geolocation API
+  const handleCaptureGps = () => {
+    setGeoError(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGeoError('Browser geolocation is unavailable on this device.');
+      return;
+    }
+    setGeoLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(5);
+        const lng = pos.coords.longitude.toFixed(5);
+        setFormGps(`${lat}, ${lng}`);
+        setGeoLoading(false);
+      },
+      (err) => {
+        setGeoError(err.code === 1 ? 'Location permission denied.' : 'Could not acquire GPS fix.');
+        setGeoLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  // Set relative target rectification deadline (+7d, +14d, +30d)
+  const applyDeadlineOffset = (days: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    setFormDeadline(d.toISOString().slice(0, 10));
   };
 
   // Preset defect quick templates
@@ -339,19 +582,37 @@ export default function DlpDefectModal({
       setFormDesc('Interconnected fatigue cracking network (alligator pattern) accompanied by localized block cracking along the outer traffic lane.');
       setFormCategory('Pavement / Asphalt Distress');
       setFormRootCause('Drainage / Water Infiltration');
-      setFormComponent('Asphalt Wearing & Base Course');
+      setFormComponent('Asphalt Concrete Wearing Course');
       setFormSeverity('High');
       setFormRemedialAction('Saw-cut perimeter 300mm into sound pavement, excavate distressed layers, reinstate subbase, and place fresh asphalt overlay with geotextile membrane.');
       setFormQuantity('approx. 75 m²');
+    } else if (presetName === 'pothole') {
+      setFormTitle('Localized Potholes & Edge Break Distress');
+      setFormDesc('Deep potholes (50–80mm depth) with raveling aggregate and pavement edge break encroaching 0.4m into traffic lane.');
+      setFormCategory('Pavement / Asphalt Distress');
+      setFormRootCause('Drainage / Water Infiltration');
+      setFormComponent('Asphalt Concrete Wearing Course');
+      setFormSeverity('Critical');
+      setFormRemedialAction('Saw-cut rectangular patch to sound base, clean loose material, apply bitumen emulsion tack coat, and compact hot-mix asphalt concrete in lifts.');
+      setFormQuantity('approx. 24 m² (6 patches)');
     } else if (presetName === 'culvert') {
       setFormTitle('Pipe/Box Culvert Siltation & Wingwall Scour');
       setFormDesc('Culvert inlet and barrel blocked over 50% by heavy silt and debris sedimentation; right upstream wingwall displays early scour undermining.');
       setFormCategory('Drainage & Culverts');
       setFormRootCause('Environmental / Severe Weather Event');
-      setFormComponent('Culvert Barrel & Masonry Wingwall');
+      setFormComponent('Pipe Culvert & Wingwall');
       setFormSeverity('Medium');
       setFormRemedialAction('Mechanically de-silt culvert barrel and outfall channel; construct stone pitching / gabion apron protection along undermined wingwall.');
       setFormQuantity('1 Culvert Structure (1.2m dia x 14m length)');
+    } else if (presetName === 'slope') {
+      setFormTitle('Cut / Embankment Slope Slip & Gully Erosion');
+      setFormDesc('Localized embankment shoulder slip and runoff gully erosion threatening subbase lateral support along steep fill section.');
+      setFormCategory('Earthworks & Slope Stability');
+      setFormRootCause('Subgrade Settlement / Slope Movement');
+      setFormComponent('Cut / Fill Embankment Slope');
+      setFormSeverity('High');
+      setFormRemedialAction('Re-grade eroded face, install stepped gabion retaining toe wall and riprap chute drain, compact engineered backfill in 200mm layers.');
+      setFormQuantity('approx. 140 m³ backfill + 35 lin. m gabion');
     } else if (presetName === 'guardrail') {
       setFormTitle('Damaged W-Beam Guardrail & Missing Delineators');
       setFormDesc('Three sections of W-beam guardrail deformed due to vehicle side impact, with broken timber/steel posts and 8 missing retro-reflective delineators.');
@@ -361,21 +622,29 @@ export default function DlpDefectModal({
       setFormSeverity('Medium');
       setFormRemedialAction('Replace 12m deformed steel guardrail beams, install 4 new posts with concrete footings, and mount class 1 reflective delineators.');
       setFormQuantity('12 linear meters + 4 posts');
+    } else if (presetName === 'signage') {
+      setFormTitle('Faded Road Markings & Tilted Regulatory Signs');
+      setFormDesc('Centerline thermoplastic striping severely abraded (<1.0mm thickness) over curve approach with two tilted speed/warning signposts.');
+      setFormCategory('Road Markings & Delineators');
+      setFormRootCause('Material Quality / Aggregate Deficiency');
+      setFormComponent('Thermoplastic Road Markings');
+      setFormSeverity('Low');
+      setFormRemedialAction('Re-apply retro-reflective thermoplastic lane markings with glass beads to 2.5mm thickness and re-plumb steel signposts in concrete collars.');
+      setFormQuantity('350 lin. m striping + 2 signposts');
     }
   };
 
-  // Submit Save (Add or Edit)
-  const handleSubmitDefect = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Save Defect Record (supports returning to list OR rapid sequential "Save & Log Another")
+  const saveDefectRecord = (stayAndAddAnother = false) => {
     if (!formDesc.trim() && !formTitle.trim()) return;
 
     setIsSubmitting(true);
 
     const isRectified = formStatus === 'Rectified' || formStatus === 'Closed';
-    const effectiveRectifiedAt = isRectified 
+    const effectiveRectifiedAt = isRectified
       ? (formRectifiedAt ? new Date(formRectifiedAt).toISOString() : new Date().toISOString())
       : undefined;
-    const effectiveRectifiedBy = isRectified 
+    const effectiveRectifiedBy = isRectified
       ? (formRectifiedBy.trim() || currentUserObj?.fullName || currentUserObj?.username || 'Contractor Engineer')
       : undefined;
 
@@ -427,7 +696,7 @@ export default function DlpDefectModal({
       setTimeout(() => {
         setFormSuccess(null);
         setActiveTab('list');
-      }, 1000);
+      }, 900);
     } else {
       // ADD NEW DEFECT
       const newDefect: DlpDefect = {
@@ -468,13 +737,38 @@ export default function DlpDefectModal({
         );
       }
 
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {}
+
       setIsSubmitting(false);
-      setFormSuccess('Defect successfully logged into DLP register with detailed information!');
-      setTimeout(() => {
-        resetForm();
-        setActiveTab('list');
-      }, 1100);
+
+      if (stayAndAddAnother) {
+        const keepReporter = formReporter;
+        const keepMethod = formInspectionMethod;
+        const keepContractorRep = formContractorRep;
+        const keepTimestamp = formTimestamp;
+        resetForm(true);
+        setFormReporter(keepReporter);
+        setFormInspectionMethod(keepMethod);
+        setFormContractorRep(keepContractorRep);
+        setFormTimestamp(keepTimestamp);
+        setFormSuccess('Defect logged! Ready for the next site observation.');
+        setTimeout(() => setFormSuccess(null), 2500);
+      } else {
+        setFormSuccess('Defect successfully logged into DLP register with detailed information!');
+        setTimeout(() => {
+          resetForm(true);
+          setActiveTab('list');
+        }, 900);
+      }
     }
+  };
+
+  // Submit Save (Add or Edit)
+  const handleSubmitDefect = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveDefectRecord(false);
   };
 
   // Quick Toggle Defect Status
@@ -522,33 +816,204 @@ export default function DlpDefectModal({
     setActiveTab('list');
   };
 
-  // Filtered defects
-  const filteredDefects = defectsList.filter(d => {
-    const matchesSearch = 
-      (d.title && d.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      d.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (d.locationStation && d.locationStation.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (d.category && d.category.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (d.componentAffected && d.componentAffected.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      d.reportedBy.toLowerCase().includes(searchQuery.toLowerCase());
+  const todayIso = now.toISOString().split('T')[0];
 
-    const matchesSeverity = severityFilter === 'All' || d.severity === severityFilter;
-    const matchesStatus = statusFilter === 'All' || d.status === statusFilter;
-    const matchesCategory = categoryFilter === 'All' || d.category === categoryFilter;
+  const getOverdueDays = (defect: DlpDefect): number => {
+    if (defect.status !== 'Open' && defect.status !== 'Under Rectification') return 0;
+    if (!defect.targetRectificationDate || defect.targetRectificationDate >= todayIso) return 0;
+    const target = parseLocalDate(defect.targetRectificationDate);
+    if (!target) return 0;
+    const diffMs = now.getTime() - target.getTime();
+    return Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+  };
 
-    return matchesSearch && matchesSeverity && matchesStatus && matchesCategory;
-  });
+  const handleCopyGps = async (defectId: string, gps: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(gps);
+      }
+      setCopiedGpsId(defectId);
+      setTimeout(() => {
+        setCopiedGpsId(prev => (prev === defectId ? null : prev));
+      }, 2000);
+    } catch {
+      // Ignore clipboard failures cleanly
+    }
+  };
+
+  // Filtered & sorted defects
+  const SEVERITY_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 };
+  const filteredDefects = defectsList
+    .filter(d => {
+      const q = searchQuery.toLowerCase();
+      const matchesSearch =
+        !q ||
+        (d.title && d.title.toLowerCase().includes(q)) ||
+        d.description.toLowerCase().includes(q) ||
+        (d.locationStation && d.locationStation.toLowerCase().includes(q)) ||
+        (d.category && d.category.toLowerCase().includes(q)) ||
+        (d.componentAffected && d.componentAffected.toLowerCase().includes(q)) ||
+        (d.assignedContractorRep && d.assignedContractorRep.toLowerCase().includes(q)) ||
+        (d.remarks && d.remarks.toLowerCase().includes(q)) ||
+        d.reportedBy.toLowerCase().includes(q);
+
+      const matchesSeverity = severityFilter === 'All' || d.severity === severityFilter;
+      const matchesStatus =
+        statusFilter === 'All' ||
+        (statusFilter === 'RectifiedOrClosed'
+          ? d.status === 'Rectified' || d.status === 'Closed'
+          : d.status === statusFilter);
+      const matchesCategory = categoryFilter === 'All' || d.category === categoryFilter;
+      const matchesOverdue = !overdueOnly || getOverdueDays(d) > 0;
+
+      return matchesSearch && matchesSeverity && matchesStatus && matchesCategory && matchesOverdue;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'severity') {
+        const diff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'deadline') {
+        const da = a.targetRectificationDate || '9999-12-31';
+        const db = b.targetRectificationDate || '9999-12-31';
+        if (da !== db) return da.localeCompare(db);
+      } else if (sortBy === 'cost') {
+        const diff = (b.estimatedRectificationCostEtb || 0) - (a.estimatedRectificationCostEtb || 0);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'station') {
+        const sa = (a.locationStation || '').toLowerCase();
+        const sb = (b.locationStation || '').toLowerCase();
+        if (sa !== sb) return sa.localeCompare(sb);
+      }
+      return new Date(b.reportedAt).getTime() - new Date(a.reportedAt).getTime();
+    });
+
+  const allFilteredExpanded =
+    filteredDefects.length > 0 && filteredDefects.every(d => Boolean(expandedDefectIds[d.id]));
+
+  const toggleExpandAll = () => {
+    if (allFilteredExpanded) {
+      setExpandedDefectIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      filteredDefects.forEach(d => {
+        next[d.id] = true;
+      });
+      setExpandedDefectIds(next);
+    }
+  };
 
   const openCount = defectsList.filter(d => d.status === 'Open').length;
   const underRectCount = defectsList.filter(d => d.status === 'Under Rectification').length;
   const rectifiedCount = defectsList.filter(d => d.status === 'Rectified' || d.status === 'Closed').length;
+  const unresolvedCount = openCount + underRectCount;
+  const overdueCount = defectsList.filter(d => getOverdueDays(d) > 0).length;
+  const criticalOpenCount = defectsList.filter(
+    d => d.severity === 'Critical' && (d.status === 'Open' || d.status === 'Under Rectification')
+  ).length;
+  const resolutionPct = defectsList.length > 0 ? Math.round((rectifiedCount / defectsList.length) * 100) : 100;
   const totalEstimatedCost = defectsList.reduce((acc, d) => acc + (d.estimatedRectificationCostEtb || 0), 0);
+
+  const categoryCounts = DEFECT_CATEGORIES.map(cat => ({
+    category: cat,
+    count: defectsList.filter(d => d.category === cat).length
+  })).filter(c => c.count > 0);
+
+  // Export DLP Defects Register to CSV
+  const handleExportDlpCsv = () => {
+    const rowsToExport = filteredDefects.length > 0 ? filteredDefects : defectsList;
+    const escapeCsv = (val: unknown) => {
+      const str = val === undefined || val === null ? '' : String(val);
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'No',
+      'Title',
+      'Category',
+      'Severity',
+      'Status',
+      'Station / Chainage',
+      'GPS Coordinates',
+      'Carriageway / Lane',
+      'Component Affected',
+      'Dimensions / Quantity',
+      'Est. Cost (ETB)',
+      'Root Cause',
+      'Inspection Method',
+      'Reported By',
+      'Reported Date',
+      'Contractor Rep',
+      'Target Deadline',
+      'Overdue Days',
+      'Prescribed Remedial Action',
+      'Remarks',
+      'Rectified Date',
+      'Rectified By',
+      'RE Sign-Off'
+    ];
+    const lines = [
+      headers.map(escapeCsv).join(','),
+      ...rowsToExport.map((d, i) => [
+        i + 1,
+        d.title || '',
+        d.category || '',
+        d.severity,
+        d.status,
+        d.locationStation || '',
+        d.gpsCoordinates || '',
+        d.laneSide || '',
+        d.componentAffected || '',
+        d.estimatedQuantity || '',
+        d.estimatedRectificationCostEtb ?? '',
+        d.rootCause || '',
+        d.inspectionMethod || '',
+        d.reportedBy,
+        d.reportedAt,
+        d.assignedContractorRep || '',
+        d.targetRectificationDate || '',
+        getOverdueDays(d),
+        d.rectificationMethod || '',
+        d.remarks || '',
+        d.rectifiedAt || '',
+        d.rectifiedBy || '',
+        d.closureSignOffBy || ''
+      ].map(escapeCsv).join(','))
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeProjectName = project.name.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30);
+    link.href = url;
+    link.setAttribute('download', `ERA_DLP_Defects_${safeProjectName}_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Key completeness progress for Add/Edit form
+  const formCompletedChecks = [
+    Boolean(formTitle.trim()),
+    Boolean(formDesc.trim()),
+    Boolean(formLocation.trim()),
+    Boolean(formComponent.trim()),
+    Boolean(formQuantity.trim()),
+    Boolean(formContractorRep.trim()),
+    Boolean(formDeadline.trim()),
+    Boolean(formRemedialAction.trim())
+  ].filter(Boolean).length;
+  const formCompletenessPct = Math.round((formCompletedChecks / 8) * 100);
+
+  const scrollToFormSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const pad = (n: number) => String(n).padStart(2, '0');
 
   // Generate & Download PDF Summary Report of all defects logged for this project
   const handleDownloadDlpReport = () => {
-    if (!isAuthorizedAuditAdmin) return;
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'pt',
@@ -638,10 +1103,10 @@ export default function DlpDefectModal({
     // Prepare table data
     const tableRows = defectsList.map((d, idx) => ({
       no: String(idx + 1),
-      location: `${d.locationStation || 'Site Section'}\n${d.laneSide ? '[' + d.laneSide.split(' ')[0] + ']' : ''}${d.gpsCoordinates ? '\n' + d.gpsCoordinates : ''}`,
-      category: `${d.category || 'Pavement'}\n[${d.severity}]`,
-      description: `${d.title ? d.title + '\n' : ''}${d.description}${d.rectificationMethod ? '\nAction: ' + d.rectificationMethod : (d.remarks ? '\nAction: ' + d.remarks : '')}${d.estimatedQuantity ? '\nQty: ' + d.estimatedQuantity : ''}`,
-      reportedBy: `${d.reportedBy}\n${new Date(d.reportedAt).toLocaleDateString()}${d.targetRectificationDate ? '\nDue: ' + d.targetRectificationDate : ''}`,
+      location: `${d.locationStation || 'Site Section'}\n${d.laneSide ? '[' + d.laneSide.split(' ')[0] + ']' : ''}${d.componentAffected ? '\nComp: ' + d.componentAffected : ''}${d.gpsCoordinates ? '\n' + d.gpsCoordinates : ''}`,
+      category: `${d.category || 'Pavement'}\n[${d.severity}]${d.rootCause ? '\nCause: ' + d.rootCause : ''}`,
+      description: `${d.title ? d.title + '\n' : ''}${d.description}${d.rectificationMethod ? '\nAction: ' + d.rectificationMethod : ''}${d.estimatedQuantity ? '\nQty: ' + d.estimatedQuantity : ''}${d.estimatedRectificationCostEtb ? '\nEst: ETB ' + Number(d.estimatedRectificationCostEtb).toLocaleString() : ''}${d.remarks ? '\nNotes: ' + d.remarks : ''}`,
+      reportedBy: `${d.reportedBy}${d.assignedContractorRep ? '\nRep: ' + d.assignedContractorRep : ''}\n${new Date(d.reportedAt).toLocaleDateString()}${d.targetRectificationDate ? '\nDue: ' + d.targetRectificationDate : ''}`,
       status: d.status
     }));
 
@@ -721,7 +1186,12 @@ export default function DlpDefectModal({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dlp-modal-title"
+        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto"
+      >
         <motion.div
           initial={{ scale: 0.95, opacity: 0, y: 10 }}
           animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -748,8 +1218,8 @@ export default function DlpDefectModal({
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-white">
-                    Defect Liability Period (DLP) Dashboard & Defect Log
+                  <h2 id="dlp-modal-title" className="text-sm sm:text-base font-black uppercase tracking-wider text-white">
+                    Defect Liability Period (DLP) Dashboard &amp; Defect Log
                   </h2>
                   <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase border flex items-center gap-1 ${
                     dlpInfo.isExpired
@@ -771,20 +1241,45 @@ export default function DlpDefectModal({
             </div>
 
             <div className="flex items-center gap-2 self-end sm:self-center">
-              {isAuthorizedAuditAdmin && (
+              {activeTab !== 'add' && (
                 <button
-                  onClick={handleDownloadDlpReport}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer active:scale-95 border border-emerald-400/30"
-                  title="Generate and download summary PDF report of all defects logged for this project"
+                  type="button"
+                  onClick={handleOpenAdd}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer active:scale-95 border border-blue-400/30"
+                  title="Quickly record a new site defect"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Download Report (PDF)</span>
-                  <span className="sm:hidden">PDF</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Log Defect</span>
                 </button>
               )}
+              {(isAuthorizedAuditAdmin || Boolean(currentUserObj)) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportDlpCsv}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-100 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer active:scale-95 border border-white/20"
+                    title="Export defect log to CSV spreadsheet"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadDlpReport}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer active:scale-95 border border-emerald-400/30"
+                    title="Generate and download summary PDF report of all defects logged for this project"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Download Report (PDF)</span>
+                    <span className="sm:hidden">PDF</span>
+                  </button>
+                </>
+              )}
               <button
+                type="button"
                 onClick={onClose}
-                className="p-1.5 text-slate-400 hover:text-white bg-white/10 hover:bg-white/20 rounded-xl transition cursor-pointer"
+                aria-label="Close DLP modal"
+                className="p-1.5 text-slate-400 hover:text-white bg-white/10 hover:bg-white/20 rounded-xl transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -915,37 +1410,176 @@ export default function DlpDefectModal({
             
             {/* TAB 1: DEFECTS REGISTER / LIST */}
             {activeTab === 'list' && (
-              <div className="space-y-4">
-                {/* Summary bar */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+              <div className="space-y-3.5">
+                {/* Interactive KPI Summary bar (click any status card to filter) */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter('All');
+                      setOverdueOnly(false);
+                    }}
+                    className={`p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border text-center cursor-pointer transition hover:border-slate-400 ${
+                      statusFilter === 'All' && !overdueOnly
+                        ? 'border-slate-500 ring-2 ring-slate-400/40'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
                     <span className="text-slate-400 text-[10px] uppercase font-bold block">Total Logged</span>
                     <span className="font-extrabold text-slate-800 dark:text-white text-sm">{defectsList.length} Items</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter(prev => (prev === 'Open' ? 'All' : 'Open'))}
+                    className={`p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border text-center cursor-pointer transition hover:border-rose-400 ${
+                      statusFilter === 'Open'
+                        ? 'border-rose-500 ring-2 ring-rose-500/40'
+                        : 'border-rose-200 dark:border-rose-900/40'
+                    }`}
+                  >
                     <span className="text-rose-600 dark:text-rose-400 text-[10px] uppercase font-bold block">Open Defects</span>
                     <span className="font-extrabold text-rose-700 dark:text-rose-300 text-sm">{openCount}</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter(prev => (prev === 'Under Rectification' ? 'All' : 'Under Rectification'))}
+                    className={`p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border text-center cursor-pointer transition hover:border-amber-400 ${
+                      statusFilter === 'Under Rectification'
+                        ? 'border-amber-500 ring-2 ring-amber-500/40'
+                        : 'border-amber-200 dark:border-amber-900/40'
+                    }`}
+                  >
                     <span className="text-amber-600 dark:text-amber-400 text-[10px] uppercase font-bold block">Under Rectification</span>
                     <span className="font-extrabold text-amber-700 dark:text-amber-300 text-sm">{underRectCount}</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40">
-                    <span className="text-emerald-600 dark:text-emerald-400 text-[10px] uppercase font-bold block">Rectified & Closed</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter(prev => (prev === 'RectifiedOrClosed' ? 'All' : 'RectifiedOrClosed'))}
+                    className={`p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border text-center cursor-pointer transition hover:border-emerald-400 ${
+                      statusFilter === 'RectifiedOrClosed'
+                        ? 'border-emerald-500 ring-2 ring-emerald-500/40'
+                        : 'border-emerald-200 dark:border-emerald-900/40'
+                    }`}
+                  >
+                    <span className="text-emerald-600 dark:text-emerald-400 text-[10px] uppercase font-bold block">Rectified &amp; Closed</span>
                     <span className="font-extrabold text-emerald-700 dark:text-emerald-300 text-sm">{rectifiedCount}</span>
+                  </button>
+                  <div className="col-span-2 sm:col-span-1 p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/40">
+                    <span className="text-purple-600 dark:text-purple-400 text-[10px] uppercase font-bold block">Est. Liability</span>
+                    <span className="font-extrabold font-mono text-purple-700 dark:text-purple-300 text-xs sm:text-sm truncate block">
+                      ETB {totalEstimatedCost.toLocaleString()}
+                    </span>
                   </div>
                 </div>
 
-                {/* Filter controls */}
-                <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+                {/* FAC Readiness & Defect Resolution Progress Strip */}
+                <div className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-black border ${
+                      unresolvedCount > 0
+                        ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                        : dlpInfo.isExpired
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                    }`}>
+                      {unresolvedCount > 0 ? <ShieldAlert className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                      {unresolvedCount > 0
+                        ? `FAC Held — ${unresolvedCount} Unresolved Defect${unresolvedCount > 1 ? 's' : ''}`
+                        : dlpInfo.isExpired
+                          ? 'FAC Eligible — DLP Complete & Zero Open Defects'
+                          : `Monitoring Active — ${defectsList.length === 0 ? 'Zero Defects Logged' : 'All Defects Rectified'}`}
+                    </span>
+
+                    {overdueCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setOverdueOnly(prev => !prev)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                          overdueOnly
+                            ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                            : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800 hover:bg-rose-100'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        <span>{overdueCount} Past Deadline {overdueOnly ? '(Active)' : '— Filter'}</span>
+                      </button>
+                    )}
+
+                    {criticalOpenCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSeverityFilter(prev => (prev === 'Critical' ? 'All' : 'Critical'))}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                          severityFilter === 'Critical'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                            : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>{criticalOpenCount} Critical Open</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2.5 min-w-[210px]">
+                    <span className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      Resolution Rate:
+                    </span>
+                    <div className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden min-w-[90px]">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: `${resolutionPct}%` }}
+                      />
+                    </div>
+                    <span className="text-[11px] font-mono font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      {rectifiedCount}/{defectsList.length} ({resolutionPct}%)
+                    </span>
+                  </div>
+                </div>
+
+                {/* Category Distribution Pills */}
+                {categoryCounts.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                    <span className="font-bold text-slate-400 uppercase mr-0.5">Categories:</span>
+                    <button
+                      type="button"
+                      onClick={() => setCategoryFilter('All')}
+                      className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition ${
+                        categoryFilter === 'All'
+                          ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      All ({defectsList.length})
+                    </button>
+                    {categoryCounts.map(item => (
+                      <button
+                        key={item.category}
+                        type="button"
+                        onClick={() => setCategoryFilter(prev => (prev === item.category ? 'All' : item.category))}
+                        className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition ${
+                          categoryFilter === item.category
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                        }`}
+                      >
+                        {item.category} ({item.count})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Filter & Sort controls */}
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
                   <div className="relative flex-1">
                     <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Search defects by title, description, station, category, or reporter..."
+                      placeholder="Search by title, description, station, component, contractor rep, or notes..."
+                      aria-label="Search logged defects"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-8 pr-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none font-medium text-slate-800 dark:text-slate-200 text-xs"
+                      className="w-full pl-8 pr-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-slate-800 dark:text-slate-200 text-xs"
                     />
                   </div>
 
@@ -954,6 +1588,7 @@ export default function DlpDefectModal({
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] font-bold text-slate-400 uppercase">Status:</span>
                       <select
+                        aria-label="Filter by status"
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value as any)}
                         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold px-2 py-1 rounded-lg outline-none cursor-pointer"
@@ -961,8 +1596,9 @@ export default function DlpDefectModal({
                         <option value="All">All Statuses</option>
                         <option value="Open">Open</option>
                         <option value="Under Rectification">Under Rectification</option>
-                        <option value="Rectified">Rectified</option>
-                        <option value="Closed">Closed</option>
+                        <option value="RectifiedOrClosed">Rectified &amp; Closed</option>
+                        <option value="Rectified">Rectified Only</option>
+                        <option value="Closed">Closed Only</option>
                       </select>
                     </div>
 
@@ -970,6 +1606,7 @@ export default function DlpDefectModal({
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] font-bold text-slate-400 uppercase">Severity:</span>
                       <select
+                        aria-label="Filter by severity"
                         value={severityFilter}
                         onChange={(e) => setSeverityFilter(e.target.value as any)}
                         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold px-2 py-1 rounded-lg outline-none cursor-pointer"
@@ -986,6 +1623,7 @@ export default function DlpDefectModal({
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] font-bold text-slate-400 uppercase">Category:</span>
                       <select
+                        aria-label="Filter by category"
                         value={categoryFilter}
                         onChange={(e) => setCategoryFilter(e.target.value)}
                         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold px-2 py-1 rounded-lg outline-none cursor-pointer max-w-[150px] truncate"
@@ -996,6 +1634,52 @@ export default function DlpDefectModal({
                         ))}
                       </select>
                     </div>
+
+                    {/* Sort Order */}
+                    <div className="flex items-center gap-1">
+                      <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                      <select
+                        aria-label="Sort defects"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as any)}
+                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold px-2 py-1 rounded-lg outline-none cursor-pointer"
+                      >
+                        <option value="newest">Sort: Newest</option>
+                        <option value="severity">Sort: Severity</option>
+                        <option value="deadline">Sort: Deadline</option>
+                        <option value="cost">Sort: Est. Cost</option>
+                        <option value="station">Sort: Station</option>
+                      </select>
+                    </div>
+
+                    {filteredDefects.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleExpandAll}
+                        className="px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-300 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        title={allFilteredExpanded ? 'Collapse all defect details' : 'Expand all defect details'}
+                      >
+                        <ChevronsUpDown className="w-3 h-3" />
+                        <span>{allFilteredExpanded ? 'Collapse All' : 'Expand All'}</span>
+                      </button>
+                    )}
+
+                    {(searchQuery || statusFilter !== 'All' || severityFilter !== 'All' || categoryFilter !== 'All' || overdueOnly) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setStatusFilter('All');
+                          setSeverityFilter('All');
+                          setCategoryFilter('All');
+                          setOverdueOnly(false);
+                        }}
+                        className="px-2 py-1 text-blue-600 dark:text-blue-400 hover:underline font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1028,6 +1712,7 @@ export default function DlpDefectModal({
                       const isClosed = defect.status === 'Rectified' || defect.status === 'Closed';
                       const isUnderRect = defect.status === 'Under Rectification';
                       const isExpanded = !!expandedDefectIds[defect.id];
+                      const overdueDays = getOverdueDays(defect);
 
                       return (
                         <div
@@ -1063,6 +1748,13 @@ export default function DlpDefectModal({
                                 {defect.severity} Severity
                               </span>
 
+                              {overdueDays > 0 && (
+                                <span className="px-2 py-0.5 rounded-md text-[9.5px] font-extrabold uppercase bg-rose-600 text-white border border-rose-700 flex items-center gap-1 shrink-0">
+                                  <Clock className="w-3 h-3" />
+                                  Overdue {overdueDays}d
+                                </span>
+                              )}
+
                               {/* Category Badge */}
                               {defect.category && (
                                 <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700">
@@ -1081,39 +1773,39 @@ export default function DlpDefectModal({
 
                             {/* Status controls & Action Buttons */}
                             <div className="flex items-center gap-1.5 self-end sm:self-auto flex-wrap">
-                              {/* Status Tag */}
-                              <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase border ${
-                                isClosed
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
-                                  : isUnderRect
-                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-300 dark:border-amber-800'
-                                    : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border-rose-300 dark:border-rose-800'
-                              }`}>
-                                {defect.status}
-                              </span>
+                              {/* Inline Status Selector */}
+                              <select
+                                aria-label={`Status for ${defect.title || defect.description}`}
+                                value={defect.status}
+                                onChange={(e) => handleUpdateDefectStatus(defect.id, e.target.value as any)}
+                                className={`px-2 py-1 rounded-lg text-[10px] font-extrabold uppercase border outline-none cursor-pointer ${
+                                  isClosed
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                    : isUnderRect
+                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                                      : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                                }`}
+                              >
+                                <option value="Open">Open</option>
+                                <option value="Under Rectification">Under Rectification</option>
+                                <option value="Rectified">Rectified</option>
+                                <option value="Closed">Closed</option>
+                              </select>
 
-                              {/* Status Quick Cycle Button */}
-                              {!isClosed ? (
-                                <button
-                                  onClick={() => handleUpdateDefectStatus(defect.id, isUnderRect ? 'Rectified' : 'Under Rectification')}
-                                  className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs"
-                                  title={isUnderRect ? "Mark as Rectified" : "Move to Under Rectification"}
-                                >
-                                  <Check className="w-3 h-3" />
-                                  <span>{isUnderRect ? 'Mark Rectified' : 'Start Rectification'}</span>
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={() => handleUpdateDefectStatus(defect.id, 'Open')}
-                                  className="px-2 py-1 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-700 dark:text-slate-300 rounded-lg text-[10px] font-bold transition cursor-pointer"
-                                  title="Re-open defect"
-                                >
-                                  Re-open
-                                </button>
-                              )}
+                              {/* DUPLICATE BUTTON */}
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicateDefect(defect)}
+                                className="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-[10.5px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                title="Clone category, component, and contractor assignment into a new defect"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span className="hidden sm:inline">Duplicate</span>
+                              </button>
 
                               {/* EDIT BUTTON */}
                               <button
+                                type="button"
                                 onClick={() => handleStartEdit(defect)}
                                 className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[10.5px] font-bold transition flex items-center gap-1 cursor-pointer active:scale-95"
                                 title="Edit full detailed defect information"
@@ -1124,18 +1816,22 @@ export default function DlpDefectModal({
 
                               {/* Toggle Expand Button */}
                               <button
+                                type="button"
                                 onClick={() => toggleExpand(defect.id)}
                                 className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 rounded transition cursor-pointer"
                                 title={isExpanded ? "Collapse Details" : "View Full Detailed Information"}
+                                aria-label={isExpanded ? "Collapse Details" : "View Full Detailed Information"}
                               >
                                 {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                               </button>
 
                               {/* Delete Button */}
                               <button
+                                type="button"
                                 onClick={() => handleDeleteDefect(defect.id)}
                                 className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded transition cursor-pointer"
                                 title="Delete defect record"
+                                aria-label="Delete defect record"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1178,9 +1874,13 @@ export default function DlpDefectModal({
                                   </span>
                                 )}
                                 {defect.targetRectificationDate && (
-                                  <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 rounded font-mono font-bold flex items-center gap-1 border border-amber-200/50 dark:border-amber-900/40">
+                                  <span className={`px-2 py-0.5 rounded font-mono font-bold flex items-center gap-1 border ${
+                                    overdueDays > 0
+                                      ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200/50 dark:border-amber-900/40'
+                                  }`}>
                                     <Calendar className="w-3 h-3" />
-                                    Deadline: {defect.targetRectificationDate}
+                                    Deadline: {defect.targetRectificationDate}{overdueDays > 0 ? ` (${overdueDays}d overdue)` : ''}
                                   </span>
                                 )}
                               </div>
@@ -1217,7 +1917,14 @@ export default function DlpDefectModal({
                                 <div className="relative group">
                                   <button
                                     type="button"
-                                    onClick={() => setPreviewPhotoUrl(defect.photoUrl || null)}
+                                    onClick={() =>
+                                      setPreviewPhoto({
+                                        title: defect.title || defect.locationStation || 'Site Distress Evidence',
+                                        beforeUrl: defect.photoUrl,
+                                        afterUrl: defect.afterPhotoUrl,
+                                        mode: 'before'
+                                      })
+                                    }
                                     className="block relative w-20 h-20 sm:w-24 sm:h-24 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-90 transition cursor-pointer"
                                   >
                                     <img src={defect.photoUrl} alt="Initial Defect" className="w-full h-full object-cover" />
@@ -1232,7 +1939,14 @@ export default function DlpDefectModal({
                                 <div className="relative group">
                                   <button
                                     type="button"
-                                    onClick={() => setPreviewPhotoUrl(defect.afterPhotoUrl || null)}
+                                    onClick={() =>
+                                      setPreviewPhoto({
+                                        title: defect.title || defect.locationStation || 'Rectification Verification',
+                                        beforeUrl: defect.photoUrl,
+                                        afterUrl: defect.afterPhotoUrl,
+                                        mode: defect.photoUrl ? 'compare' : 'after'
+                                      })
+                                    }
                                     className="block relative w-20 h-20 sm:w-24 sm:h-24 rounded-lg overflow-hidden border border-emerald-300 dark:border-emerald-700 hover:opacity-90 transition cursor-pointer"
                                   >
                                     <img src={defect.afterPhotoUrl} alt="After Rectification" className="w-full h-full object-cover" />
@@ -1254,6 +1968,7 @@ export default function DlpDefectModal({
                                   Comprehensive Defect Dossier & Engineering Metadata
                                 </span>
                                 <button
+                                  type="button"
                                   onClick={() => handleStartEdit(defect)}
                                   className="text-[10px] font-bold text-amber-600 hover:underline flex items-center gap-1 cursor-pointer"
                                 >
@@ -1268,7 +1983,21 @@ export default function DlpDefectModal({
                                   <div><strong className="text-slate-600 dark:text-slate-400">Category:</strong> <span className="font-semibold text-slate-900 dark:text-white">{defect.category || 'N/A'}</span></div>
                                   <div><strong className="text-slate-600 dark:text-slate-400">Root Cause:</strong> <span className="font-semibold text-slate-900 dark:text-white">{defect.rootCause || 'N/A'}</span></div>
                                   <div><strong className="text-slate-600 dark:text-slate-400">Station / Chainage:</strong> <span className="font-mono font-bold text-emerald-600">{defect.locationStation || 'N/A'}</span></div>
-                                  <div><strong className="text-slate-600 dark:text-slate-400">GPS Coordinates:</strong> <span className="font-mono text-slate-700 dark:text-slate-300">{defect.gpsCoordinates || 'N/A'}</span></div>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <strong className="text-slate-600 dark:text-slate-400">GPS Coordinates:</strong>
+                                    <span className="font-mono text-slate-700 dark:text-slate-300">{defect.gpsCoordinates || 'N/A'}</span>
+                                    {defect.gpsCoordinates && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCopyGps(defect.id, defect.gpsCoordinates!)}
+                                        className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-[9.5px] font-mono font-bold text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer inline-flex items-center gap-1"
+                                        title="Copy GPS coordinates"
+                                      >
+                                        {copiedGpsId === defect.id ? <Check className="w-2.5 h-2.5 text-emerald-600" /> : <Copy className="w-2.5 h-2.5" />}
+                                        <span>{copiedGpsId === defect.id ? 'Copied' : 'Copy'}</span>
+                                      </button>
+                                    )}
+                                  </div>
                                   <div><strong className="text-slate-600 dark:text-slate-400">Carriageway / Lane:</strong> <span className="font-semibold text-slate-800 dark:text-slate-200">{defect.laneSide || 'N/A'}</span></div>
                                   <div><strong className="text-slate-600 dark:text-slate-400">Component Affected:</strong> <span className="font-semibold text-slate-800 dark:text-slate-200">{defect.componentAffected || 'N/A'}</span></div>
                                   <div><strong className="text-slate-600 dark:text-slate-400">Distress Dimensions / Qty:</strong> <span className="font-mono font-bold text-slate-900 dark:text-white">{defect.estimatedQuantity || 'N/A'}</span></div>
@@ -1293,16 +2022,31 @@ export default function DlpDefectModal({
                                 </div>
                               </div>
 
-                              {/* Prescribed remedial procedure box */}
-                              {defect.rectificationMethod && (
-                                <div className="p-3 bg-emerald-50/60 dark:bg-emerald-950/30 rounded-xl border border-emerald-200/60 dark:border-emerald-900/50">
-                                  <div className="text-[10px] font-black uppercase text-emerald-800 dark:text-emerald-300 mb-1 flex items-center gap-1">
-                                    <Wrench className="w-3 h-3 text-emerald-600" />
-                                    Prescribed Remedial Procedure / Specification
-                                  </div>
-                                  <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed font-medium">
-                                    {defect.rectificationMethod}
-                                  </p>
+                              {/* Prescribed remedial procedure & general site remarks */}
+                              {(defect.rectificationMethod || defect.remarks) && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                  {defect.rectificationMethod && (
+                                    <div className="p-3 bg-emerald-50/60 dark:bg-emerald-950/30 rounded-xl border border-emerald-200/60 dark:border-emerald-900/50">
+                                      <div className="text-[10px] font-black uppercase text-emerald-800 dark:text-emerald-300 mb-1 flex items-center gap-1">
+                                        <Wrench className="w-3 h-3 text-emerald-600" />
+                                        Prescribed Remedial Procedure / Specification
+                                      </div>
+                                      <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed font-medium">
+                                        {defect.rectificationMethod}
+                                      </p>
+                                    </div>
+                                  )}
+                                  {defect.remarks && (
+                                    <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+                                      <div className="text-[10px] font-black uppercase text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                                        <FileText className="w-3 h-3 text-slate-500" />
+                                        Field Inspection Remarks / Notes
+                                      </div>
+                                      <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                                        {defect.remarks}
+                                      </p>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -1317,8 +2061,8 @@ export default function DlpDefectModal({
 
             {/* TAB 2 & TAB 3: REGISTER NEW DEFECT / EDIT DEFECT FORM */}
             {(activeTab === 'add' || activeTab === 'edit') && (
-              <form onSubmit={handleSubmitDefect} className="space-y-4 max-w-3xl mx-auto bg-slate-50 dark:bg-slate-800/30 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700">
+              <form onSubmit={handleSubmitDefect} className="space-y-4 max-w-4xl mx-auto bg-slate-50 dark:bg-slate-800/30 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
                   <div className="flex items-center gap-2">
                     <div className={`p-1.5 rounded-lg ${
                       activeTab === 'edit'
@@ -1332,46 +2076,86 @@ export default function DlpDefectModal({
                         {activeTab === 'edit' ? 'Edit Detailed Defect Information' : 'Register & Flag New DLP Defect'}
                       </h3>
                       <p className="text-[10px] text-slate-500">
-                        {activeTab === 'edit' ? 'Modify engineering distress parameters, location, and remedial actions' : 'Add comprehensive site inspection distress record'}
+                        {activeTab === 'edit' ? 'Modify engineering distress parameters, location, and remedial actions' : 'Record full site distress details, station/GPS, contractor assignment, and photos'}
                       </p>
                     </div>
                   </div>
 
-                  {/* Preset Buttons for quick fill (in Add mode) */}
+                  {/* Form Completeness Indicator */}
+                  <div className="flex items-center gap-2 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
+                    <span className="text-[10px] font-bold uppercase text-slate-500">Detail Score</span>
+                    <div className="w-20 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: `${formCompletenessPct}%` }}
+                      />
+                    </div>
+                    <span className="text-[11px] font-mono font-black text-emerald-600 dark:text-emerald-400">
+                      {formCompletedChecks}/8
+                    </span>
+                  </div>
+                </div>
+
+                {/* Preset Buttons (visible on all viewports) & Section Quick-Jump Nav */}
+                <div className="space-y-2">
                   {activeTab === 'add' && (
-                    <div className="hidden sm:flex items-center gap-1 text-[10px]">
-                      <span className="font-bold text-slate-400 uppercase">Presets:</span>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('rutting')}
-                        className="px-2 py-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 rounded font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-                      >
-                        Rutting
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('crack')}
-                        className="px-2 py-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 rounded font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-                      >
-                        Fatigue Cracking
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('culvert')}
-                        className="px-2 py-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 rounded font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-                      >
-                        Culvert Silt
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('guardrail')}
-                        className="px-2 py-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 rounded font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-                      >
-                        Guardrail
-                      </button>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                      <span className="font-bold text-slate-500 dark:text-slate-400 uppercase mr-0.5">Quick Presets:</span>
+                      {[
+                        { key: 'rutting', label: 'Asphalt Rutting' },
+                        { key: 'crack', label: 'Fatigue Cracking' },
+                        { key: 'pothole', label: 'Potholes / Edge Break' },
+                        { key: 'culvert', label: 'Culvert Silt / Scour' },
+                        { key: 'slope', label: 'Slope Erosion' },
+                        { key: 'guardrail', label: 'Guardrail Damage' },
+                        { key: 'signage', label: 'Markings & Signs' }
+                      ].map(p => (
+                        <button
+                          key={p.key}
+                          type="button"
+                          onClick={() => applyPreset(p.key)}
+                          className="px-2.5 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 rounded-lg font-semibold text-slate-700 dark:text-slate-300 cursor-pointer transition"
+                        >
+                          {p.label}
+                        </button>
+                      ))}
                     </div>
                   )}
+
+                  <div className="sticky top-0 z-10 flex flex-wrap items-center gap-1.5 text-[10.5px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
+                    <span className="font-bold text-slate-400 uppercase px-1.5">Jump to:</span>
+                    <button type="button" onClick={() => scrollToFormSection('dlp-sec-summary')} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer">
+                      1. Summary
+                    </button>
+                    <button type="button" onClick={() => scrollToFormSection('dlp-sec-location')} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer">
+                      2. Location &amp; Cost
+                    </button>
+                    <button type="button" onClick={() => scrollToFormSection('dlp-sec-assignment')} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer">
+                      3. Assignment &amp; Method
+                    </button>
+                    <button type="button" onClick={() => scrollToFormSection('dlp-sec-photos')} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer">
+                      4. Photos
+                    </button>
+                    {(formStatus === 'Rectified' || formStatus === 'Closed') && (
+                      <button type="button" onClick={() => scrollToFormSection('dlp-sec-closure')} className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer">
+                        5. Closure Sign-off
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {hasRestoredDraft && activeTab === 'add' && (
+                  <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-blue-800 dark:text-blue-200 text-xs flex items-center justify-between gap-2">
+                    <span className="font-semibold">Unsaved defect draft automatically restored from your previous session.</span>
+                    <button
+                      type="button"
+                      onClick={() => resetForm(true)}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 font-bold text-[11px] hover:bg-blue-100 cursor-pointer shrink-0"
+                    >
+                      Discard Draft
+                    </button>
+                  </div>
+                )}
 
                 {formSuccess && (
                   <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-2">
@@ -1381,19 +2165,20 @@ export default function DlpDefectModal({
                 )}
 
                 {/* SECTION 1: CLASSIFICATION & SUMMARY */}
-                <div className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div id="dlp-sec-summary" className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
                   <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pb-1 border-b border-slate-100 dark:border-slate-800">
                     <Layers className="w-3.5 h-3.5" />
-                    1. Defect Title & Classification
+                    1. Defect Title &amp; Classification
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Defect Title */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-title" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Defect Title / Headline Summary
                       </label>
                       <input
+                        id="dlp-form-title"
                         type="text"
                         value={formTitle}
                         onChange={(e) => setFormTitle(e.target.value)}
@@ -1404,10 +2189,11 @@ export default function DlpDefectModal({
 
                     {/* Defect Category */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-category" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Defect Category <span className="text-rose-500">*</span>
                       </label>
                       <select
+                        id="dlp-form-category"
                         value={formCategory}
                         onChange={(e) => setFormCategory(e.target.value)}
                         className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
@@ -1423,10 +2209,10 @@ export default function DlpDefectModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Severity Level */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Severity Level <span className="text-rose-500">*</span>
-                      </label>
-                      <div className="grid grid-cols-4 gap-1">
+                      </span>
+                      <div className="grid grid-cols-4 gap-1" role="group" aria-label="Defect Severity">
                         {(['Low', 'Medium', 'High', 'Critical'] as const).map((sev) => (
                           <button
                             key={sev}
@@ -1452,10 +2238,11 @@ export default function DlpDefectModal({
 
                     {/* Defect Status */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-status" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Defect Status <span className="text-rose-500">*</span>
                       </label>
                       <select
+                        id="dlp-form-status"
                         value={formStatus}
                         onChange={(e) => setFormStatus(e.target.value as any)}
                         className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
@@ -1463,18 +2250,19 @@ export default function DlpDefectModal({
                         <option value="Open">Open (Action Pending by Contractor)</option>
                         <option value="Under Rectification">Under Rectification (Work In Progress)</option>
                         <option value="Rectified">Rectified (Awaiting Final Sign-off)</option>
-                        <option value="Closed">Closed & Approved</option>
+                        <option value="Closed">Closed &amp; Approved</option>
                       </select>
                     </div>
                   </div>
 
                   {/* Defect Description */}
                   <div className="space-y-1">
-                    <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center justify-between">
+                    <label htmlFor="dlp-form-desc" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center justify-between gap-2">
                       <span>Detailed Distress Description <span className="text-rose-500">*</span></span>
                       <span className="text-[10px] font-normal text-slate-400">Provide exact engineering visual distress observations</span>
                     </label>
                     <textarea
+                      id="dlp-form-desc"
                       required
                       rows={3}
                       value={formDesc}
@@ -1486,10 +2274,11 @@ export default function DlpDefectModal({
 
                   {/* Root cause */}
                   <div className="space-y-1">
-                    <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                    <label htmlFor="dlp-form-rootcause" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                       Suspected Root Cause / Distress Mechanism
                     </label>
                     <select
+                      id="dlp-form-rootcause"
                       value={formRootCause}
                       onChange={(e) => setFormRootCause(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
@@ -1502,21 +2291,29 @@ export default function DlpDefectModal({
                 </div>
 
                 {/* SECTION 2: SPATIAL LOCATION, STATION, GPS & DIMENSIONS */}
-                <div className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pb-1 border-b border-slate-100 dark:border-slate-800">
-                    <Compass className="w-3.5 h-3.5" />
-                    2. Location, Spatial Station & Physical Dimensions
+                <div id="dlp-sec-location" className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center justify-between gap-1.5 pb-1 border-b border-slate-100 dark:border-slate-800 flex-wrap">
+                    <span className="flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5" />
+                      2. Location, Spatial Station &amp; Physical Dimensions
+                    </span>
+                    {project.lengthKm ? (
+                      <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 normal-case">
+                        Corridor Range: Km 0+000 – Km {project.lengthKm}+000
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Location / Station */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-station" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Station / Chainage / Landmark
                       </label>
                       <div className="relative">
                         <MapPin className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-emerald-600" />
                         <input
+                          id="dlp-form-station"
                           type="text"
                           value={formLocation}
                           onChange={(e) => setFormLocation(e.target.value)}
@@ -1528,26 +2325,43 @@ export default function DlpDefectModal({
 
                     {/* GPS Coordinates */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-gps" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         GPS Coordinates (Lat, Long)
                       </label>
-                      <input
-                        type="text"
-                        value={formGps}
-                        onChange={(e) => setFormGps(e.target.value)}
-                        placeholder="e.g. 9.0321° N, 38.7456° E"
-                        className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          id="dlp-form-gps"
+                          type="text"
+                          value={formGps}
+                          onChange={(e) => setFormGps(e.target.value)}
+                          placeholder="e.g. 9.03210, 38.74560"
+                          className="flex-1 px-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCaptureGps}
+                          disabled={geoLoading}
+                          className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60"
+                          title="Auto-capture current device GPS location"
+                        >
+                          <Navigation className="w-3 h-3" />
+                          <span>{geoLoading ? 'Locating...' : 'Use GPS'}</span>
+                        </button>
+                      </div>
+                      {geoError && (
+                        <p className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">{geoError}</p>
+                      )}
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Lane Side */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-lane" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Carriageway / Lane Side
                       </label>
                       <select
+                        id="dlp-form-lane"
                         value={formLaneSide}
                         onChange={(e) => setFormLaneSide(e.target.value)}
                         className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
@@ -1560,42 +2374,64 @@ export default function DlpDefectModal({
 
                     {/* Component Affected */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-component" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Structural / Road Component Affected
                       </label>
                       <input
+                        id="dlp-form-component"
                         type="text"
+                        list="dlp-component-suggestions"
                         value={formComponent}
                         onChange={(e) => setFormComponent(e.target.value)}
                         placeholder="e.g. Asphalt Wearing Course, Culvert Wingwall, Guardrail"
                         className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
                       />
+                      <datalist id="dlp-component-suggestions">
+                        {COMMON_ROAD_COMPONENTS.map(comp => (
+                          <option key={comp} value={comp} />
+                        ))}
+                      </datalist>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Estimated Quantity / Dimensions */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-qty" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Estimated Distress Dimensions / Quantity
                       </label>
                       <input
+                        id="dlp-form-qty"
                         type="text"
                         value={formQuantity}
                         onChange={(e) => setFormQuantity(e.target.value)}
                         placeholder="e.g. 150 m², 45m length, 35mm depth"
                         className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
                       />
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-[9.5px] text-slate-400">Units:</span>
+                        {QUANTITY_UNIT_CHIPS.map(unit => (
+                          <button
+                            key={unit}
+                            type="button"
+                            onClick={() => setFormQuantity(prev => (prev.trim() ? `${prev.trim()} ${unit}` : unit))}
+                            className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-600 dark:text-slate-300 rounded text-[10px] font-mono cursor-pointer"
+                          >
+                            +{unit}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     {/* Estimated Cost (ETB) */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-cost" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Estimated Rectification Cost (ETB)
                       </label>
                       <div className="relative">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-400">ETB</span>
                         <input
+                          id="dlp-form-cost"
                           type="number"
                           min="0"
                           value={formCostEtb}
@@ -1604,26 +2440,32 @@ export default function DlpDefectModal({
                           className="w-full pl-12 pr-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
+                      {typeof formCostEtb === 'number' && formCostEtb > 0 && (
+                        <p className="text-[10px] font-mono font-bold text-purple-600 dark:text-purple-400">
+                          Formatted Liability: ETB {formCostEtb.toLocaleString()}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
 
                 {/* SECTION 3: INSPECTION, REMEDIAL METHOD & TIMELINE */}
-                <div className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div id="dlp-sec-assignment" className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
                   <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pb-1 border-b border-slate-100 dark:border-slate-800">
                     <Wrench className="w-3.5 h-3.5" />
-                    3. Inspection Details, Remedial Specification & Assignment
+                    3. Inspection Details, Remedial Specification &amp; Assignment
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Reporter Name */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-reporter" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Reported / Inspected By
                       </label>
                       <div className="relative">
                         <UserIcon className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
+                          id="dlp-form-reporter"
                           type="text"
                           value={formReporter}
                           onChange={(e) => setFormReporter(e.target.value)}
@@ -1635,10 +2477,11 @@ export default function DlpDefectModal({
 
                     {/* Inspection Timestamp */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-timestamp" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Inspection Timestamp
                       </label>
                       <input
+                        id="dlp-form-timestamp"
                         type="datetime-local"
                         value={formTimestamp}
                         onChange={(e) => setFormTimestamp(e.target.value)}
@@ -1650,10 +2493,11 @@ export default function DlpDefectModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Inspection Method */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      <label htmlFor="dlp-form-method" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Inspection Method
                       </label>
                       <select
+                        id="dlp-form-method"
                         value={formInspectionMethod}
                         onChange={(e) => setFormInspectionMethod(e.target.value)}
                         className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
@@ -1664,26 +2508,60 @@ export default function DlpDefectModal({
                       </select>
                     </div>
 
-                    {/* Target Deadline */}
+                    {/* Assigned Contractor Representative */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                        Target Rectification Deadline Date
+                      <label htmlFor="dlp-form-contractor-rep" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                        Assigned Contractor Representative / Team
                       </label>
+                      <div className="relative">
+                        <Building className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          id="dlp-form-contractor-rep"
+                          type="text"
+                          value={formContractorRep}
+                          onChange={(e) => setFormContractorRep(e.target.value)}
+                          placeholder={project.contractor || 'Contractor Project Manager / Site Focal'}
+                          className="w-full pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Target Deadline */}
+                  <div className="space-y-1">
+                    <label htmlFor="dlp-form-deadline" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                      Target Rectification Deadline Date
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
                       <input
+                        id="dlp-form-deadline"
                         type="date"
                         value={formDeadline}
                         onChange={(e) => setFormDeadline(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="flex-1 min-w-[180px] px-3 py-1.5 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
                       />
+                      <div className="flex items-center gap-1">
+                        {[7, 14, 30].map(days => (
+                          <button
+                            key={days}
+                            type="button"
+                            onClick={() => applyDeadlineOffset(days)}
+                            className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-mono font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                          >
+                            +{days}d
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
                   {/* Remedial Specification */}
                   <div className="space-y-1">
-                    <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                      Prescribed Remedial Procedure & Technical Specification
+                    <label htmlFor="dlp-form-remedial" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                      Prescribed Remedial Procedure &amp; Technical Specification
                     </label>
                     <textarea
+                      id="dlp-form-remedial"
                       rows={2}
                       value={formRemedialAction}
                       onChange={(e) => setFormRemedialAction(e.target.value)}
@@ -1691,21 +2569,47 @@ export default function DlpDefectModal({
                       className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-2 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
                     />
                   </div>
+
+                  {/* General Site Remarks / Field Notes */}
+                  <div className="space-y-1">
+                    <label htmlFor="dlp-form-remarks" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                      General Site Remarks / Safety &amp; Traffic Control Notes
+                    </label>
+                    <textarea
+                      id="dlp-form-remarks"
+                      rows={2}
+                      value={formRemarks}
+                      onChange={(e) => setFormRemarks(e.target.value)}
+                      placeholder="e.g. Temporary warning cones placed; monitor expansion during heavy rainy season or coordinate lane closure..."
+                      className="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 px-3 py-2 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
+                    />
+                  </div>
                 </div>
 
                 {/* SECTION 4: PHOTO EVIDENCE (BEFORE & AFTER) */}
-                <div className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pb-1 border-b border-slate-100 dark:border-slate-800">
-                    <Camera className="w-3.5 h-3.5" />
-                    4. Photographic Evidence & Rectification Verification
+                <div id="dlp-sec-photos" className="space-y-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center justify-between gap-1.5 pb-1 border-b border-slate-100 dark:border-slate-800 flex-wrap">
+                    <span className="flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5" />
+                      4. Photographic Evidence &amp; Rectification Verification
+                    </span>
+                    <span className="text-[10px] font-normal text-slate-400 normal-case">
+                      Auto-compressed for fast cloud sync
+                    </span>
                   </div>
+
+                  {photoError && (
+                    <div className="p-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg text-rose-700 dark:text-rose-300 text-xs font-medium">
+                      {photoError}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Before Photo */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Initial Distress Photo (Before)
-                      </label>
+                      </span>
                       <div className="flex items-center gap-2">
                         <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-50 dark:bg-slate-850 border border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition cursor-pointer">
                           <Camera className="w-4 h-4 text-emerald-600" />
@@ -1719,7 +2623,21 @@ export default function DlpDefectModal({
                         </label>
                         {formPhotoUrl && (
                           <div className="flex items-center gap-1.5">
-                            <img src={formPhotoUrl} alt="Before" className="w-10 h-10 object-cover rounded-lg border border-slate-200 dark:border-slate-700" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPhoto({
+                                  title: formTitle || 'Distress Photo Preview',
+                                  beforeUrl: formPhotoUrl,
+                                  afterUrl: formAfterPhotoUrl || undefined,
+                                  mode: 'before'
+                                })
+                              }
+                              className="cursor-pointer rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700"
+                              title="Preview distress photo"
+                            >
+                              <img src={formPhotoUrl} alt="Before" className="w-10 h-10 object-cover" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setFormPhotoUrl('')}
@@ -1734,9 +2652,9 @@ export default function DlpDefectModal({
 
                     {/* After Photo (Rectification) */}
                     <div className="space-y-1">
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                         Rectification Verification Photo (After)
-                      </label>
+                      </span>
                       <div className="flex items-center gap-2">
                         <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-50 dark:bg-slate-850 border border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition cursor-pointer">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -1750,7 +2668,21 @@ export default function DlpDefectModal({
                         </label>
                         {formAfterPhotoUrl && (
                           <div className="flex items-center gap-1.5">
-                            <img src={formAfterPhotoUrl} alt="After" className="w-10 h-10 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPhoto({
+                                  title: formTitle || 'Rectification Photo Preview',
+                                  beforeUrl: formPhotoUrl || undefined,
+                                  afterUrl: formAfterPhotoUrl,
+                                  mode: formPhotoUrl ? 'compare' : 'after'
+                                })
+                              }
+                              className="cursor-pointer rounded-lg overflow-hidden border border-emerald-300 dark:border-emerald-700"
+                              title="Preview rectified photo"
+                            >
+                              <img src={formAfterPhotoUrl} alt="After" className="w-10 h-10 object-cover" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setFormAfterPhotoUrl('')}
@@ -1767,18 +2699,28 @@ export default function DlpDefectModal({
 
                 {/* SECTION 5: CLOSURE & SIGN-OFF (IF RECTIFIED OR CLOSED) */}
                 {(formStatus === 'Rectified' || formStatus === 'Closed') && (
-                  <div className="space-y-3 bg-emerald-50/50 dark:bg-emerald-950/20 p-3.5 sm:p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/40">
+                  <div id="dlp-sec-closure" className="space-y-3 bg-emerald-50/50 dark:bg-emerald-950/20 p-3.5 sm:p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/40">
                     <div className="text-[10.5px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 pb-1 border-b border-emerald-200 dark:border-emerald-900/40">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                      5. Rectification Verification & Resident Engineer Sign-Off
+                      5. Rectification Verification &amp; Resident Engineer Sign-Off
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                          Rectified Date
-                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="dlp-form-rectified-at" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                            Rectified Date
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setFormRectifiedAt(todayIso)}
+                            className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                          >
+                            Use Today
+                          </button>
+                        </div>
                         <input
+                          id="dlp-form-rectified-at"
                           type="date"
                           value={formRectifiedAt}
                           onChange={(e) => setFormRectifiedAt(e.target.value)}
@@ -1787,10 +2729,11 @@ export default function DlpDefectModal({
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                        <label htmlFor="dlp-form-rectified-by" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                           Rectified By (Contractor Team / Engineer)
                         </label>
                         <input
+                          id="dlp-form-rectified-by"
                           type="text"
                           value={formRectifiedBy}
                           onChange={(e) => setFormRectifiedBy(e.target.value)}
@@ -1802,10 +2745,11 @@ export default function DlpDefectModal({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                        <label htmlFor="dlp-form-closure-remarks" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
                           Closure Verification Remarks
                         </label>
                         <input
+                          id="dlp-form-closure-remarks"
                           type="text"
                           value={formClosureRemarks}
                           onChange={(e) => setFormClosureRemarks(e.target.value)}
@@ -1815,10 +2759,22 @@ export default function DlpDefectModal({
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                          Resident Engineer Sign-Off Name
-                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="dlp-form-signoff" className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">
+                            Resident Engineer Sign-Off Name
+                          </label>
+                          {(currentUserObj?.fullName || currentUserObj?.username) && (
+                            <button
+                              type="button"
+                              onClick={() => setFormClosureSignOffBy(currentUserObj?.fullName || currentUserObj?.username || '')}
+                              className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                            >
+                              Use My Name
+                            </button>
+                          )}
+                        </div>
                         <input
+                          id="dlp-form-signoff"
                           type="text"
                           value={formClosureSignOffBy}
                           onChange={(e) => setFormClosureSignOffBy(e.target.value)}
@@ -1831,17 +2787,29 @@ export default function DlpDefectModal({
                 )}
 
                 {/* Submit / Action button bar */}
-                <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-700">
+                <div className="pt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-700">
                   <button
                     type="button"
                     onClick={() => {
-                      resetForm();
+                      resetForm(false);
                       setActiveTab('list');
                     }}
                     className="px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold transition cursor-pointer"
                   >
                     Cancel
                   </button>
+                  {activeTab === 'add' && (
+                    <button
+                      type="button"
+                      disabled={isSubmitting || (!formDesc.trim() && !formTitle.trim())}
+                      onClick={() => saveDefectRecord(true)}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                      title="Save this defect and immediately prepare the form for the next location"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Save &amp; Log Another</span>
+                    </button>
+                  )}
                   <button
                     type="submit"
                     disabled={isSubmitting || (!formDesc.trim() && !formTitle.trim())}
@@ -1928,6 +2896,30 @@ export default function DlpDefectModal({
                     </div>
                   </div>
 
+                  {/* Live DLP Target Expiry Preview */}
+                  {(() => {
+                    const previewStart = parseLocalDate(editDlpStartDate) || dlpInfo.startDate;
+                    const previewEnd = addDaysToDate(previewStart, editDlpDays);
+                    const previewExpired = previewEnd.getTime() < now.getTime();
+                    return (
+                      <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">Projected Target Expiry Date</span>
+                          <span className="text-xs font-mono font-black text-slate-900 dark:text-white">
+                            {formatShortDateStr(previewStart)} → {formatShortDateStr(previewEnd)} ({editDlpDays} Days)
+                          </span>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                          previewExpired
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        }`}>
+                          {previewExpired ? 'Expired / FAC Window' : 'Active Window'}
+                        </span>
+                      </div>
+                    );
+                  })()}
+
                   {project.status !== 'Completed' && project.status !== 'Completed and Closed' && (
                     <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 rounded-xl space-y-1">
                       <label className="flex items-center gap-2 cursor-pointer">
@@ -1968,29 +2960,101 @@ export default function DlpDefectModal({
             )}
           </div>
 
-          {/* Photo Zoom/Preview Modal */}
-          {previewPhotoUrl && (
+          {/* Photo Zoom / Before-After Comparison Modal */}
+          {previewPhoto && (
             <div 
-              onClick={() => setPreviewPhotoUrl(null)}
+              onClick={() => setPreviewPhoto(null)}
               className="fixed inset-0 z-60 bg-black/90 flex items-center justify-center p-4 cursor-pointer"
             >
-              <div className="relative max-w-4xl max-h-[85vh] bg-slate-900 rounded-2xl overflow-hidden p-2 border border-slate-700">
-                <button
-                  onClick={() => setPreviewPhotoUrl(null)}
-                  className="absolute top-3 right-3 p-1.5 bg-black/70 hover:bg-black text-white rounded-full transition z-10"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-                <img src={previewPhotoUrl} alt="Inspection Photo Evidence" className="max-w-full max-h-[80vh] object-contain rounded-lg" />
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative max-w-5xl w-full max-h-[88vh] bg-slate-900 rounded-2xl overflow-hidden p-3 sm:p-4 border border-slate-700 space-y-3 cursor-default"
+              >
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-white">
+                      {previewPhoto.title || 'Inspection Photo Evidence'}
+                    </span>
+                    {previewPhoto.beforeUrl && previewPhoto.afterUrl && (
+                      <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-lg text-[10.5px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPhoto(prev => (prev ? { ...prev, mode: 'before' } : null))}
+                          className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                            previewPhoto.mode === 'before' ? 'bg-rose-600 text-white' : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Before (Distress)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPhoto(prev => (prev ? { ...prev, mode: 'after' } : null))}
+                          className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                            previewPhoto.mode === 'after' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          After (Rectified)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPhoto(prev => (prev ? { ...prev, mode: 'compare' } : null))}
+                          className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                            previewPhoto.mode === 'compare' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Side-by-Side
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPhoto(null)}
+                    aria-label="Close photo preview"
+                    className="p-1.5 bg-black/70 hover:bg-black text-white rounded-full transition cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {previewPhoto.mode === 'compare' && previewPhoto.beforeUrl && previewPhoto.afterUrl ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-mono uppercase text-rose-300 font-bold block">Before: Initial Distress</span>
+                      <img src={previewPhoto.beforeUrl} alt="Before Distress" className="w-full max-h-[68vh] object-contain rounded-lg bg-black" />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-mono uppercase text-emerald-300 font-bold block">After: Verified Rectification</span>
+                      <img src={previewPhoto.afterUrl} alt="After Rectification" className="w-full max-h-[68vh] object-contain rounded-lg bg-black" />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex justify-center">
+                    <img
+                      src={previewPhoto.mode === 'after' ? (previewPhoto.afterUrl || previewPhoto.beforeUrl) : (previewPhoto.beforeUrl || previewPhoto.afterUrl)}
+                      alt="Inspection Photo Evidence"
+                      className="max-w-full max-h-[72vh] object-contain rounded-lg"
+                    />
+                  </div>
+                )}
               </div>
             </div>
           )}
 
           {/* Modal Footer */}
-          <div className="p-3 bg-slate-100 dark:bg-slate-850 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-2xs font-mono text-slate-500 dark:text-slate-400">
+          <div className="p-3 bg-slate-100 dark:bg-slate-850 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-2xs font-mono text-slate-500 dark:text-slate-400 flex-wrap gap-2">
             <span>Ethiopian Roads Administration PMIS • Defect Liability Period Register</span>
             <div className="flex items-center gap-2">
               <button
+                type="button"
+                onClick={handleExportDlpCsv}
+                className="flex items-center gap-1 px-3 py-1 bg-slate-700 hover:bg-slate-800 text-white rounded-lg font-bold text-2xs transition cursor-pointer shadow-2xs"
+              >
+                <Download className="w-3 h-3" />
+                <span>Export CSV</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleDownloadDlpReport}
                 className="flex items-center gap-1 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-2xs transition cursor-pointer shadow-2xs"
               >
@@ -1998,6 +3062,7 @@ export default function DlpDefectModal({
                 <span>Download Report (PDF)</span>
               </button>
               <button
+                type="button"
                 onClick={onClose}
                 className="px-3 py-1 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-800 dark:text-slate-200 rounded-lg font-bold cursor-pointer transition text-2xs"
               >

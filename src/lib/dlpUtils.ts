@@ -47,7 +47,7 @@ export function getProjectDlpInfo(
     : defaultDlpDays;
 
   const status = project?.status;
-  const isCompleted = status === 'Completed' || status === 'Completed and Closed' || isProjectClosed(status);
+  const isCompleted = status === 'Completed' || status === 'Completed and Closed';
   const hasAssignedStartDate = Boolean(project?.dlpStartDate);
 
   // Priority 1: User-assigned DLP start date

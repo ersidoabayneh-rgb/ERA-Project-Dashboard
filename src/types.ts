@@ -835,6 +835,10 @@ export interface DailyActivityEquipmentItem {
   name: string;
   count: number;
   status: 'Operating' | 'Standby' | 'Breakdown' | 'Maintenance';
+  operatingCount?: number;
+  standbyCount?: number;
+  breakdownCount?: number;
+  maintenanceCount?: number;
 }
 
 export interface DailyProductionItem {
@@ -872,9 +876,14 @@ export interface DailyEquipmentFleetItem {
   id: string;
   name: string;
   typeCapacity: string;
-  status: 'Operating' | 'Standby' | 'Breakdown' | 'Maintenance';
+  operatingCount: number;
+  standbyCount: number;
+  breakdownCount: number;
+  maintenanceCount: number;
   workingHours: number;
   remarks: string;
+  count?: number;
+  status?: string;
 }
 
 export interface DailyMaterialItem {
@@ -946,6 +955,7 @@ export interface DailyActivityRecord {
   metricKm?: number;
   metricM3?: number;
   layerNr?: number;
+  layerName?: string;
   layerProgress?: number;
   progressPct?: number;
   

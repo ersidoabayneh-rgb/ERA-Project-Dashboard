@@ -745,6 +745,7 @@ export default function App() {
   const [editDlpDays, setEditDlpDays] = useState(365);
   const [editDlpStartDate, setEditDlpStartDate] = useState('');
   const [isDlpDefectModalOpenDossier, setIsDlpDefectModalOpenDossier] = useState(false);
+  const [dlpModalInitialTabDossier, setDlpModalInitialTabDossier] = useState<'list' | 'add' | 'edit' | 'settings'>('list');
   const [dbSavedPopup, setDbSavedPopup] = useState<{
     isOpen: boolean;
     title?: string;
@@ -5334,16 +5335,19 @@ let isBatchSyncRunning = false;
                             </span>
                           </div>
 
-                          {/* Defect Liability Period (DLP) Information in View Mode - ONLY shown when Completed or Completed & Closed */}
-                          {(currentProject.status === 'Completed' || currentProject.status === 'Completed and Closed' || isProjectClosed(currentProject.status)) && (() => {
+                          {/* Defect Liability Period (DLP) Information in View Mode - ONLY shown for Completed projects */}
+                          {(currentProject.status === 'Completed' || currentProject.status === 'Completed and Closed') && (() => {
                             const curDlp = getProjectDlpInfo(currentProject);
                             return (
                               <div 
-                                onClick={() => setIsDlpDefectModalOpenDossier(true)}
+                                onClick={() => {
+                                  setDlpModalInitialTabDossier('list');
+                                  setIsDlpDefectModalOpenDossier(true);
+                                }}
                                 className="space-y-1.5 border-t border-dashed border-slate-200 dark:border-slate-800 pt-2.5 mt-2.5 cursor-pointer hover:bg-slate-50/50 dark:hover:bg-slate-900/30 p-1.5 rounded-lg transition"
                                 title="Click to view real-time DLP countdown clock, full details, and log defects"
                               >
-                                <div className="flex items-center justify-between">
+                                <div className="flex items-center justify-between gap-1.5 flex-wrap">
                                   <span className="text-[9px] text-emerald-600 dark:text-emerald-400 block font-mono font-bold flex items-center gap-1">
                                     <span>DEFECT LIABILITY PERIOD (DLP)</span>
                                     {(currentProject.dlpDefects || []).length > 0 && (
@@ -5352,17 +5356,33 @@ let isBatchSyncRunning = false;
                                       </span>
                                     )}
                                   </span>
-                                  <span className={`text-[8.5px] font-mono font-bold px-1.5 py-0.2 rounded ${
-                                    curDlp.isCountingDown
-                                      ? (curDlp.isExpired
-                                          ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
-                                          : curDlp.isNearExpiry
-                                            ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800 animate-pulse'
-                                            : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800')
-                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                                  }`}>
-                                    {curDlp.isCountingDown ? curDlp.countdownText : `${curDlp.dlpDays} Days (Standby)`}
-                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    {!isProjectClosed(currentProject.status) && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setDlpModalInitialTabDossier('add');
+                                          setIsDlpDefectModalOpenDossier(true);
+                                        }}
+                                        className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[8.5px] font-bold flex items-center gap-0.5 cursor-pointer"
+                                        title="Log a new DLP defect"
+                                      >
+                                        + Log Defect
+                                      </button>
+                                    )}
+                                    <span className={`text-[8.5px] font-mono font-bold px-1.5 py-0.2 rounded ${
+                                      curDlp.isCountingDown
+                                        ? (curDlp.isExpired
+                                            ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                                            : curDlp.isNearExpiry
+                                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800 animate-pulse'
+                                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800')
+                                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                    }`}>
+                                      {curDlp.isCountingDown ? curDlp.countdownText : `${curDlp.dlpDays} Days (Standby)`}
+                                    </span>
+                                  </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-1.5 text-2xs font-mono">
                                   <div className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded border border-slate-100 dark:border-slate-800">
@@ -5878,7 +5898,8 @@ let isBatchSyncRunning = false;
                             </div>
                           </div>
 
-                          {/* Defect Liability Period (DLP) Edit Inputs: Start Date & Settings */}
+                          {/* Defect Liability Period (DLP) Edit Inputs: Start Date & Settings - ONLY shown for Completed projects */}
+                          {(currentProject.status === 'Completed' || currentProject.status === 'Completed and Closed') && (
                           <div className={`space-y-2 p-2.5 rounded-xl border ${dossierDirty.dlpStartDate || dossierDirty.dlpDays ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-400/80' : 'bg-emerald-50/30 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-900/50'}`}>
                             <div className="flex items-center justify-between">
                               <label className="text-[9.5px] text-emerald-700 dark:text-emerald-300 block font-mono font-bold">
@@ -5988,9 +6009,10 @@ let isBatchSyncRunning = false;
                             </div>
 
                             <p className="text-[8px] text-slate-500 dark:text-slate-400 leading-tight">
-                              Countdown calculates automatically on the dashboard when a DLP start date is assigned or project lifecycle is changed to Completed.
+                              Countdown calculates automatically on the dashboard once a project is Completed and a DLP start date is assigned.
                             </p>
                           </div>
+                          )}
                         </div>
 
                         {/* Section 3 Edit: Value Outlay Structure */}
@@ -9434,15 +9456,19 @@ let isBatchSyncRunning = false;
         onResetTheme={handleResetTheme}
       />
 
-      {/* DLP Detail & Defect Logging Modal in Dossier context */}
-      {currentProject && (
+      {/* DLP Detail & Defect Logging Modal in Dossier context (Completed projects only) */}
+      {currentProject && (currentProject.status === 'Completed' || currentProject.status === 'Completed and Closed') && (
         <DlpDefectModal
           isOpen={isDlpDefectModalOpenDossier}
-          onClose={() => setIsDlpDefectModalOpenDossier(false)}
+          onClose={() => {
+            setIsDlpDefectModalOpenDossier(false);
+            setDlpModalInitialTabDossier('list');
+          }}
           project={currentProject}
           currentUserObj={currentUserObj}
           onUpdateProject={handleProjectUpdate}
           onUpdateProjectStatus={(id, st) => handleUpdateProjectStatus(id, st)}
+          initialTab={dlpModalInitialTabDossier}
         />
       )}
 

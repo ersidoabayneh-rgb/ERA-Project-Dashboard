@@ -8,6 +8,7 @@ import {
   Clock,
   Edit3,
   Plus,
+  Search,
   Settings,
   ShieldCheck,
   Timer,
@@ -52,22 +53,14 @@ const STATUS_PRIORITY: Record<DefectStatus, number> = {
 
 export function isProjectInDlpPhase(project: Project, dlpInfo?: DlpInfo): boolean {
   const status = project.status || 'In Progress';
-  if (status === 'Terminated' || status === 'Terminated and Closed' || status === 'Archived') {
-    return false;
-  }
-  const info = dlpInfo || getProjectDlpInfo(project);
-  const unresolvedCount = (project.dlpDefects || []).filter(
-    d => d.status === 'Open' || d.status === 'Under Rectification'
-  ).length;
-
   if (status === 'Completed') return true;
   if (status === 'Completed and Closed') {
+    const info = dlpInfo || getProjectDlpInfo(project);
+    const unresolvedCount = (project.dlpDefects || []).filter(
+      d => d.status === 'Open' || d.status === 'Under Rectification'
+    ).length;
     // Still highlight if DLP window hasn't expired yet or open defects remain before final closure
     return !info.isExpired || unresolvedCount > 0;
-  }
-  // Also recognize projects with an explicitly assigned DLP start date
-  if (Boolean(project.dlpStartDate) && !isProjectClosed(status)) {
-    return true;
   }
   return false;
 }
@@ -92,6 +85,7 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
 }) => {
   const [statusFilter, setStatusFilter] = useState<'All' | DefectStatus>('All');
   const [severityFilter, setSeverityFilter] = useState<'All' | DefectSeverity>('All');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const currentDlpInfo = useMemo(
     () => getProjectDlpInfo(project, currentTick),
@@ -166,9 +160,26 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
 
   // Prioritized & Filtered Defects List
   const prioritizedDefects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     const filtered = defectsList.filter(d => {
       if (statusFilter !== 'All' && d.status !== statusFilter) return false;
       if (severityFilter !== 'All' && d.severity !== severityFilter) return false;
+      if (q) {
+        const hay = [
+          d.title,
+          d.description,
+          d.locationStation,
+          d.category,
+          d.componentAffected,
+          d.assignedContractorRep,
+          d.reportedBy,
+          d.remarks
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
 
@@ -189,7 +200,7 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
 
       return new Date(b.reportedAt).getTime() - new Date(a.reportedAt).getTime();
     });
-  }, [defectsList, statusFilter, severityFilter, currentTick]);
+  }, [defectsList, statusFilter, severityFilter, searchQuery, currentTick]);
 
   const handleInlineStatusChange = (defectId: string, nextStatus: DefectStatus) => {
     if (!onProjectUpdate || isClosed) return;
@@ -415,7 +426,7 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
           </div>
         ) : (
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            No projects are currently in the Defect Liability Period. Set a completed project&apos;s status to <strong className="text-slate-700 dark:text-slate-200">Completed</strong> or assign a DLP Start Date to activate tracking.
+            No completed projects are currently in the Defect Liability Period. Set a project&apos;s status to <strong className="text-slate-700 dark:text-slate-200">Completed</strong> to activate DLP tracking.
           </p>
         )}
       </div>
@@ -652,6 +663,18 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search defect, station..."
+                aria-label="Search logged defects"
+                className="pl-7 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-emerald-500 w-44 sm:w-52"
+              />
+            </div>
+
             <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
               {(['All', 'Critical', 'High', 'Medium', 'Low'] as const).map(sev => (
                 <button
@@ -669,16 +692,28 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
               ))}
             </div>
 
-            {(statusFilter !== 'All' || severityFilter !== 'All') && (
+            {(statusFilter !== 'All' || severityFilter !== 'All' || searchQuery.trim() !== '') && (
               <button
                 type="button"
                 onClick={() => {
                   setStatusFilter('All');
                   setSeverityFilter('All');
+                  setSearchQuery('');
                 }}
                 className="px-2.5 py-1 rounded-md text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
               >
                 Reset Filters
+              </button>
+            )}
+
+            {!isClosed && (
+              <button
+                type="button"
+                onClick={() => onOpenDlpModal('add')}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Log Defect</span>
               </button>
             )}
           </div>
@@ -860,12 +895,13 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
               </>
             ) : (
               <>
-                <p>No logged defects match the active status or severity filter.</p>
+                <p>No logged defects match the active filters or search query.</p>
                 <button
                   type="button"
                   onClick={() => {
                     setStatusFilter('All');
                     setSeverityFilter('All');
+                    setSearchQuery('');
                   }}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                 >

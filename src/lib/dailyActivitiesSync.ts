@@ -32,10 +32,10 @@ export const createDefaultProductionList = (): DailyProductionItem[] => [
 ];
 
 export const createDefaultEquipmentFleet = (): DailyEquipmentFleetItem[] => [
-  { id: 'eq1', name: 'Bulldozer CAT D8R', typeCapacity: 'Heavy Earthmoving', status: 'Operating', workingHours: 8.0, remarks: 'Subgrade excavation km 213+860' },
-  { id: 'eq2', name: 'Motor Grader 140K', typeCapacity: 'Blade 14ft', status: 'Operating', workingHours: 7.5, remarks: 'Base course levelling km 209' },
-  { id: 'eq3', name: 'Vibratory Roller 15T', typeCapacity: 'Compaction 15 Ton', status: 'Operating', workingHours: 8.0, remarks: 'Sub-base rolling' },
-  { id: 'eq4', name: 'Water Truck 18,000L', typeCapacity: '18,000 Liters', status: 'Standby', workingHours: 4.0, remarks: 'Station Camp 203+400' }
+  { id: 'eq1', name: 'Bulldozer CAT D8R', typeCapacity: 'Heavy Earthmoving', operatingCount: 1, standbyCount: 0, breakdownCount: 0, maintenanceCount: 0, workingHours: 8.0, remarks: 'Subgrade excavation' },
+  { id: 'eq2', name: 'Motor Grader 140K', typeCapacity: 'Blade 14ft', operatingCount: 1, standbyCount: 0, breakdownCount: 0, maintenanceCount: 0, workingHours: 7.5, remarks: 'Base course levelling' },
+  { id: 'eq3', name: 'Vibratory Roller 15T', typeCapacity: 'Compaction 15T', operatingCount: 1, standbyCount: 0, breakdownCount: 0, maintenanceCount: 0, workingHours: 8.0, remarks: 'Sub-base rolling' },
+  { id: 'eq4', name: 'Water Truck 18,000L', typeCapacity: '18,000L Tanker', operatingCount: 0, standbyCount: 1, breakdownCount: 0, maintenanceCount: 0, workingHours: 4.0, remarks: 'Camp station' }
 ];
 
 export const createDefaultMaterialsList = (): DailyMaterialItem[] => [
@@ -164,11 +164,21 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
     if (log && Array.isArray(log.equipmentFleet)) {
       equipmentFleet = log.equipmentFleet;
       equipmentFleet.forEach((eq) => {
-        totalEquipmentUnits += 1;
-        totalEquipmentHours += Number(eq.workingHours) || 0;
-        if (eq.status === 'Operating') operatingEquipment += 1;
-        else if (eq.status === 'Standby') standbyEquipment += 1;
-        else if (eq.status === 'Breakdown' || eq.status === 'Maintenance') breakdownEquipment += 1;
+        const op = Number(eq.operatingCount) || 0;
+        const st = Number(eq.standbyCount) || 0;
+        const br = Number(eq.breakdownCount) || 0;
+        const ma = Number(eq.maintenanceCount) || 0;
+        const legacyCnt = eq.count ?? (eq.status === 'Operating' ? 1 : 0);
+        const effectiveOp = op || (eq.status === 'Operating' ? legacyCnt : 0);
+        const effectiveSt = st || (eq.status === 'Standby' ? legacyCnt : 0);
+        const effectiveBr = br || (eq.status === 'Breakdown' ? legacyCnt : 0);
+        const effectiveMa = ma || (eq.status === 'Maintenance' ? legacyCnt : 0);
+        const rowTotal = effectiveOp + effectiveSt + effectiveBr + effectiveMa || 1;
+        totalEquipmentUnits += rowTotal;
+        totalEquipmentHours += (Number(eq.workingHours) || 8) * rowTotal;
+        operatingEquipment += effectiveOp;
+        standbyEquipment += effectiveSt;
+        breakdownEquipment += (effectiveBr + effectiveMa);
       });
     } else {
       dayActs.forEach((act) => {
@@ -177,14 +187,21 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
           const hrs = (Number(act.workingHours) || 8) * cnt;
           totalEquipmentUnits += cnt;
           totalEquipmentHours += hrs;
-          if (eq.status === 'Operating') operatingEquipment += cnt;
-          else if (eq.status === 'Standby') standbyEquipment += cnt;
-          else if (eq.status === 'Breakdown' || eq.status === 'Maintenance') breakdownEquipment += cnt;
+          const isOp = eq.status === 'Operating';
+          const isSt = eq.status === 'Standby';
+          const isBr = eq.status === 'Breakdown';
+          const isMa = eq.status === 'Maintenance';
+          if (isOp) operatingEquipment += cnt;
+          else if (isSt) standbyEquipment += cnt;
+          else if (isBr || isMa) breakdownEquipment += cnt;
           equipmentFleet.push({
             id: eq.id || `${act.id}_eq_${idx}`,
             name: eq.name,
             typeCapacity: act.activityName || `Sec ${act.activityType}`,
-            status: eq.status,
+            operatingCount: isOp ? cnt : 0,
+            standbyCount: isSt ? cnt : 0,
+            breakdownCount: isBr ? cnt : 0,
+            maintenanceCount: isMa ? cnt : 0,
             workingHours: Number(act.workingHours) || 8,
             remarks: act.startStationKm ? `Stn ${act.startStationKm} (${cnt} units)` : `${cnt} units`
           });

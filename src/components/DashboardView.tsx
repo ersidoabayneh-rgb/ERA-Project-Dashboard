@@ -28,7 +28,8 @@ import {
   BarChart2,
   Bell,
   Settings,
-  Printer
+  Printer,
+  Plus
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -49,6 +50,7 @@ import { Project, LinearData, formatAccounting, User, ProjectLifecycleStatus, is
 import CircularGauge from './CircularGauge';
 import BillSummaryPriceAdjChart from './BillSummaryPriceAdjChart';
 import DlpDefectModal from './DlpDefectModal';
+import { DefectLiabilityManagementPanel } from './DefectLiabilityManagementPanel';
 import MonthlyWindowReminderModal from './MonthlyWindowReminderModal';
 import ProjectLifecycleStatusDropdown from './ProjectLifecycleStatusDropdown';
 import { buildKpiHierarchy, getIntegratedKpiAllocated, parseStation } from '../data/defaultProject';
@@ -120,6 +122,12 @@ export default function DashboardView({
   const [isDlpDefectModalOpen, setIsDlpDefectModalOpen] = useState(false);
   const [dlpModalInitialTab, setDlpModalInitialTab] = useState<'list' | 'add' | 'edit' | 'settings'>('list');
   const [dlpModalDefectId, setDlpModalDefectId] = useState<string | null>(null);
+  // Defect Liability Management panel under the DLP & Final Acceptance Status banner (visible when Open DLP Register is clicked)
+  const [isDlpManagementExpanded, setIsDlpManagementExpanded] = useState(false);
+
+  useEffect(() => {
+    setIsDlpManagementExpanded(false);
+  }, [project.id]);
 
   const openDlpModal = (tab: 'list' | 'add' | 'edit' | 'settings' = 'list', defectId: string | null = null) => {
     setDlpModalInitialTab(tab);
@@ -1112,16 +1120,18 @@ export default function DashboardView({
         const estimatedCompletionDate = getRevisedCompletionDate(project.startDate, project.origDays, project.eotDays || 0, project.interimEotDays || 0) || new Date();
         const daysToCompletion = Math.ceil((estimatedCompletionDate.getTime() - currentTick.getTime()) / (1000 * 60 * 60 * 24));
         
-        const isCompletedLifecycle = project.status === 'Completed' || project.status === 'Completed and Closed' || isClosed;
-        const isNearingCompletionAlert = !isCompletedLifecycle && daysToCompletion <= 60 && daysToCompletion >= -180;
+        const isCompletedLifecycle = project.status === 'Completed' || project.status === 'Completed and Closed';
+        const isTerminalOrCompleted = isCompletedLifecycle || isClosed || project.status === 'Terminated';
+        const isNearingCompletionAlert = !isTerminalOrCompleted && daysToCompletion <= 60 && daysToCompletion >= -180;
         const physicalSlippageVal = evmMetrics.plannedPct - evmMetrics.actualPct;
-        const hasSignificantPhysicalSlippage = !isCompletedLifecycle && physicalSlippageVal > 15;
+        const hasSignificantPhysicalSlippage = !isTerminalOrCompleted && physicalSlippageVal > 15;
 
-        // Show DLP Alert Card ONLY when project lifecycle is Completed or Completed and Closed
+        // Show DLP Management ONLY for Completed or Completed and Closed projects
         const showDlpAlert = isCompletedLifecycle;
+        const showDlpPanel = isCompletedLifecycle;
 
         const otherActiveAlertsCount = (hasCriticalBonds ? 1 : 0) + (isNearingCompletionAlert ? 1 : 0) + (hasSignificantPhysicalSlippage ? 1 : 0);
-        if (!showDlpAlert && otherActiveAlertsCount === 0) return null;
+        if (!showDlpAlert && !showDlpPanel && otherActiveAlertsCount === 0) return null;
 
         const pad = (n: number) => String(n).padStart(2, '0');
         const defectsCount = (project.dlpDefects || []).length;
@@ -1132,15 +1142,15 @@ export default function DashboardView({
             {/* BIG SIZE PROMINENT DEFECT LIABILITY PERIOD (DLP) BANNER CARD */}
             {showDlpAlert && (
               <div 
-                onClick={() => setIsDlpDefectModalOpen(true)}
-                className={`border-l-4 rounded-xl p-4 sm:p-5 shadow-md flex flex-col justify-between cursor-pointer transition hover:scale-[1.005] hover:shadow-lg ${
+                onClick={() => setIsDlpManagementExpanded(prev => !prev)}
+                className={`border-l-4 rounded-xl p-4 sm:p-5 shadow-md flex flex-col justify-between cursor-pointer transition hover:scale-[1.003] hover:shadow-lg ${
                   dlpInfo.isExpired
                     ? 'bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 text-white border-blue-500'
                     : dlpInfo.isNearExpiry
                       ? 'bg-gradient-to-r from-amber-950 via-rose-950 to-amber-950 text-white border-amber-500'
                       : 'bg-gradient-to-r from-slate-900 via-teal-950 to-slate-900 text-white border-emerald-500'
                 }`}
-                title="Click to view full DLP details, real-time countdown clock, and report/flag defects"
+                title="Click Open DLP Register to show or hide Defect Liability Management"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
                   <div className="flex items-center gap-3">
@@ -1170,16 +1180,53 @@ export default function DashboardView({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
                     {defectsCount > 0 && (
                       <span className="text-xs font-black bg-rose-500/30 text-rose-300 px-3 py-1 rounded-lg border border-rose-500/50 flex items-center gap-1.5">
                         <AlertTriangle className="w-4 h-4 text-rose-400" />
                         {defectsCount} Registered Defect{defectsCount > 1 ? 's' : ''}
                       </span>
                     )}
-                    <span className="text-xs font-bold text-emerald-300 bg-emerald-500/20 px-3 py-1 rounded-lg border border-emerald-500/40 underline">
-                      Open DLP Dashboard →
-                    </span>
+                    {!isClosed && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDlpModal('add');
+                        }}
+                        className="text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg border border-emerald-400/50 flex items-center gap-1.5 cursor-pointer shadow-xs transition active:scale-95"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Log New Defect</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openDlpModal('settings');
+                      }}
+                      className="text-xs font-bold bg-white/10 hover:bg-white/20 text-slate-200 px-2.5 py-1.5 rounded-lg border border-white/20 flex items-center gap-1 cursor-pointer transition"
+                      title="Configure DLP dates"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">DLP Dates</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-expanded={isDlpManagementExpanded}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsDlpManagementExpanded(prev => !prev);
+                      }}
+                      className={`text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer transition flex items-center gap-1.5 active:scale-95 ${
+                        isDlpManagementExpanded
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-xs'
+                          : 'text-emerald-300 bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-500/40 underline'
+                      }`}
+                    >
+                      <span>{isDlpManagementExpanded ? 'Hide DLP Register ↑' : 'Open DLP Register →'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -1217,6 +1264,20 @@ export default function DashboardView({
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* Interactive Defect Liability Management Panel (visible when Open DLP Register is clicked) */}
+            {showDlpPanel && isDlpManagementExpanded && (
+              <DefectLiabilityManagementPanel
+                project={project}
+                allProjects={allProjects}
+                currentTick={currentTick}
+                currentUserObj={currentUserObj}
+                onSelectProject={onSelectProject}
+                onProjectUpdate={onProjectUpdate}
+                onUpdateProjectStatus={onUpdateProjectStatus}
+                onOpenDlpModal={openDlpModal}
+              />
             )}
 
             {/* Other Active Alerts Grid */}
@@ -2762,20 +2823,22 @@ export default function DashboardView({
         )}
       </AnimatePresence>
 
-      {/* Dedicated DLP Detail & Defect Logging Modal */}
-      <DlpDefectModal
-        isOpen={isDlpDefectModalOpen}
-        onClose={() => {
-          setIsDlpDefectModalOpen(false);
-          setDlpModalDefectId(null);
-        }}
-        project={project}
-        currentUserObj={currentUserObj}
-        onUpdateProject={onProjectUpdate}
-        onUpdateProjectStatus={onUpdateProjectStatus}
-        initialTab={dlpModalInitialTab}
-        initialDefectId={dlpModalDefectId}
-      />
+      {/* Dedicated DLP Detail & Defect Logging Modal (Completed projects only) */}
+      {(project.status === 'Completed' || project.status === 'Completed and Closed') && (
+        <DlpDefectModal
+          isOpen={isDlpDefectModalOpen}
+          onClose={() => {
+            setIsDlpDefectModalOpen(false);
+            setDlpModalDefectId(null);
+          }}
+          project={project}
+          currentUserObj={currentUserObj}
+          onUpdateProject={onProjectUpdate}
+          onUpdateProjectStatus={onUpdateProjectStatus}
+          initialTab={dlpModalInitialTab}
+          initialDefectId={dlpModalDefectId}
+        />
+      )}
 
       {/* Official Monthly KPI, Status Report & Supervision Consultant Performance Evaluation Reminder Pop-Up */}
       <MonthlyWindowReminderModal
