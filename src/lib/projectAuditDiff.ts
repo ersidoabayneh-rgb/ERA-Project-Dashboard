@@ -396,7 +396,7 @@ export function generateAuditChangeDetails(
       const newBonds = newVal;
       const modifiedBonds: string[] = [];
 
-      newBonds.forEach((b, idx) => {
+      newBonds.forEach((b) => {
         const oldB = oldBonds.find((o: any) => o.sno === b.sno || o.type === b.type);
         if (!oldB) {
           modifiedBonds.push(`Added ${b.type || 'Bond'} (ETB ${formatAccounting(b.amount || 0, '')})`);

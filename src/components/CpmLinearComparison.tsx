@@ -281,38 +281,38 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
 
       {/* Summary comparison statistics dashboard */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-750/60 text-slate-700 dark:text-slate-200">
-          <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">CPM Schedule Length</span>
+        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-200">
+          <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block tracking-wider">CPM Schedule Length</span>
           <p className="text-base font-black font-mono mt-0.5 text-blue-600 dark:text-blue-400">
-            {cpmStats.totalDurationDays} <span className="text-2xs font-extrabold">days</span>
+            {cpmStats.totalDurationDays} <span className="text-[10px] font-extrabold">days</span>
           </p>
-          <span className="text-[9.5px] text-slate-400 block mt-1">From {cpmStats.activityCount} schedule activities</span>
+          <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block mt-1">From {cpmStats.activityCount} schedule activities</span>
         </div>
 
-        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-750/60 text-slate-700 dark:text-slate-200">
-          <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">Linear Physical Run</span>
-          <p className="text-base font-black font-mono mt-0.5 text-slate-800 dark:text-zinc-100">
-            {projectLength ? projectLength.toFixed(2) : '65.00'} <span className="text-2xs font-extrabold">Km corridor</span>
+        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-200">
+          <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block tracking-wider">Linear Physical Run</span>
+          <p className="text-base font-black font-mono mt-0.5 text-slate-800 dark:text-slate-100">
+            {projectLength ? projectLength.toFixed(2) : '65.00'} <span className="text-[10px] font-extrabold">Km corridor</span>
           </p>
-          <span className="text-[9.5px] text-slate-400 block mt-1">Cross-section pavement profile</span>
+          <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block mt-1">Cross-section pavement profile</span>
         </div>
 
-        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-750/60 text-slate-700 dark:text-slate-200">
-          <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">Pavement Stacking Health</span>
+        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-200">
+          <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block tracking-wider">Pavement Stacking Health</span>
           <p className={`text-base font-black font-mono mt-0.5 ${
-            stackingAudit.anomaliesCount === 0 ? 'text-emerald-500' : 'text-amber-500'
+            stackingAudit.anomaliesCount === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
           }`}>
-            {stackingAudit.continuityPercentage}% <span className="text-2xs font-extrabold">Coherent</span>
+            {stackingAudit.continuityPercentage}% <span className="text-[10px] font-extrabold">Coherent</span>
           </p>
-          <span className="text-[9.5px] text-slate-400 block mt-1">Detected sequence exceptions: {stackingAudit.anomaliesCount}</span>
+          <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block mt-1">Detected sequence exceptions: {stackingAudit.anomaliesCount}</span>
         </div>
 
-        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-750/60 text-slate-700 dark:text-slate-200">
-          <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">Critical Path Constraints</span>
-          <p className="text-base font-black font-mono mt-0.5 text-rose-500">
-            {cpmStats.criticalCount} <span className="text-2xs font-extrabold">zero-float nodes</span>
+        <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-200">
+          <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block tracking-wider">Critical Path Constraints</span>
+          <p className="text-base font-black font-mono mt-0.5 text-rose-600 dark:text-rose-400">
+            {cpmStats.criticalCount} <span className="text-[10px] font-extrabold">zero-float nodes</span>
           </p>
-          <span className="text-[9.5px] text-slate-400 block mt-1">Asphalt Paving Critical Status: {cpmStats.asphaltAct?.critical ? 'YES' : 'NO'}</span>
+          <span className="text-[9.5px] text-slate-500 dark:text-slate-400 block mt-1">Asphalt Paving Critical Status: {cpmStats.asphaltAct?.critical ? 'YES' : 'NO'}</span>
         </div>
       </div>
 
@@ -328,9 +328,9 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
             className="space-y-4"
           >
             {/* Side-by-side synchronization stack */}
-            <div className="border border-slate-150 dark:border-slate-750 rounded-xl overflow-hidden shadow-2xs divide-y divide-slate-100 dark:divide-slate-750">
+            <div className="border border-slate-200 dark:border-slate-700/60 rounded-xl overflow-hidden shadow-xs divide-y divide-slate-100 dark:divide-slate-700/60">
               {/* Table header */}
-              <div className="hidden sm:grid grid-cols-12 gap-3 p-3 bg-slate-50 dark:bg-slate-950/40 text-[10px] font-bold text-slate-400 tracking-wider uppercase">
+              <div className="hidden sm:grid grid-cols-12 gap-3 p-3 bg-slate-50 dark:bg-slate-950/40 text-[10px] font-bold text-slate-500 dark:text-slate-400 tracking-wider uppercase">
                 <div className="col-span-3">Elevation Layer</div>
                 <div className="col-span-5 text-center">Spatial Physical Progress (Km completed)</div>
                 <div className="col-span-4 pl-3">Matching CPM Path Activity</div>
@@ -341,14 +341,14 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                 const isCritical = tier.cpmAct?.critical;
                 const hasMatch = !!tier.cpmAct;
                 return (
-                  <div key={tier.id} className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-3.5 items-center hover:bg-slate-50/50 dark:hover:bg-slate-900/10 transition-colors">
+                  <div key={tier.id} className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-3.5 items-center hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
                     
                     {/* Column 1: Layer Name */}
                     <div className="col-span-1 sm:col-span-3 flex items-center gap-2">
                       <span className={`w-3 h-3 bg-gradient-to-r ${tier.color} rounded-sm shrink-0 border border-slate-300/20`} />
                       <div>
-                        <span className="font-extrabold text-slate-800 dark:text-zinc-150 block">{tier.label}</span>
-                        <span className="text-[10px] text-slate-404 font-mono">Tier Position: {tier.id}</span>
+                        <span className="font-extrabold text-slate-800 dark:text-slate-100 block">{tier.label}</span>
+                        <span className="text-[10px] text-slate-400 font-mono">Tier Position: {tier.id}</span>
                       </div>
                     </div>
 
@@ -362,7 +362,7 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                           {tier.progress.pct.toFixed(2)}%
                         </span>
                       </div>
-                      <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-905 rounded-full overflow-hidden border border-slate-200/50 dark:border-slate-750">
+                      <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-900 rounded-full overflow-hidden border border-slate-200/50 dark:border-slate-700">
                         <div 
                           className={`h-full bg-gradient-to-r ${tier.color} rounded-full transition-all duration-700`}
                           style={{ width: `${tier.progress.pct}%` }}
@@ -371,25 +371,25 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                     </div>
 
                     {/* Column 3: Matching CPM status */}
-                    <div className="col-span-1 sm:col-span-4 pl-0 sm:pl-3 border-l-0 sm:border-l border-slate-100 dark:border-slate-750/70 py-1 space-y-1">
+                    <div className="col-span-1 sm:col-span-4 pl-0 sm:pl-3 border-l-0 sm:border-l border-slate-200 dark:border-slate-700/70 py-1 space-y-1">
                       {hasMatch ? (
                         <div className="flex items-center gap-2">
                           <span className={`w-6 h-6 shrink-0 flex items-center justify-center font-black font-mono text-[10px] rounded-lg tracking-tight ${
                             isCritical 
                               ? 'bg-rose-500/10 border border-rose-500/35 text-rose-500' 
-                              : 'bg-blue-500/10 border border-blue-500/35 text-blue-600'
+                              : 'bg-blue-500/10 border border-blue-500/35 text-blue-600 dark:text-blue-400'
                           }`}>
                             {tier.cpmAct?.id}
                           </span>
                           <div className="leading-tight shrink truncate">
-                            <span className="font-bold text-slate-700 dark:text-zinc-200 block truncate" title={tier.cpmAct?.name}>
+                            <span className="font-bold text-slate-700 dark:text-slate-200 block truncate" title={tier.cpmAct?.name}>
                               {tier.cpmAct?.name}
                             </span>
-                            <span className="text-[9.5px] text-slate-400 block font-mono flex items-center gap-1">
-                              Duration: <strong className="text-slate-600 dark:text-slate-300 font-bold">{tier.cpmAct?.duration}d</strong> • 
-                              Float: <strong className={`font-black ${isCritical ? 'text-rose-550' : 'text-amber-500'}`}>{tier.cpmAct?.float}d</strong>
+                            <span className="text-[9.5px] text-slate-400 font-mono flex items-center gap-1 mt-0.5">
+                              Duration: <strong className="text-slate-600 dark:text-slate-300 font-bold">{tier.cpmAct?.duration}d</strong> · 
+                              Float: <strong className={`font-black ${isCritical ? 'text-rose-500' : 'text-amber-500'}`}>{tier.cpmAct?.float}d</strong>
                               {isCritical && (
-                                <span className="bg-red-500/10 text-red-500 px-1 py-0.2 rounded font-black text-[8px] tracking-wider">CRITICAL</span>
+                                <span className="bg-red-500/10 text-red-500 px-1 py-0.5 rounded font-black text-[8px] tracking-wider">CRITICAL</span>
                               )}
                             </span>
                           </div>
@@ -422,9 +422,9 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
               {stackingAudit.reports.map((rpt, rIdx) => (
                 <div 
                   key={rIdx} 
-                  className={`p-3.5 rounded-xl border flex gap-3 items-start transition-shadow hover:shadow-2xs ${
+                  className={`p-3.5 rounded-xl border flex gap-3 items-start transition-shadow hover:shadow-xs ${
                     rpt.condition 
-                      ? 'bg-emerald-500/5 dark:bg-emerald-950/10 border-emerald-250 dark:border-emerald-800 text-emerald-950 dark:text-emerald-300' 
+                      ? 'bg-emerald-500/5 dark:bg-emerald-950/10 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-300' 
                       : 'bg-rose-500/5 dark:bg-rose-950/10 border-rose-200 dark:border-rose-900 text-rose-950 dark:text-rose-300'
                   }`}
                 >
@@ -487,8 +487,8 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
             className="space-y-4"
           >
             {/* Comparative verdict panel layout */}
-            <div className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-150/70 space-y-4 text-slate-800 dark:text-zinc-150">
-              <div className="flex items-center gap-2.5 border-b pb-2">
+            <div className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-4 text-slate-800 dark:text-slate-100">
+              <div className="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-700/60 pb-2.5">
                 <div className={`p-1.5 rounded-lg shrink-0 ${
                   integratedVerdict.riskLevel === 'high' 
                     ? 'bg-rose-500/10 text-rose-500' 
@@ -499,8 +499,8 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                   <Network className="w-5 h-5" />
                 </div>
                 <div>
-                  <h4 className="text-xs font-black uppercase text-slate-550 dark:text-slate-400">Integrated Scheduler Verdict</h4>
-                  <span className="text-sm font-black text-slate-850 dark:text-white block mt-0.5">
+                  <h4 className="text-xs font-black uppercase text-slate-500 dark:text-slate-400">Integrated Scheduler Verdict</h4>
+                  <span className="text-sm font-black text-slate-900 dark:text-white block mt-0.5">
                     {integratedVerdict.title}
                   </span>
                 </div>
@@ -512,30 +512,30 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
               </p>
 
               {/* Action advice block */}
-              <div className="p-3 bg-white dark:bg-slate-850 rounded-lg border border-slate-200/50 dark:border-slate-755 space-y-1.5 text-slate-750 dark:text-slate-205">
-                <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 dark:text-blue-450 block flex items-center gap-1 font-mono">
+              <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700/60 space-y-1.5 text-slate-700 dark:text-slate-200">
+                <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-1 font-mono">
                   <ArrowRight className="w-3.5 h-3.5" />
                   Engineering Action Advisory
                 </span>
-                <p className="text-[10.5px] leading-relaxed text-slate-500 dark:text-slate-350">
+                <p className="text-[10.5px] leading-relaxed text-slate-600 dark:text-slate-300">
                   {integratedVerdict.advice}
                 </p>
               </div>
 
               {/* Cross-methodology comparison metrics checklist */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 text-[10.5px]">
-                <div className="bg-white dark:bg-slate-850 p-3 rounded-lg border border-slate-100 dark:border-slate-750 space-y-2">
-                  <span className="font-bold border-b pb-1.5 block text-slate-700 dark:text-zinc-200">Critical Path Method (CPM) Scope</span>
-                  <ul className="space-y-1.5 list-disc list-inside text-slate-500 dark:text-slate-400 leading-normal">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1 text-[10.5px]">
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-200 dark:border-slate-700/60 space-y-2">
+                  <span className="font-bold border-b border-slate-200 dark:border-slate-700/60 pb-1.5 block text-slate-800 dark:text-slate-200">Critical Path Method (CPM) Scope</span>
+                  <ul className="space-y-1.5 list-disc list-inside text-slate-600 dark:text-slate-400 leading-normal">
                     <li>Dynamic logical path networking (AON nodes)</li>
                     <li>Calculates critical activities (Zero-float bottlenecks)</li>
-                    <li>Models temporal dependency relationships & lags</li>
+                    <li>Models temporal dependency relationships &amp; lags</li>
                     <li><strong>Best For:</strong> Time milestones, sub-contractors queues, legal extension of time (EoT) audits.</li>
                   </ul>
                 </div>
-                <div className="bg-white dark:bg-slate-850 p-3 rounded-lg border border-slate-105 space-y-2">
-                  <span className="font-bold border-b pb-1.5 block text-slate-700 dark:text-zinc-200">Linear Scheduling Method (LSM) Scope</span>
-                  <ul className="space-y-1.5 list-disc list-inside text-slate-500 dark:text-slate-400 leading-normal">
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-200 dark:border-slate-700/60 space-y-2">
+                  <span className="font-bold border-b border-slate-200 dark:border-slate-700/60 pb-1.5 block text-slate-800 dark:text-slate-200">Linear Scheduling Method (LSM) Scope</span>
+                  <ul className="space-y-1.5 list-disc list-inside text-slate-600 dark:text-slate-400 leading-normal">
                     <li>Segmental chainage mapping over geographic corridor</li>
                     <li>Maps elevational working height dependencies</li>
                     <li>Tracks physical rates of production (Km completed)</li>

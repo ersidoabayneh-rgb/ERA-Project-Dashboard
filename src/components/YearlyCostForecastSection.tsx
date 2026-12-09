@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
-  DollarSign, BarChart3, Sliders, ChevronDown, ChevronUp,
+  DollarSign, BarChart3, Sliders,
   Copy, Check, Download, Layers, Sparkles, RefreshCw, Info,
   TrendingUp, Activity, ShieldCheck, Scale, Landmark, Eye, EyeOff
 } from 'lucide-react';
@@ -226,11 +226,16 @@ const HeaderTooltip: React.FC<HeaderTooltipProps> = ({
       <Info className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 group-hover:text-amber-500 dark:group-hover:text-amber-300 transition-colors shrink-0" />
 
       <div
-        className={`absolute bottom-full mb-2.5 hidden group-hover:block w-72 sm:w-80 p-3 bg-slate-900 dark:bg-slate-950 text-slate-100 text-left text-xs rounded-xl shadow-2xl border border-slate-700 dark:border-indigo-500/70 z-50 pointer-events-none backdrop-blur-md transition-all ${
+        className={`absolute top-full mt-2 hidden group-hover:block w-72 sm:w-80 p-3 bg-slate-900 dark:bg-slate-950 text-slate-100 text-left text-xs rounded-xl shadow-2xl border border-slate-700 dark:border-indigo-500/70 z-50 pointer-events-none backdrop-blur-md transition-all ${
           align === 'right' ? 'right-0' : align === 'center' ? 'left-1/2 -translate-x-1/2' : 'left-0'
         }`}
       >
-        <div className="flex items-center gap-1.5 font-bold text-amber-300 text-2xs uppercase tracking-wider pb-1.5 border-b border-slate-800 dark:border-indigo-900/60">
+        <div
+          className={`absolute bottom-full -mb-1 border-4 border-transparent border-b-slate-900 dark:border-b-slate-950 ${
+            align === 'right' ? 'right-4' : align === 'center' ? 'left-1/2 -translate-x-1/2' : 'left-4'
+          }`}
+        />
+        <div className="flex items-center gap-1.5 font-bold text-amber-300 text-[10px] uppercase tracking-wider pb-1.5 border-b border-slate-800 dark:border-indigo-900/60">
           <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
           <span>{tooltipTitle}</span>
         </div>
@@ -239,20 +244,15 @@ const HeaderTooltip: React.FC<HeaderTooltipProps> = ({
             {formula}
           </div>
         )}
-        <p className="mt-1.5 text-[11px] text-slate-200 leading-relaxed font-normal">
+        <p className="mt-1.5 text-[11px] text-slate-200 leading-relaxed font-normal whitespace-normal">
           {explanation}
         </p>
         {methodologyNote && (
-          <div className="mt-2 pt-1.5 border-t border-slate-800 text-[10px] text-indigo-300 leading-tight">
+          <div className="mt-2 pt-1.5 border-t border-slate-800 text-[10px] text-indigo-300 leading-tight whitespace-normal">
             <strong className="text-indigo-200">Methodology: </strong>
             {methodologyNote}
           </div>
         )}
-        <div
-          className={`absolute top-full -mt-1 border-4 border-transparent border-t-slate-900 dark:border-t-slate-950 ${
-            align === 'right' ? 'right-4' : align === 'center' ? 'left-1/2 -translate-x-1/2' : 'left-4'
-          }`}
-        />
       </div>
     </div>
   );
@@ -1204,13 +1204,13 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
   };
 
   return (
-    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl shadow-sm space-y-4 p-4 sm:p-5 text-slate-800 dark:text-slate-100">
+    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl shadow-sm space-y-5 p-4 sm:p-6 text-slate-800 dark:text-slate-100">
 
       {/* Top Banner: Clean Title & Interactive Controls */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/60 pb-3.5">
-        <div className="flex items-start gap-2.5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 border-b border-slate-200 dark:border-slate-700/60 pb-4">
+        <div className="flex items-start gap-3">
           <Landmark className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-sm font-black uppercase text-slate-900 dark:text-white tracking-tight">
                 Yearly Estimated Cost Forecast
@@ -1219,14 +1219,14 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 · {remainingPct.toFixed(1)}% Remaining Works ({firstForecastEfy}–{lastForecastEfy})
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
               {actualAtCurrentMonth.toFixed(1)}% executed at {actualRefMonthLabel} · {formatBr(remainingBalance)} base remaining across {futureProjections.length} fiscal years
             </p>
           </div>
         </div>
 
         {/* Interactive Toolbar */}
-        <div className="flex flex-wrap items-center gap-1.5 self-start xl:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
           {/* Summary vs Detailed Columns Toggle */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-900 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
             <button
@@ -1258,7 +1258,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
             <button
               type="button"
               onClick={() => setCalendarView('EFY')}
-              className={`px-2 py-1 rounded-md transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
                 calendarView === 'EFY' ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'
               }`}
             >
@@ -1267,7 +1267,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
             <button
               type="button"
               onClick={() => setCalendarView('G.C.')}
-              className={`px-2 py-1 rounded-md transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
                 calendarView === 'G.C.' ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'
               }`}
             >
@@ -1278,7 +1278,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
           <button
             type="button"
             onClick={() => setShowSensitivity(!showSensitivity)}
-            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
               showSensitivity
                 ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700'
                 : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
@@ -1291,7 +1291,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
           <button
             type="button"
             onClick={() => setShowChart(!showChart)}
-            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
               showChart
                 ? 'bg-indigo-600 text-white border-indigo-500'
                 : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
@@ -1304,7 +1304,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
           <button
             type="button"
             onClick={() => setShowDivisionBreakdown(!showDivisionBreakdown)}
-            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
               showDivisionBreakdown
                 ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700'
                 : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
@@ -1317,7 +1317,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
           <button
             type="button"
             onClick={handleCopySummary}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />}
             <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -1326,7 +1326,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
           <button
             type="button"
             onClick={handleExportCsv}
-            className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] transition flex items-center gap-1.5 cursor-pointer border border-indigo-500"
+            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] transition flex items-center gap-1.5 cursor-pointer border border-indigo-500"
           >
             <Download className="w-3.5 h-3.5" />
             <span>CSV</span>
@@ -1334,56 +1334,56 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
         </div>
       </div>
 
-      {/* Executive Summary KPI Strip (4 Compact Metrics) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60">
+      {/* Executive Summary KPI Strip (Aligned Responsive 1 -> 2 -> 4 Grid) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-700/60 flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider">
             <span>Remaining Base</span>
-            <DollarSign className="w-3.5 h-3.5 text-amber-500" />
+            <DollarSign className="w-3.5 h-3.5 text-amber-500 shrink-0" />
           </div>
-          <div className="mt-1 text-base font-mono tabular-nums font-black text-slate-900 dark:text-white">
+          <div className="mt-1.5 text-base font-mono tabular-nums font-black text-slate-900 dark:text-white truncate">
             {formatBr(remainingBalance)}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
             {remainingPct.toFixed(1)}% left ({actualAtCurrentMonth.toFixed(1)}% done)
           </div>
         </div>
 
-        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60">
+        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-700/60 flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider">
             <span>PA Rate &amp; Baseline</span>
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           </div>
-          <div className="mt-1 text-base font-mono tabular-nums font-black text-emerald-600 dark:text-emerald-400">
+          <div className="mt-1.5 text-base font-mono tabular-nums font-black text-emerald-600 dark:text-emerald-400 truncate">
             P0 {basePaFactor.toFixed(3)} · +{(annualInflation * 100).toFixed(1)}%/yr
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
             {financialPa.ipcCount} IPCs · Avg Pn {avgFuturePn.toFixed(3)}
           </div>
         </div>
 
-        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60">
+        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-700/60 flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider">
             <span>Forecasted PA Adder</span>
-            <Activity className="w-3.5 h-3.5 text-rose-500" />
+            <Activity className="w-3.5 h-3.5 text-rose-500 shrink-0" />
           </div>
-          <div className="mt-1 text-base font-mono tabular-nums font-black text-rose-600 dark:text-rose-400">
+          <div className="mt-1.5 text-base font-mono tabular-nums font-black text-rose-600 dark:text-rose-400 truncate">
             +{formatBr(totalFuturePaAdder)}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
             PPA Cap: {ppaThresholdRatio.toFixed(1)}% ({isPpaCompliant ? 'Compliant' : 'Over 20%'})
           </div>
         </div>
 
-        <div className="bg-indigo-50/60 dark:bg-indigo-950/35 p-3 rounded-xl border border-indigo-200 dark:border-indigo-800/60">
+        <div className="bg-indigo-50/60 dark:bg-indigo-950/35 p-3.5 sm:p-4 rounded-xl border border-indigo-200 dark:border-indigo-800/60 flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold tracking-wider">
             <span>Total Est. Outlay</span>
-            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
           </div>
-          <div className="mt-1 text-base font-mono tabular-nums font-black text-indigo-700 dark:text-indigo-200">
+          <div className="mt-1.5 text-base font-mono tabular-nums font-black text-indigo-700 dark:text-indigo-200 truncate">
             {formatBr(totalProjectedEscalated)}
           </div>
-          <div className="text-[11px] text-indigo-600/80 dark:text-indigo-300/80 tabular-nums mt-0.5">
+          <div className="text-[11px] text-indigo-600/80 dark:text-indigo-300/80 tabular-nums mt-1">
             {netPortfolioVarianceType === 'gap' ? `Gap: ${formatBr(netPortfolioVarianceAbs)}` : netPortfolioVarianceType === 'surplus' ? `Surplus: ${formatBr(netPortfolioVarianceAbs)}` : 'On Plan'}
           </div>
         </div>
@@ -1702,29 +1702,29 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700/60">
             <table className="w-full text-xs text-left bg-white dark:bg-slate-800">
-              <thead className="bg-slate-100/70 dark:bg-slate-850 text-[10px] uppercase font-mono font-bold text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+              <thead className="bg-slate-100/70 dark:bg-slate-900/70 text-[10px] uppercase font-mono font-bold text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                 <tr>
-                  <th className="p-2.5">Series Code</th>
-                  <th className="p-2.5">Division Work Description</th>
-                  <th className="p-2.5 text-right">Contract Amount (ETB)</th>
-                  <th className="p-2.5 text-right">Executed To Date (ETB)</th>
-                  <th className="p-2.5 text-center">Progress (%)</th>
-                  <th className="p-2.5 text-right">Remaining Unexecuted (ETB)</th>
+                  <th className="px-3.5 py-3">Series Code</th>
+                  <th className="px-3.5 py-3">Division Work Description</th>
+                  <th className="px-3.5 py-3 text-right">Contract Amount (ETB)</th>
+                  <th className="px-3.5 py-3 text-right">Executed To Date (ETB)</th>
+                  <th className="px-3.5 py-3 text-center">Progress (%)</th>
+                  <th className="px-3.5 py-3 text-right">Remaining Unexecuted (ETB)</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60 font-medium text-slate-700 dark:text-slate-200">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60 font-medium text-slate-700 dark:text-slate-200 tabular-nums">
                 {seriesList.map((s, sIdx) => {
                   const rem = Math.max(0, (s.contractAmt || 0) - (s.execAmt || 0));
                   const prog = s.progress || (s.contractAmt > 0 ? (s.execAmt / s.contractAmt) * 100 : 0);
                   const isFullyDone = prog >= 99.9;
 
                   return (
-                    <tr key={`series-breakdown-${s.code || 'series'}-${sIdx}`} className="hover:bg-slate-50 dark:hover:bg-slate-750 transition">
-                      <td className="p-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{s.code}</td>
-                      <td className="p-2.5 font-semibold text-slate-800 dark:text-white">{s.desc}</td>
-                      <td className="p-2.5 text-right font-mono text-slate-600 dark:text-slate-300">{formatBr(s.contractAmt)}</td>
-                      <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">{formatBr(s.execAmt)}</td>
-                      <td className="p-2.5 text-center font-mono font-bold">
+                    <tr key={`series-breakdown-${s.code || 'series'}-${sIdx}`} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition">
+                      <td className="px-3.5 py-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{s.code}</td>
+                      <td className="px-3.5 py-2.5 font-semibold text-slate-800 dark:text-white">{s.desc}</td>
+                      <td className="px-3.5 py-2.5 text-right font-mono whitespace-nowrap text-slate-600 dark:text-slate-300">{formatBr(s.contractAmt)}</td>
+                      <td className="px-3.5 py-2.5 text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400 font-semibold">{formatBr(s.execAmt)}</td>
+                      <td className="px-3.5 py-2.5 text-center font-mono font-bold">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] ${
                             isFullyDone
@@ -1735,20 +1735,20 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                           {prog.toFixed(1)}%
                         </span>
                       </td>
-                      <td className="p-2.5 text-right font-mono font-bold text-amber-600 dark:text-amber-400">
+                      <td className="px-3.5 py-2.5 text-right font-mono whitespace-nowrap font-bold text-amber-600 dark:text-amber-400">
                         {formatBr(rem)}
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
-              <tfoot className="bg-slate-100 dark:bg-slate-850 font-bold text-xs border-t-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white">
+              <tfoot className="bg-slate-100 dark:bg-slate-900/70 font-bold text-xs border-t-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums">
                 <tr>
-                  <td className="p-2.5 uppercase" colSpan={2}>Total BOQ Division Quantities</td>
-                  <td className="p-2.5 text-right font-mono">{formatBr(totalSeriesContract)}</td>
-                  <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400">{formatBr(totalSeriesExec)}</td>
-                  <td className="p-2.5 text-center font-mono text-indigo-600 dark:text-indigo-400">{boqExecutedPct.toFixed(1)}%</td>
-                  <td className="p-2.5 text-right font-mono text-amber-600 dark:text-amber-400 font-black">{formatBr(boqRemainingBalance)}</td>
+                  <td className="px-3.5 py-3 uppercase" colSpan={2}>Total BOQ Division Quantities</td>
+                  <td className="px-3.5 py-3 text-right font-mono whitespace-nowrap">{formatBr(totalSeriesContract)}</td>
+                  <td className="px-3.5 py-3 text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400">{formatBr(totalSeriesExec)}</td>
+                  <td className="px-3.5 py-3 text-center font-mono text-indigo-600 dark:text-indigo-400">{boqExecutedPct.toFixed(1)}%</td>
+                  <td className="px-3.5 py-3 text-right font-mono whitespace-nowrap text-amber-600 dark:text-amber-400 font-black">{formatBr(boqRemainingBalance)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -1758,8 +1758,8 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
       {/* Collapsible Interactive Sensitivity & Scenario Parameters Toolbar */}
       {showSensitivity && (
-        <div className="bg-slate-50 dark:bg-slate-900/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-3">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="bg-slate-50 dark:bg-slate-900/50 p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-3.5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <span className="text-xs font-bold uppercase text-slate-900 dark:text-white tracking-wide">
@@ -1767,7 +1767,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1776,7 +1776,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                   setBasePaFactor(Number(financialPa.empiricalPn.toFixed(4)));
                   setAnnualInflation(Number(financialPa.empiricalAnnualIncrement.toFixed(4)));
                 }}
-                className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
+                className="px-2.5 py-1.5 rounded-lg text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
               >
                 Empirical ({(financialPa.empiricalAnnualIncrement * 100).toFixed(2)}%)
               </button>
@@ -1793,7 +1793,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     setHasCustomIncrement(true);
                     setAnnualInflation(preset.val);
                   }}
-                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
                     Math.abs(annualInflation - preset.val) < 0.001
                       ? 'bg-indigo-600 text-white border-indigo-600'
                       : 'bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
@@ -1805,13 +1805,13 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-700/60">
-            <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-              <div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-3 border-t border-slate-200 dark:border-slate-700/60">
+            <div className="flex items-center justify-between gap-3 bg-white dark:bg-slate-800/80 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div className="min-w-0">
                 <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Base Factor (P0)</span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400">From Financial Data IPCs</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate block">From Financial Data IPCs</span>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <input
                   type="number"
                   min="1.0"
@@ -1822,7 +1822,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     setHasCustomPn(true);
                     setBasePaFactor(Math.max(1.0, parseFloat(e.target.value) || 1.0));
                   }}
-                  className="w-20 bg-slate-50 dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 text-center font-mono font-bold text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
+                  className="w-20 h-8 bg-slate-50 dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 text-center font-mono font-bold text-xs px-2 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
                 />
                 <button
                   type="button"
@@ -1830,20 +1830,22 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     setHasCustomPn(false);
                     setBasePaFactor(Number(financialPa.empiricalPn.toFixed(4)));
                   }}
-                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer transition"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg cursor-pointer transition"
                   title="Reset P0 to Financial Data value"
                 >
-                  <RefreshCw className="w-3 h-3" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-              <div>
+            <div className="flex items-center justify-between gap-3 bg-white dark:bg-slate-800/80 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div className="min-w-0">
                 <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Annual PA Increment (r)</span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400">{financialPa.methodologySummary}</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate block" title={financialPa.methodologySummary}>
+                  {financialPa.methodologySummary}
+                </span>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <input
                   type="number"
                   min="0"
@@ -1854,7 +1856,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     setHasCustomIncrement(true);
                     setAnnualInflation(Math.max(0, parseFloat(e.target.value) || 0));
                   }}
-                  className="w-20 bg-slate-50 dark:bg-slate-900 text-amber-600 dark:text-amber-400 text-center font-mono font-bold text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
+                  className="w-20 h-8 bg-slate-50 dark:bg-slate-900 text-amber-600 dark:text-amber-400 text-center font-mono font-bold text-xs px-2 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
                 />
                 <button
                   type="button"
@@ -1862,10 +1864,10 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     setHasCustomIncrement(false);
                     setAnnualInflation(Number(financialPa.empiricalAnnualIncrement.toFixed(4)));
                   }}
-                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer transition"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg cursor-pointer transition"
                   title="Reset r to Financial Data increment"
                 >
-                  <RefreshCw className="w-3 h-3" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1873,12 +1875,153 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
         </div>
       )}
 
-      {/* Summarized / Detailed Remaining Works Forecast Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-800 shadow-xs">
+      {/* Mobile Responsive Card Grid (< md) */}
+      <div className="md:hidden space-y-3">
+        {futureProjections.map((row, rIdx) => {
+          const isCurrent = row.isCurrent;
+          const isFinish = row.isFinish;
+          const stageText = isCurrent ? 'Current' : isFinish ? 'Completion' : 'Upcoming';
+          const stageClass = isCurrent
+            ? 'text-amber-700 dark:text-amber-300'
+            : isFinish
+            ? 'text-emerald-700 dark:text-emerald-300'
+            : 'text-slate-500 dark:text-slate-400';
+
+          return (
+            <div
+              key={`rem-efy-card-${row.efyYear}-${rIdx}`}
+              className={`p-4 rounded-xl border space-y-3 ${
+                isCurrent
+                  ? 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200 dark:border-amber-800/50'
+                  : isFinish
+                  ? 'bg-emerald-50/35 dark:bg-emerald-950/10 border-emerald-200 dark:border-emerald-800/50'
+                  : 'bg-slate-50/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700/60'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200/70 dark:border-slate-700/50 pb-2.5">
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-black text-slate-900 dark:text-white">
+                      {calendarView === 'EFY' ? row.efy : row.periodLabel}
+                    </span>
+                    <span className={`text-[10px] font-bold ${stageClass}`}>· {stageText}</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    {calendarView === 'EFY' ? row.periodLabel : row.efy}
+                  </span>
+                </div>
+
+                <div className="text-right">
+                  <span className="text-xs font-mono font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                    {row.remainingPlanPct.toFixed(1)}% share
+                  </span>
+                  <div className="w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 mt-1 ml-auto overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                      style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-[11px] tabular-nums">
+                <div>
+                  <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Base Cost</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{formatBr(row.baseCost)}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">
+                    Forecasted PA (Pn {row.pnFactor.toFixed(3)})
+                  </span>
+                  <span className="font-mono font-bold text-rose-600 dark:text-rose-400">+{formatBr(row.paAdder)}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Est. Outlay (incl. PA)</span>
+                  <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-xs">{formatBr(row.escalatedCost)}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">
+                    Variance ({row.budgetVarianceType === 'gap' ? 'Gap' : row.budgetVarianceType === 'surplus' ? 'Surplus' : 'On Plan'})
+                  </span>
+                  <span
+                    className={`font-mono font-bold ${
+                      row.budgetVarianceType === 'gap'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : row.budgetVarianceType === 'surplus'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {formatBr(row.budgetVarianceAbs)}
+                  </span>
+                </div>
+
+                {tableViewMode === 'detailed' && (
+                  <>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Cumulative Outlay</span>
+                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{formatBr(row.cumulativeEscalated)}</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Remaining Balance</span>
+                      <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">{formatBr(row.balanceRemaining)}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Mobile Totals Summary Card */}
+        <div className="p-4 rounded-xl border-2 border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 space-y-2.5 tabular-nums">
+          <div className="flex items-center justify-between border-b border-indigo-200/70 dark:border-indigo-800/50 pb-2">
+            <span className="text-xs font-black uppercase text-indigo-900 dark:text-indigo-200">
+              Total ({firstForecastEfy}–{lastForecastEfy})
+            </span>
+            <span className="font-mono font-black text-amber-700 dark:text-amber-400 text-xs">
+              {totalRemainingPlanPct.toFixed(1)}% Remaining
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-[11px]">
+            <div>
+              <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Total Base</span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">{formatBr(totalBaseForecast)}</span>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Total PA Adder</span>
+              <span className="font-mono font-bold text-rose-600 dark:text-rose-400">+{formatBr(totalFuturePaAdder)}</span>
+            </div>
+            <div>
+              <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Total Est. Outlay</span>
+              <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm">{formatBr(totalProjectedEscalated)}</span>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">
+                {netPortfolioVarianceType === 'gap' ? 'Net Gap' : netPortfolioVarianceType === 'surplus' ? 'Net Surplus' : 'On Plan'}
+              </span>
+              <span
+                className={`font-mono font-bold ${
+                  netPortfolioVarianceType === 'gap'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : netPortfolioVarianceType === 'surplus'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {formatBr(netPortfolioVarianceAbs)}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Tablet & Desktop Table View (md+) with Enhanced Cell Padding & Grid Alignment */}
+      <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-800 shadow-xs">
         <table className="w-full text-xs text-left border-collapse">
           <thead className="bg-slate-50 dark:bg-slate-900/80 text-[10px] uppercase font-mono font-bold text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
             <tr>
-              <th className="p-3">
+              <th className="px-4 py-3.5 whitespace-nowrap">
                 <HeaderTooltip
                   title={`Fiscal Period (${calendarView})`}
                   tooltipTitle="Ethiopian Fiscal Year Horizon"
@@ -1889,7 +2032,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
               </th>
 
               {tableViewMode === 'detailed' && (
-                <th className="p-3 text-center">
+                <th className="px-4 py-3.5 text-center whitespace-nowrap">
                   <HeaderTooltip
                     title="Stage & Basis"
                     tooltipTitle="Remaining Works Schedule Basis"
@@ -1899,7 +2042,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 </th>
               )}
 
-              <th className="p-3 text-center">
+              <th className="px-4 py-3.5 text-center whitespace-nowrap">
                 <HeaderTooltip
                   title="Work Share (%)"
                   tooltipTitle="Remaining Plan Percentage per EFY"
@@ -1909,7 +2052,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 />
               </th>
 
-              <th className="p-3 text-right">
+              <th className="px-4 py-3.5 text-right whitespace-nowrap">
                 <HeaderTooltip
                   title="Base Cost (ETB)"
                   tooltipTitle="Base Remaining Planned Allocation"
@@ -1920,7 +2063,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
               </th>
 
               {tableViewMode === 'detailed' && (
-                <th className="p-3 text-center">
+                <th className="px-4 py-3.5 text-center whitespace-nowrap">
                   <HeaderTooltip
                     title="Factor (Pn)"
                     tooltipTitle="FIDIC Sub-Clause 13.8 Escalation Factor"
@@ -1931,7 +2074,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 </th>
               )}
 
-              <th className="p-3 text-right">
+              <th className="px-4 py-3.5 text-right whitespace-nowrap">
                 <HeaderTooltip
                   title="Forecasted PA"
                   tooltipTitle="Projected Price Adjustment"
@@ -1941,7 +2084,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 />
               </th>
 
-              <th className="p-3 text-right">
+              <th className="px-4 py-3.5 text-right whitespace-nowrap">
                 <HeaderTooltip
                   title="Est. Outlay (incl. PA)"
                   tooltipTitle="Total EFY Commitment"
@@ -1951,7 +2094,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 />
               </th>
 
-              <th className="p-3 text-right">
+              <th className="px-4 py-3.5 text-right whitespace-nowrap">
                 <HeaderTooltip
                   title="Variance"
                   tooltipTitle="Plan vs Projected Outlay Variance"
@@ -1963,7 +2106,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
               {tableViewMode === 'detailed' && (
                 <>
-                  <th className="p-3 text-right">
+                  <th className="px-4 py-3.5 text-right whitespace-nowrap">
                     <HeaderTooltip
                       title="Cumulative Outlay"
                       tooltipTitle="Progressive Remaining Cash Flow"
@@ -1972,7 +2115,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                       align="right"
                     />
                   </th>
-                  <th className="p-3 text-right">
+                  <th className="px-4 py-3.5 text-right whitespace-nowrap">
                     <HeaderTooltip
                       title="Remaining Balance"
                       tooltipTitle="Post-EFY Unexecuted Contract Balance"
@@ -2004,8 +2147,8 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
               return (
                 <tr key={`rem-efy-${row.efyYear}-${rIdx}`} className={rowClass}>
-                  <td className="p-3">
-                    <div className="flex items-center gap-2 flex-wrap">
+                  <td className="px-4 py-3.5 align-middle whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
                       <span className="text-xs font-bold text-slate-900 dark:text-white">
                         {calendarView === 'EFY' ? row.efy : row.periodLabel}
                       </span>
@@ -2013,22 +2156,22 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                         · {stageText}
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono block">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono block mt-0.5">
                       {calendarView === 'EFY' ? row.periodLabel : row.efy}
                     </span>
                   </td>
 
                   {tableViewMode === 'detailed' && (
-                    <td className="p-3 text-center text-[10px] text-slate-500 dark:text-slate-400">
+                    <td className="px-4 py-3.5 align-middle text-center text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {row.basisType === 'plan' ? 'Monthly Plan' : `${row.activeMonthsInEfy}m Horizon`}
                     </td>
                   )}
 
-                  <td className="p-3 text-center font-mono">
+                  <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap">
                     <span className="text-amber-700 dark:text-amber-400 font-bold text-xs">
                       {row.remainingPlanPct.toFixed(1)}%
                     </span>
-                    <div className="w-16 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto mt-1 overflow-hidden">
+                    <div className="w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto mt-1.5 overflow-hidden">
                       <div
                         className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
                         style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
@@ -2036,31 +2179,31 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     </div>
                   </td>
 
-                  <td className="p-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-slate-700 dark:text-slate-300">
                     {formatBr(row.baseCost)}
                   </td>
 
                   {tableViewMode === 'detailed' && (
-                    <td className="p-3 text-center font-mono text-slate-700 dark:text-slate-200">
+                    <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap text-slate-700 dark:text-slate-200">
                       <span>{row.pnFactor.toFixed(4)}</span>
-                      <span className="text-[9px] text-slate-400 block font-sans">{row.paSourceTag}</span>
+                      <span className="text-[9.5px] text-slate-400 block font-sans mt-0.5">{row.paSourceTag}</span>
                     </td>
                   )}
 
-                  <td className="p-3 text-right font-mono font-semibold text-rose-600 dark:text-rose-400">
+                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap font-semibold text-rose-600 dark:text-rose-400">
                     +{formatBr(row.paAdder)}
                     {tableViewMode === 'summary' && (
-                      <span className="text-[9.5px] font-normal text-slate-400 block">
+                      <span className="text-[10px] font-normal text-slate-400 block mt-0.5">
                         Pn {row.pnFactor.toFixed(3)}
                       </span>
                     )}
                   </td>
 
-                  <td className="p-3 text-right font-mono font-black text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm">
+                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap font-black text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm">
                     {formatBr(row.escalatedCost)}
                   </td>
 
-                  <td className="p-3 text-right font-mono">
+                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap">
                     <span
                       className={`font-bold ${
                         row.budgetVarianceType === 'gap'
@@ -2072,17 +2215,17 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     >
                       {formatBr(row.budgetVarianceAbs)}
                     </span>
-                    <span className="text-[9.5px] font-sans block text-slate-500 dark:text-slate-400">
+                    <span className="text-[10px] font-sans block text-slate-500 dark:text-slate-400 mt-0.5">
                       {row.budgetVarianceType === 'gap' ? 'Funding Gap' : row.budgetVarianceType === 'surplus' ? 'Surplus' : 'On Plan'}
                     </span>
                   </td>
 
                   {tableViewMode === 'detailed' && (
                     <>
-                      <td className="p-3 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                      <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap font-bold text-indigo-600 dark:text-indigo-400">
                         {formatBr(row.cumulativeEscalated)}
                       </td>
-                      <td className="p-3 text-right font-mono text-slate-500 dark:text-slate-400">
+                      <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-slate-500 dark:text-slate-400">
                         {formatBr(row.balanceRemaining)}
                       </td>
                     </>
@@ -2094,27 +2237,27 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
           <tfoot className="bg-indigo-50/70 dark:bg-indigo-950/30 font-black text-xs border-t-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums">
             <tr>
-              <td className="p-3 uppercase text-indigo-900 dark:text-indigo-200" colSpan={tableViewMode === 'detailed' ? 2 : 1}>
+              <td className="px-4 py-3.5 align-middle uppercase text-indigo-900 dark:text-indigo-200 whitespace-nowrap" colSpan={tableViewMode === 'detailed' ? 2 : 1}>
                 Total Forecast ({firstForecastEfy}–{lastForecastEfy})
               </td>
-              <td className="p-3 text-center font-mono text-amber-700 dark:text-amber-400">
+              <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap text-amber-700 dark:text-amber-400">
                 {totalRemainingPlanPct.toFixed(1)}%
               </td>
-              <td className="p-3 text-right font-mono text-slate-800 dark:text-slate-100">
+              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-slate-800 dark:text-slate-100">
                 {formatBr(totalBaseForecast)}
               </td>
               {tableViewMode === 'detailed' && (
-                <td className="p-3 text-center font-mono text-indigo-700 dark:text-indigo-300">
+                <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap text-indigo-700 dark:text-indigo-300">
                   Avg {avgFuturePn.toFixed(4)}
                 </td>
               )}
-              <td className="p-3 text-right font-mono text-rose-600 dark:text-rose-400">
+              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-rose-600 dark:text-rose-400">
                 +{formatBr(totalFuturePaAdder)}
               </td>
-              <td className="p-3 text-right font-mono text-emerald-600 dark:text-emerald-400 text-sm">
+              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400 text-sm">
                 {formatBr(totalProjectedEscalated)}
               </td>
-              <td className="p-3 text-right font-mono">
+              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap">
                 <span
                   className={
                     netPortfolioVarianceType === 'gap'
@@ -2126,16 +2269,16 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 >
                   {formatBr(netPortfolioVarianceAbs)}
                 </span>
-                <span className="text-[9.5px] font-sans font-semibold text-slate-500 dark:text-slate-400 block">
+                <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400 block mt-0.5">
                   {netPortfolioVarianceType === 'gap' ? 'Net Gap' : netPortfolioVarianceType === 'surplus' ? 'Net Surplus' : 'On Plan'}
                 </span>
               </td>
               {tableViewMode === 'detailed' && (
                 <>
-                  <td className="p-3 text-right font-mono text-indigo-600 dark:text-indigo-400 text-sm">
+                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-indigo-600 dark:text-indigo-400 text-sm">
                     {formatBr(totalProjectedEscalated)}
                   </td>
-                  <td className="p-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400">
                     Br. 0.00
                   </td>
                 </>
@@ -2146,8 +2289,8 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
       </div>
 
       {/* Compact Single-Line Governance & Methodology Footnote */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-2">
           <Scale className="w-3.5 h-3.5 text-amber-500 shrink-0" />
           <span>
             <strong>PPA 20% Cap:</strong> Lifetime PA {formatBr(totalLifetimePa)} ({ppaThresholdRatio.toFixed(1)}% of contract) ·{' '}

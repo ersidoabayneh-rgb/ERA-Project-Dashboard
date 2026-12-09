@@ -326,7 +326,7 @@ Audit Execution: ${new Date().toLocaleString()}
   };
 
   return (
-    <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl shadow-sm p-4 sm:p-6 text-slate-800 dark:text-slate-100 space-y-5">
+    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl shadow-sm p-4 sm:p-6 text-slate-800 dark:text-slate-100 space-y-5">
       
       {/* ---------------------------------------------------------------- */}
       {/* 1. Header Banner & Executive Action Utilities                    */}
@@ -382,7 +382,7 @@ Audit Execution: ${new Date().toLocaleString()}
             className={`px-3 py-1.5 rounded-xl font-bold text-2xs transition flex items-center gap-1.5 border shadow-xs cursor-pointer ${
               showLedger
                 ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60'
-                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
             }`}
             title="Toggle Detailed Monthly Audit Breakdown Table"
           >
@@ -394,7 +394,7 @@ Audit Execution: ${new Date().toLocaleString()}
           {/* Copy Report */}
           <button
             onClick={handleCopyAuditReport}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 text-slate-700 dark:text-slate-200 font-bold text-2xs transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 shadow-xs cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-bold text-2xs transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 shadow-xs cursor-pointer"
             title="Copy formal validation audit summary to clipboard"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />}
@@ -404,7 +404,7 @@ Audit Execution: ${new Date().toLocaleString()}
           {/* Export CSV */}
           <button
             onClick={handleExportCsv}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 text-slate-700 dark:text-slate-200 font-bold text-2xs transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 shadow-xs cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-bold text-2xs transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 shadow-xs cursor-pointer"
             title="Export monthly validation ledger as CSV"
           >
             <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
@@ -683,7 +683,7 @@ Audit Execution: ${new Date().toLocaleString()}
                   <th className="p-2.5 text-center">Audit Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-750/40 text-xs">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50 text-xs">
                 {filteredAuditRows.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="p-4 text-center text-slate-400 italic">

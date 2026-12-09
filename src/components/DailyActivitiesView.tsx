@@ -5,7 +5,7 @@ import {
   Activity, Sun, AlertTriangle, ClipboardList,
   Calendar, Factory, CheckSquare, Square, Sliders, RefreshCw,
   Check, Printer, RotateCcw, FileText, Search, Users, Save, MessageSquare, Link2,
-  CalendarDays, Package, CheckCircle2, Filter
+  CalendarDays, Package, Filter
 } from 'lucide-react';
 import {
   Project,
