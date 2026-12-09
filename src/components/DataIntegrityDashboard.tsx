@@ -2,10 +2,9 @@ import React, { useState, useMemo } from 'react';
 import { 
   ShieldCheck, AlertTriangle, CheckCircle2, RefreshCw, Download, 
   Copy, Check, ChevronDown, ChevronUp, Layers, Activity, Calendar, 
-  ArrowRight, TrendingUp, Info, Search, Filter, Database, Scale,
-  FileSpreadsheet, Sparkles
+  TrendingUp, Search, Database, Scale, FileSpreadsheet
 } from 'lucide-react';
-import { Project, formatAccounting } from '../types';
+import { Project } from '../types';
 import { 
   resolveCurrentMonthKey, 
   parseMonthKey, 
@@ -334,37 +333,31 @@ Audit Execution: ${new Date().toLocaleString()}
       {/* ---------------------------------------------------------------- */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-700/60 pb-4">
         <div className="flex items-start sm:items-center gap-3">
-          <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-2xl border border-indigo-200 dark:border-indigo-800/50 shadow-xs shrink-0">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
+          <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
-              <h3 className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white uppercase">
-                Data Integrity Dashboard
+              <h3 className="text-sm font-black tracking-tight text-slate-900 dark:text-white uppercase">
+                Data Integrity Audit
               </h3>
               
               {/* Quiet, unboxed audit status indicator */}
               <div className="flex items-center gap-1.5 text-xs font-bold">
                 {isReconciled ? (
                   <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Integrity Verified · Zero Discrepancy</span>
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Verified · Zero Discrepancy</span>
                   </span>
                 ) : (
-                  <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 font-extrabold animate-pulse">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>Discrepancy Detected (Δ {variance >= 0 ? '+' : ''}{variance.toFixed(2)}%)</span>
+                  <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 font-bold">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Variance Detected (Δ {variance >= 0 ? '+' : ''}{variance.toFixed(2)}%)</span>
                   </span>
                 )}
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span className="text-slate-500 dark:text-slate-400 font-normal">
-                  Live Audit Validation
-                </span>
               </div>
             </div>
 
-            <p className="text-2xs text-slate-500 dark:text-slate-400 mt-1">
-              Automated reconciliation engine validating the mathematical sum of all monthly cumulative accomplishments (&Sigma; &Delta;Actual<sub>i</sub>) against the master Project Dashboard physical progress indicator.
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Validates the monthly S-Curve cumulative sum against the master dashboard physical progress.
             </p>
           </div>
         </div>
@@ -540,81 +533,34 @@ Audit Execution: ${new Date().toLocaleString()}
 
       </div>
 
-      {/* ---------------------------------------------------------------- */}
-      {/* 3. Detailed Data Integrity Audit Health Checklist                */}
-      {/* ---------------------------------------------------------------- */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-        
-        {/* Check 1: Progress Sum Validation */}
-        <div className="p-3 rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Scale className="w-3.5 h-3.5 text-indigo-500" />
-              Progress Sum Matching
-            </span>
-            {isReconciled ? (
-              <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">PASS</span>
-            ) : (
-              <span className="text-[10px] font-mono text-rose-600 dark:text-rose-400 font-extrabold">FAIL</span>
-            )}
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-normal">
-            {isReconciled 
-              ? `Calculated sum (${sumOfMonthlyIncrements.toFixed(2)}%) matches dashboard physical progress (${dashboardPhysical.toFixed(2)}%).`
-              : `Variance of ${absVariance.toFixed(2)}% detected between monthly table sum and dashboard indicator.`}
-          </p>
+      {/* Compact Single-Line Audit Governance Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <Scale className="w-3.5 h-3.5 text-indigo-500" />
+            Sum Match:{' '}
+            <strong className={isReconciled ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+              {isReconciled ? 'PASS' : `Δ ${absVariance.toFixed(2)}%`}
+            </strong>
+          </span>
+          <span className="text-slate-300 dark:text-slate-600">·</span>
+          <span className="inline-flex items-center gap-1">
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
+            Monotonicity:{' '}
+            <strong className={!hasNegativeIncrements ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+              {!hasNegativeIncrements ? 'PASS' : `${negativeCount} Drop(s)`}
+            </strong>
+          </span>
+          <span className="text-slate-300 dark:text-slate-600">·</span>
+          <span className="inline-flex items-center gap-1">
+            <Activity className="w-3.5 h-3.5 text-blue-500" />
+            EVM Linkage: <strong className="text-emerald-600 dark:text-emerald-400">ALIGNED</strong>
+          </span>
         </div>
-
-        {/* Check 2: Monotonic Progression Integrity */}
-        <div className="p-3 rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
-              S-Curve Monotonicity
-            </span>
-            {!hasNegativeIncrements ? (
-              <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">PASS</span>
-            ) : (
-              <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 font-extrabold">FLAGGED</span>
-            )}
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-normal">
-            {!hasNegativeIncrements 
-              ? 'Cumulative accomplishments never decrease across historical timeline (zero negative steps).'
-              : `${negativeCount} month(s) display retroactive drops, which violate cumulative principles.`}
-          </p>
-        </div>
-
-        {/* Check 3: Earned Value Synchronization */}
-        <div className="p-3 rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-blue-500" />
-              EVM Physical Linkage
-            </span>
-            <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">ALIGNED</span>
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-normal">
-            Earned Value (EV) computes identically from BAC &times; Physical Progress% without hidden divergence.
-          </p>
-        </div>
-
-        {/* Check 4: Timeline Sequence & Continuity */}
-        <div className="p-3 rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-amber-500" />
-              Reporting Span
-            </span>
-            <span className="text-[10px] font-mono text-slate-600 dark:text-slate-300 font-semibold">
-              {recordedRows.length} Months
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-normal">
-            Earliest record: <strong className="text-slate-700 dark:text-slate-200">{recordedRows[0]?.month || 'N/A'}</strong> through active baseline <strong className="text-slate-700 dark:text-slate-200">{latestMonthKey}</strong>.
-          </p>
-        </div>
-
+        <span className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+          <Calendar className="w-3 h-3" />
+          {recordedRows[0]?.month || 'N/A'} → {latestMonthKey} ({recordedRows.length} mos)
+        </span>
       </div>
 
       {/* ---------------------------------------------------------------- */}

@@ -372,6 +372,7 @@ interface YearlyCostForecastSectionProps {
   BAC: number;
   EV: number;
   formatBr: (v: number) => string;
+  compactDefault?: boolean;
 }
 
 export interface ForecastYearRow {
@@ -403,7 +404,8 @@ export default function YearlyCostForecastSection({
   project,
   BAC,
   EV,
-  formatBr
+  formatBr,
+  compactDefault = false
 }: YearlyCostForecastSectionProps) {
   // 1. Derive Empirical Baseline Pn AND PA Increment Rate directly from Financial Data page
   const financialPa = useMemo(() => deriveFinancialPaMetrics(project), [project]);
@@ -432,8 +434,10 @@ export default function YearlyCostForecastSection({
   }, [financialPa.empiricalAnnualIncrement, hasCustomIncrement]);
 
   const [calendarView, setCalendarView] = useState<'EFY' | 'G.C.'>('EFY');
+  const [tableViewMode, setTableViewMode] = useState<'summary' | 'detailed'>('summary');
+  const [showSensitivity, setShowSensitivity] = useState<boolean>(false);
   const [showDivisionBreakdown, setShowDivisionBreakdown] = useState<boolean>(false);
-  const [showChart, setShowChart] = useState<boolean>(true);
+  const [showChart, setShowChart] = useState<boolean>(!compactDefault);
   const [showAccomplishedEfys, setShowAccomplishedEfys] = useState<boolean>(false);
   const [chartUnit, setChartUnit] = useState<'millions' | 'full'>('millions');
   const [chartType, setChartType] = useState<'line' | 'area'>('line');
@@ -1200,150 +1204,187 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
   };
 
   return (
-    <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl shadow-sm space-y-5 p-4 sm:p-6 text-slate-800 dark:text-slate-100">
+    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl shadow-sm space-y-4 p-4 sm:p-5 text-slate-800 dark:text-slate-100">
 
-      {/* Top Banner: Title & Primary Action Utilities */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-700/60 pb-4">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-2xl border border-indigo-200 dark:border-indigo-800/50 shadow-xs">
-            <Landmark className="w-6 h-6" />
-          </div>
+      {/* Top Banner: Clean Title & Interactive Controls */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/60 pb-3.5">
+        <div className="flex items-start gap-2.5">
+          <Landmark className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-sm sm:text-base font-black uppercase text-slate-900 dark:text-white tracking-tight">
-                Yearly Estimated Cost Forecast Table
+              <h3 className="text-sm font-black uppercase text-slate-900 dark:text-white tracking-tight">
+                Yearly Estimated Cost Forecast
               </h3>
-              <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                · Remaining Works Only · Plan &amp; EFY Basis
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                · {remainingPct.toFixed(1)}% Remaining Works ({firstForecastEfy}–{lastForecastEfy})
               </span>
             </div>
-            <p className="text-2xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Remaining % is {remainingPct.toFixed(1)}% (100% &minus; {actualAtCurrentMonth.toFixed(1)}% Actual at {actualRefMonthLabel} on Monthly Cumulative) = {formatBr(remainingBalance)}, planned across Current (EFY {currentEfy}) &amp; Upcoming EFYs from the Monthly Cumulative Plan.
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              {actualAtCurrentMonth.toFixed(1)}% executed at {actualRefMonthLabel} · {formatBr(remainingBalance)} base remaining across {futureProjections.length} fiscal years
             </p>
           </div>
         </div>
 
-        {/* Right Header Actions */}
-        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+        {/* Interactive Toolbar */}
+        <div className="flex flex-wrap items-center gap-1.5 self-start xl:self-auto">
+          {/* Summary vs Detailed Columns Toggle */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-900 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setTableViewMode('summary')}
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                tableViewMode === 'summary'
+                  ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Summary
+            </button>
+            <button
+              type="button"
+              onClick={() => setTableViewMode('detailed')}
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                tableViewMode === 'detailed'
+                  ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Detailed
+            </button>
+          </div>
+
+          {/* Calendar Format Toggle */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-900 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setCalendarView('EFY')}
+              className={`px-2 py-1 rounded-md transition cursor-pointer ${
+                calendarView === 'EFY' ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              EFY
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalendarView('G.C.')}
+              className={`px-2 py-1 rounded-md transition cursor-pointer ${
+                calendarView === 'G.C.' ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              G.C.
+            </button>
+          </div>
+
           <button
+            type="button"
+            onClick={() => setShowSensitivity(!showSensitivity)}
+            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
+              showSensitivity
+                ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700'
+                : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Scenarios</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowChart(!showChart)}
-            className={`px-3 py-1.5 rounded-xl font-bold text-2xs transition flex items-center gap-1.5 border shadow-xs cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
               showChart
                 ? 'bg-indigo-600 text-white border-indigo-500'
-                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
+                : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
             }`}
-            title="Toggle Visual Forecast Line Chart"
           >
             {showChart ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            <span>{showChart ? 'Line Chart Active' : 'Show Line Chart'}</span>
+            <span>Chart</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setShowDivisionBreakdown(!showDivisionBreakdown)}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 text-slate-700 dark:text-slate-200 font-bold text-2xs transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 shadow-xs cursor-pointer"
-            title="Toggle Division Work Quantities (Series 1000-11000) breakdown"
+            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] transition flex items-center gap-1.5 border cursor-pointer ${
+              showDivisionBreakdown
+                ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700'
+                : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
+            }`}
           >
-            <Layers className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
-            <span>BOQ Divisions</span>
-            {showDivisionBreakdown ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            <Layers className="w-3.5 h-3.5" />
+            <span>BOQ</span>
           </button>
 
           <button
+            type="button"
             onClick={handleCopySummary}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 text-slate-700 dark:text-slate-200 font-bold text-2xs transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 shadow-xs cursor-pointer"
-            title="Copy remaining works forecast summary to clipboard"
+            className="px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-700/60 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-600 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />}
-            <span>{copied ? 'Copied!' : 'Copy Summary'}</span>
+            <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
 
           <button
+            type="button"
             onClick={handleExportCsv}
-            className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-2xs transition flex items-center gap-1.5 shadow-sm cursor-pointer border border-indigo-500"
-            title="Export Remaining Works Cost Forecast ledger as CSV"
+            className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] transition flex items-center gap-1.5 cursor-pointer border border-indigo-500"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <span>CSV</span>
           </button>
         </div>
       </div>
 
-      {/* Executive Financial KPI Cards (Remaining Works Only) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* Metric 1: Remaining Works Base Value */}
-        <div className="bg-slate-50 dark:bg-slate-900/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-2 relative overflow-hidden shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-amber-600 dark:text-amber-400 uppercase font-extrabold tracking-wide">
-              Remaining Works (Base Plan)
-            </span>
+      {/* Executive Summary KPI Strip (4 Compact Metrics) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60">
+          <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider">
+            <span>Remaining Base</span>
             <DollarSign className="w-3.5 h-3.5 text-amber-500" />
           </div>
-          <div className="text-base sm:text-lg font-mono font-black text-slate-900 dark:text-white">
+          <div className="mt-1 text-base font-mono tabular-nums font-black text-slate-900 dark:text-white">
             {formatBr(remainingBalance)}
           </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight font-mono space-y-0.5">
-            <div>{remainingPct.toFixed(1)}% remaining (100% &minus; {actualAtCurrentMonth.toFixed(1)}% Actual @ {actualRefMonthLabel})</div>
-            {Math.abs(monthPlanActualDiff) >= 0.05 && (
-              <div className={monthPlanActualDiff > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-emerald-600 dark:text-emerald-400 font-semibold'}>
-                {monthPlanActualDiff > 0
-                  ? `Plan (${planAtCurrentMonth.toFixed(1)}%) > Actual: +${monthPlanActualDiff.toFixed(1)}% added to EFY ${currentEfy}`
-                  : `Actual > Plan (${planAtCurrentMonth.toFixed(1)}%): −${Math.abs(monthPlanActualDiff).toFixed(1)}% deducted from EFY`}
-              </div>
-            )}
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+            {remainingPct.toFixed(1)}% left ({actualAtCurrentMonth.toFixed(1)}% done)
           </div>
         </div>
 
-        {/* Metric 2: Empirical Pn & Financial Data PA Increment */}
-        <div className="bg-slate-50 dark:bg-slate-900/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-2 relative overflow-hidden shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 uppercase font-extrabold tracking-wide">
-              Financial Data PA Increment
-            </span>
+        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60">
+          <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider">
+            <span>PA Rate &amp; Baseline</span>
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
           </div>
-          <div className="text-base sm:text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 flex items-baseline gap-1.5 flex-wrap">
-            <span>P0: {basePaFactor.toFixed(4)}</span>
-            <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
-              (+{(annualInflation * 100).toFixed(2)}%/yr)
-            </span>
+          <div className="mt-1 text-base font-mono tabular-nums font-black text-emerald-600 dark:text-emerald-400">
+            P0 {basePaFactor.toFixed(3)} · +{(annualInflation * 100).toFixed(1)}%/yr
           </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
-            From <strong className="text-slate-700 dark:text-slate-200">{financialPa.ipcCount} Financial Data IPCs</strong> ({formatBr(financialPa.totalPa)} PA / {formatBr(financialPa.totalGross)} Gross).
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+            {financialPa.ipcCount} IPCs · Avg Pn {avgFuturePn.toFixed(3)}
           </div>
         </div>
 
-        {/* Metric 3: Forecasted PA on Remaining Works */}
-        <div className="bg-slate-50 dark:bg-slate-900/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-2 relative overflow-hidden shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-rose-600 dark:text-rose-400 uppercase font-extrabold tracking-wide">
-              Forecasted PA (Remaining)
-            </span>
+        <div className="bg-slate-50/70 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60">
+          <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider">
+            <span>Forecasted PA Adder</span>
             <Activity className="w-3.5 h-3.5 text-rose-500" />
           </div>
-          <div className="text-base sm:text-lg font-mono font-black text-rose-600 dark:text-rose-400">
+          <div className="mt-1 text-base font-mono tabular-nums font-black text-rose-600 dark:text-rose-400">
             +{formatBr(totalFuturePaAdder)}
           </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
-            Avg Esc. Pn: <strong className="text-slate-700 dark:text-slate-200 font-mono">{avgFuturePn.toFixed(4)}</strong> across {futureProjections.length} EFYs.
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+            PPA Cap: {ppaThresholdRatio.toFixed(1)}% ({isPpaCompliant ? 'Compliant' : 'Over 20%'})
           </div>
         </div>
 
-        {/* Metric 4: Total Estimated Cost for Remaining Works */}
-        <div className="bg-indigo-50/70 dark:bg-indigo-950/40 p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 space-y-2 relative overflow-hidden shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-black tracking-wide">
-              Total Remaining Cost incl. PA
-            </span>
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+        <div className="bg-indigo-50/60 dark:bg-indigo-950/35 p-3 rounded-xl border border-indigo-200 dark:border-indigo-800/60">
+          <div className="flex items-center justify-between text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold tracking-wider">
+            <span>Total Est. Outlay</span>
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <div className="text-base sm:text-lg font-mono font-black text-indigo-700 dark:text-indigo-300">
+          <div className="mt-1 text-base font-mono tabular-nums font-black text-indigo-700 dark:text-indigo-200">
             {formatBr(totalProjectedEscalated)}
           </div>
-          <div className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80 leading-tight flex items-center justify-between">
-            <span>EFY Horizon:</span>
-            <strong className="font-mono text-indigo-900 dark:text-white font-bold">
-              {firstForecastEfy} &ndash; {lastForecastEfy}
-            </strong>
+          <div className="text-[11px] text-indigo-600/80 dark:text-indigo-300/80 tabular-nums mt-0.5">
+            {netPortfolioVarianceType === 'gap' ? `Gap: ${formatBr(netPortfolioVarianceAbs)}` : netPortfolioVarianceType === 'surplus' ? `Surplus: ${formatBr(netPortfolioVarianceAbs)}` : 'On Plan'}
           </div>
         </div>
       </div>
@@ -1715,525 +1756,408 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
         </div>
       )}
 
-      {/* Interactive Sensitivity & Scenario Parameters Toolbar */}
-      <div className="bg-slate-50 dark:bg-slate-900/50 p-3 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            <span className="text-xs font-black uppercase text-slate-900 dark:text-white tracking-wide">
-              Interactive Sensitivity &amp; Scenario Parameters
-            </span>
-          </div>
-
-          {/* Scenario Presets */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold mr-1">Presets:</span>
-            <button
-              onClick={() => {
-                setHasCustomPn(false);
-                setHasCustomIncrement(false);
-                setBasePaFactor(Number(financialPa.empiricalPn.toFixed(4)));
-                setAnnualInflation(Number(financialPa.empiricalAnnualIncrement.toFixed(4)));
-              }}
-              className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
-              title="Use exact empirical P0 & PA increment rate derived from the Financial Data page"
-            >
-              Financial Data Empirical ({(financialPa.empiricalAnnualIncrement * 100).toFixed(2)}%)
-            </button>
-            <button
-              onClick={() => {
-                setHasCustomIncrement(true);
-                setAnnualInflation(0.03);
-              }}
-              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
-            >
-              Low (3.0%)
-            </button>
-            <button
-              onClick={() => {
-                setHasCustomIncrement(true);
-                setAnnualInflation(0.05);
-              }}
-              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
-            >
-              Moderate (5.0%)
-            </button>
-            <button
-              onClick={() => {
-                setHasCustomIncrement(true);
-                setAnnualInflation(0.08);
-              }}
-              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 transition cursor-pointer"
-            >
-              High (8.0%)
-            </button>
-            <button
-              onClick={() => {
-                setHasCustomIncrement(true);
-                setAnnualInflation(0.12);
-              }}
-              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition cursor-pointer"
-            >
-              Stress (12.0%)
-            </button>
-          </div>
-        </div>
-
-        {/* Financial Data PA Empirical Increment Provenance Strip */}
-        <div className="p-2.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-[10.5px] text-slate-700 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>
-              <strong>Financial Data PA Source:</strong> {financialPa.methodologySummary}
-            </span>
-          </div>
-          <span className="font-mono text-[10px] font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
-            Scope: {remainingPct.toFixed(1)}% Remaining (100% &minus; {actualAtCurrentMonth.toFixed(1)}% Actual @ {actualRefMonthLabel})
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-slate-700/60">
-          {/* Parameter 1: Base Pn Factor */}
-          <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-            <div>
-              <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Base Factor (P0)</span>
-              <span className="text-[9px] text-slate-500 dark:text-slate-400">From Financial Data PA</span>
+      {/* Collapsible Interactive Sensitivity & Scenario Parameters Toolbar */}
+      {showSensitivity && (
+        <div className="bg-slate-50 dark:bg-slate-900/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span className="text-xs font-bold uppercase text-slate-900 dark:text-white tracking-wide">
+                Price Adjustment Sensitivity Scenarios
+              </span>
             </div>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                min="1.0"
-                max="2.0"
-                step="0.005"
-                value={basePaFactor}
-                onChange={(e) => {
-                  setHasCustomPn(true);
-                  setBasePaFactor(Math.max(1.0, parseFloat(e.target.value) || 1.0));
-                }}
-                className="w-16 bg-slate-50 dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 text-center font-mono font-bold text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
-              />
+
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
+                type="button"
                 onClick={() => {
                   setHasCustomPn(false);
-                  setBasePaFactor(Number(financialPa.empiricalPn.toFixed(4)));
-                }}
-                className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer transition"
-                title="Reset to empirical P0 factor from Financial Data page"
-              >
-                <RefreshCw className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-
-          {/* Parameter 2: Forecasted PA Increment Rate (from Financial Data PA Gain) */}
-          <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-            <div>
-              <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Annual PA Increment (r)</span>
-              <span className="text-[9px] text-slate-500 dark:text-slate-400">Gain from Financial Data</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                min="0"
-                max="0.35"
-                step="0.0025"
-                value={annualInflation}
-                onChange={(e) => {
-                  setHasCustomIncrement(true);
-                  setAnnualInflation(Math.max(0, parseFloat(e.target.value) || 0));
-                }}
-                className="w-16 bg-slate-50 dark:bg-slate-900 text-amber-600 dark:text-amber-400 text-center font-mono font-bold text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
-              />
-              <button
-                onClick={() => {
                   setHasCustomIncrement(false);
+                  setBasePaFactor(Number(financialPa.empiricalPn.toFixed(4)));
                   setAnnualInflation(Number(financialPa.empiricalAnnualIncrement.toFixed(4)));
                 }}
-                className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer transition"
-                title="Reset to empirical PA increment gained on Financial Data page"
+                className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
               >
-                <RefreshCw className="w-3 h-3" />
+                Empirical ({(financialPa.empiricalAnnualIncrement * 100).toFixed(2)}%)
               </button>
+              {[
+                { label: 'Low (3%)', val: 0.03 },
+                { label: 'Moderate (5%)', val: 0.05 },
+                { label: 'High (8%)', val: 0.08 },
+                { label: 'Stress (12%)', val: 0.12 }
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setHasCustomIncrement(true);
+                    setAnnualInflation(preset.val);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                    Math.abs(annualInflation - preset.val) < 0.001
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Parameter 3: Forecast Scope & Plan Basis */}
-          <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-            <div>
-              <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Forecast Scope</span>
-              <span className="text-[9px] text-slate-500 dark:text-slate-400">{firstForecastEfy} &ndash; {lastForecastEfy}</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-700/60">
+            <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div>
+                <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Base Factor (P0)</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">From Financial Data IPCs</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min="1.0"
+                  max="2.0"
+                  step="0.005"
+                  value={basePaFactor}
+                  onChange={(e) => {
+                    setHasCustomPn(true);
+                    setBasePaFactor(Math.max(1.0, parseFloat(e.target.value) || 1.0));
+                  }}
+                  className="w-20 bg-slate-50 dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 text-center font-mono font-bold text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasCustomPn(false);
+                    setBasePaFactor(Number(financialPa.empiricalPn.toFixed(4)));
+                  }}
+                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer transition"
+                  title="Reset P0 to Financial Data value"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              </div>
             </div>
-            <span className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 font-mono">
-              Remaining Only
-            </span>
-          </div>
 
-          {/* Parameter 4: Calendar System Toggle (EFY vs G.C.) */}
-          <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-            <div>
-              <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Calendar System</span>
-              <span className="text-[9px] text-slate-500 dark:text-slate-400">Reporting year format</span>
-            </div>
-            <div className="flex items-center bg-slate-100 dark:bg-slate-900 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700">
-              <button
-                onClick={() => setCalendarView('EFY')}
-                className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
-                  calendarView === 'EFY' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                EFY
-              </button>
-              <button
-                onClick={() => setCalendarView('G.C.')}
-                className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
-                  calendarView === 'G.C.' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                G.C.
-              </button>
+            <div className="flex items-center justify-between bg-white dark:bg-slate-800/80 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div>
+                <span className="text-[10px] text-indigo-700 dark:text-indigo-300 uppercase font-bold block">Annual PA Increment (r)</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">{financialPa.methodologySummary}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min="0"
+                  max="0.35"
+                  step="0.0025"
+                  value={annualInflation}
+                  onChange={(e) => {
+                    setHasCustomIncrement(true);
+                    setAnnualInflation(Math.max(0, parseFloat(e.target.value) || 0));
+                  }}
+                  className="w-20 bg-slate-50 dark:bg-slate-900 text-amber-600 dark:text-amber-400 text-center font-mono font-bold text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-indigo-600 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasCustomIncrement(false);
+                    setAnnualInflation(Number(financialPa.empiricalAnnualIncrement.toFixed(4)));
+                  }}
+                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded cursor-pointer transition"
+                  title="Reset r to Financial Data increment"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Remaining Works Forecast Table */}
+      {/* Summarized / Detailed Remaining Works Forecast Table */}
       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-800 shadow-xs">
         <table className="w-full text-xs text-left border-collapse">
           <thead className="bg-slate-50 dark:bg-slate-900/80 text-[10px] uppercase font-mono font-bold text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
             <tr>
-              {/* Header 1: Operating EFY */}
               <th className="p-3">
                 <HeaderTooltip
-                  title={`Operating Period (${calendarView === 'EFY' ? 'EFY' : 'G.C.'})`}
+                  title={`Fiscal Period (${calendarView})`}
                   tooltipTitle="Ethiopian Fiscal Year Horizon"
                   formula="EFY N = Jul (N+7) to Jun (N+8)"
-                  explanation={`Forecast starts strictly from Current Operating EFY (EFY ${currentEfy}) through completion EFY for unexecuted remaining works only.`}
-                  methodologyNote={`Current EFY ${currentEfy} spans Jul ${getEfyStartGregYear(currentEfy)} to Jun ${getEfyEndGregYear(currentEfy)}.`}
+                  explanation={`Starts from Current EFY ${currentEfy} through completion EFY for remaining works only.`}
                   align="left"
                 />
               </th>
 
-              {/* Header 2: EFY Stage & Plan Basis */}
-              <th className="p-3 text-center">
-                <HeaderTooltip
-                  title="Stage & Plan Basis"
-                  tooltipTitle="Remaining Works Schedule Basis"
-                  explanation="Allocates remaining unexecuted BOQ work across Current & Upcoming EFYs strictly using the Monthly Cumulative Plan increments (or EFY horizon pace if monthly plan ended early)."
-                  align="center"
-                />
-              </th>
+              {tableViewMode === 'detailed' && (
+                <th className="p-3 text-center">
+                  <HeaderTooltip
+                    title="Stage & Basis"
+                    tooltipTitle="Remaining Works Schedule Basis"
+                    explanation="Allocates unexecuted BOQ work across EFYs from the Monthly Cumulative Plan."
+                    align="center"
+                  />
+                </th>
+              )}
 
-              {/* Header 3: Remaining Plan (%) */}
               <th className="p-3 text-center">
                 <HeaderTooltip
-                  title="Remaining Plan (%)"
+                  title="Work Share (%)"
                   tooltipTitle="Remaining Plan Percentage per EFY"
                   formula={`Total = 100% − Actual (${actualRefMonthLabel})`}
-                  explanation={`Total remaining % is always 100% minus Monthly Cumulative Actual at ${actualRefMonthLabel} (${actualAtCurrentMonth.toFixed(1)}% -> ${remainingPct.toFixed(1)}% remaining). When Plan (${planAtCurrentMonth.toFixed(1)}%) > Actual, the difference (+${Math.max(0, monthPlanActualDiff).toFixed(1)}%) is added to Current EFY budget; when Actual > Plan, the difference is subtracted from the EFY budget.`}
+                  explanation={`Allocates the ${remainingPct.toFixed(1)}% remaining works across active and upcoming fiscal years.`}
                   align="center"
                 />
               </th>
 
-              {/* Header 4: Remaining Base Cost */}
               <th className="p-3 text-right">
                 <HeaderTooltip
-                  title="Remaining Base Cost (ETB)"
+                  title="Base Cost (ETB)"
                   tooltipTitle="Base Remaining Planned Allocation"
-                  formula="Base = Contract × Remaining Plan (%)"
-                  explanation="Portion of the contract remaining balance allocated to this EFY prior to Price Adjustment escalation."
+                  formula="Base = Contract × Remaining Share (%)"
+                  explanation="Contract base portion allocated to this fiscal period before Price Adjustment."
                   align="right"
                 />
               </th>
 
-              {/* Header 5: Escalation Factor Pn */}
-              <th className="p-3 text-center">
-                <HeaderTooltip
-                  title="Factor (Pn)"
-                  tooltipTitle="FIDIC Sub-Clause 13.8 Escalation Factor"
-                  formula="Pn = P0 × (1 + r)^t"
-                  explanation="Price adjustment multiplier compounding empirical Financial Data baseline P0 by the annual PA increment rate r across upcoming EFYs."
-                  align="center"
-                />
-              </th>
+              {tableViewMode === 'detailed' && (
+                <th className="p-3 text-center">
+                  <HeaderTooltip
+                    title="Factor (Pn)"
+                    tooltipTitle="FIDIC Sub-Clause 13.8 Escalation Factor"
+                    formula="Pn = P0 × (1 + r)^t"
+                    explanation="Compounded escalation multiplier from Financial Data baseline P0."
+                    align="center"
+                  />
+                </th>
+              )}
 
-              {/* Header 6: Forecasted Price Adjustment */}
               <th className="p-3 text-right">
                 <HeaderTooltip
-                  title="Forecasted PA (ETB)"
+                  title="Forecasted PA"
                   tooltipTitle="Projected Price Adjustment"
-                  formula="PA = Remaining Base × (Pn - 1.0)"
-                  explanation="Estimated Price Adjustment liability for the remaining works scheduled in this EFY."
+                  formula="PA = Base × (Pn − 1.0)"
+                  explanation="Estimated Price Adjustment adder for this fiscal year."
                   align="right"
                 />
               </th>
 
-              {/* Header 7: Total Estimated Outlay incl. PA */}
               <th className="p-3 text-right">
                 <HeaderTooltip
-                  title="Estimated Outlay incl. PA (ETB)"
-                  tooltipTitle="Total EFY Remaining Work Commitment"
-                  formula="Outlay = Remaining Base + Forecasted PA"
-                  explanation="Total projected monetary commitment for remaining works in this EFY including forecasted Price Adjustment."
+                  title="Est. Outlay (incl. PA)"
+                  tooltipTitle="Total EFY Commitment"
+                  formula="Outlay = Base + PA"
+                  explanation="Total projected disbursement for remaining works in this fiscal period."
                   align="right"
                 />
               </th>
 
-              {/* Header 8: Projected Budget Variance */}
               <th className="p-3 text-right">
                 <HeaderTooltip
-                  title="Projected Budget Variance"
-                  tooltipTitle="Absolute Plan vs Actual Cost Variance"
-                  formula="Variance = |Projected Outlay − Plan Base Cost|"
-                  explanation="Calculates the absolute difference between the unadjusted Monthly Plan cost and the actual-adjusted projected outlay per EFY to highlight potential funding gaps or budget surpluses."
+                  title="Variance"
+                  tooltipTitle="Plan vs Projected Outlay Variance"
+                  formula="Variance = |Outlay − Plan Base|"
+                  explanation="Funding gap or surplus relative to the baseline plan."
                   align="right"
                 />
               </th>
 
-              {/* Header 9: Cumulative Remaining Outlay */}
-              <th className="p-3 text-right">
-                <HeaderTooltip
-                  title="Cumulative Remaining (ETB)"
-                  tooltipTitle="Progressive Remaining Cash Flow"
-                  formula="Cumulative(t) = Σ Outlay(current..t)"
-                  explanation="Running cumulative cash requirement across the remaining forecast horizon from Current EFY to completion."
-                  align="right"
-                />
-              </th>
-
-              {/* Header 10: Unexecuted Balance After EFY */}
-              <th className="p-3 text-right">
-                <HeaderTooltip
-                  title="Remaining Balance (ETB)"
-                  tooltipTitle="Post-EFY Unexecuted Contract Balance"
-                  formula="Balance(t) = Balance(t-1) - Base(t)"
-                  explanation="Remaining base contract balance diminishing systematically to Br. 0.00 upon completion."
-                  align="right"
-                />
-              </th>
+              {tableViewMode === 'detailed' && (
+                <>
+                  <th className="p-3 text-right">
+                    <HeaderTooltip
+                      title="Cumulative Outlay"
+                      tooltipTitle="Progressive Remaining Cash Flow"
+                      formula="Cumulative(t) = Σ Outlay(current..t)"
+                      explanation="Running cumulative cash requirement through completion."
+                      align="right"
+                    />
+                  </th>
+                  <th className="p-3 text-right">
+                    <HeaderTooltip
+                      title="Remaining Balance"
+                      tooltipTitle="Post-EFY Unexecuted Contract Balance"
+                      formula="Balance(t) = Balance(t-1) − Base(t)"
+                      explanation="Remaining unexecuted contract balance tapering to Br. 0.00."
+                      align="right"
+                    />
+                  </th>
+                </>
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60 font-medium text-slate-700 dark:text-slate-200 tabular-nums">
             {futureProjections.map((row, rIdx) => {
               const isCurrent = row.isCurrent;
               const isFinish = row.isFinish;
+              const stageText = isCurrent ? 'Current' : isFinish ? 'Completion' : 'Upcoming';
+              const stageClass = isCurrent
+                ? 'text-amber-700 dark:text-amber-300'
+                : isFinish
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : 'text-slate-500 dark:text-slate-400';
 
               const rowClass = isCurrent
-                ? 'bg-amber-50/60 dark:bg-amber-950/20 font-semibold text-slate-900 dark:text-slate-100'
+                ? 'bg-amber-50/50 dark:bg-amber-950/15 font-semibold text-slate-900 dark:text-slate-100'
                 : isFinish
-                ? 'bg-emerald-50/50 dark:bg-emerald-950/15 font-semibold text-slate-900 dark:text-slate-100'
-                : 'hover:bg-slate-50/80 dark:hover:bg-slate-750/50 transition text-slate-800 dark:text-slate-200';
+                ? 'bg-emerald-50/40 dark:bg-emerald-950/10 font-semibold text-slate-900 dark:text-slate-100'
+                : 'hover:bg-slate-50/80 dark:hover:bg-slate-700/30 transition text-slate-800 dark:text-slate-200';
 
               return (
                 <tr key={`rem-efy-${row.efyYear}-${rIdx}`} className={rowClass}>
-                  {/* 1. Operating Period */}
-                  <td className="p-3 font-bold text-slate-900 dark:text-white">
-                    <div>
-                      <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                  <td className="p-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
                         {calendarView === 'EFY' ? row.efy : row.periodLabel}
                       </span>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums font-normal">
-                        {calendarView === 'EFY' ? row.periodLabel : row.efy}
+                      <span className={`text-[10px] font-semibold ${stageClass}`}>
+                        · {stageText}
                       </span>
+                    </div>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono block">
+                      {calendarView === 'EFY' ? row.periodLabel : row.efy}
+                    </span>
+                  </td>
+
+                  {tableViewMode === 'detailed' && (
+                    <td className="p-3 text-center text-[10px] text-slate-500 dark:text-slate-400">
+                      {row.basisType === 'plan' ? 'Monthly Plan' : `${row.activeMonthsInEfy}m Horizon`}
+                    </td>
+                  )}
+
+                  <td className="p-3 text-center font-mono">
+                    <span className="text-amber-700 dark:text-amber-400 font-bold text-xs">
+                      {row.remainingPlanPct.toFixed(1)}%
+                    </span>
+                    <div className="w-16 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto mt-1 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                        style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
+                      />
                     </div>
                   </td>
 
-                  {/* 2. Stage & Plan Basis */}
-                  <td className="p-3 text-center">
-                    {isCurrent ? (
-                      <div className="flex flex-col items-center gap-0.5">
-                        <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                          Current EFY
-                        </span>
-                        <span className="text-[9px] text-slate-500 dark:text-slate-400 font-normal">
-                          {row.basisType === 'plan' ? 'Monthly Cum. Plan' : `${row.activeMonthsInEfy} mos EFY Horizon`}
-                        </span>
-                      </div>
-                    ) : isFinish ? (
-                      <div className="flex flex-col items-center gap-0.5">
-                        <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          Completion EFY
-                        </span>
-                        <span className="text-[9px] text-slate-500 dark:text-slate-400 font-normal">
-                          {row.basisType === 'plan' ? 'Monthly Cum. Plan' : `${row.activeMonthsInEfy} mos EFY Horizon`}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-center gap-0.5">
-                        <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
-                          Upcoming EFY
-                        </span>
-                        <span className="text-[9px] text-slate-500 dark:text-slate-400 font-normal">
-                          {row.basisType === 'plan' ? 'Monthly Cum. Plan' : `${row.activeMonthsInEfy} mos EFY Horizon`}
-                        </span>
-                      </div>
-                    )}
-                  </td>
-
-                  {/* 3. Remaining Plan (%) only */}
-                  <td className="p-3 text-center font-mono tabular-nums">
-                    <div className="flex flex-col items-center gap-1">
-                      <span className="text-amber-700 dark:text-amber-400 font-bold text-xs">
-                        {row.remainingPlanPct.toFixed(1)}%
-                      </span>
-                      <div className="w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
-                          style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
-                        />
-                      </div>
-                    </div>
-                  </td>
-
-                  {/* 4. Remaining Base Cost */}
-                  <td className="p-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 font-medium">
+                  <td className="p-3 text-right font-mono text-slate-700 dark:text-slate-300">
                     {formatBr(row.baseCost)}
                   </td>
 
-                  {/* 5. Factor (Pn) */}
-                  <td className="p-3 text-center font-mono tabular-nums font-bold">
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-slate-700 dark:text-slate-200">
-                        {row.pnFactor.toFixed(4)}
-                      </span>
-                      <span className="text-[9px] font-sans font-normal text-slate-400">
-                        {row.paSourceTag}
-                      </span>
-                    </div>
-                  </td>
+                  {tableViewMode === 'detailed' && (
+                    <td className="p-3 text-center font-mono text-slate-700 dark:text-slate-200">
+                      <span>{row.pnFactor.toFixed(4)}</span>
+                      <span className="text-[9px] text-slate-400 block font-sans">{row.paSourceTag}</span>
+                    </td>
+                  )}
 
-                  {/* 6. Forecasted Price Adjustment */}
-                  <td className="p-3 text-right font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400">
+                  <td className="p-3 text-right font-mono font-semibold text-rose-600 dark:text-rose-400">
                     +{formatBr(row.paAdder)}
+                    {tableViewMode === 'summary' && (
+                      <span className="text-[9.5px] font-normal text-slate-400 block">
+                        Pn {row.pnFactor.toFixed(3)}
+                      </span>
+                    )}
                   </td>
 
-                  {/* 7. Total Estimated Outlay incl. PA */}
-                  <td className="p-3 text-right font-mono tabular-nums font-black text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm">
+                  <td className="p-3 text-right font-mono font-black text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm">
                     {formatBr(row.escalatedCost)}
                   </td>
 
-                  {/* 8. Projected Budget Variance */}
-                  <td className="p-3 text-right font-mono tabular-nums">
-                    <div className="flex flex-col items-end gap-0.5">
-                      <span
-                        className={`font-bold ${
-                          row.budgetVarianceType === 'gap'
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : row.budgetVarianceType === 'surplus'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {formatBr(row.budgetVarianceAbs)}
-                      </span>
-                      <span
-                        className={`text-[9px] font-sans font-semibold ${
-                          row.budgetVarianceType === 'gap'
-                            ? 'text-rose-500 dark:text-rose-400'
-                            : row.budgetVarianceType === 'surplus'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        {row.budgetVarianceType === 'gap'
-                          ? 'Funding Gap'
+                  <td className="p-3 text-right font-mono">
+                    <span
+                      className={`font-bold ${
+                        row.budgetVarianceType === 'gap'
+                          ? 'text-rose-600 dark:text-rose-400'
                           : row.budgetVarianceType === 'surplus'
-                          ? 'Surplus'
-                          : 'On Plan'}
-                      </span>
-                    </div>
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {formatBr(row.budgetVarianceAbs)}
+                    </span>
+                    <span className="text-[9.5px] font-sans block text-slate-500 dark:text-slate-400">
+                      {row.budgetVarianceType === 'gap' ? 'Funding Gap' : row.budgetVarianceType === 'surplus' ? 'Surplus' : 'On Plan'}
+                    </span>
                   </td>
 
-                  {/* 9. Cumulative Remaining Outlay */}
-                  <td className="p-3 text-right font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
-                    {formatBr(row.cumulativeEscalated)}
-                  </td>
-
-                  {/* 10. Remaining Balance Liability */}
-                  <td className="p-3 text-right font-mono tabular-nums font-semibold text-slate-500 dark:text-slate-400">
-                    {formatBr(row.balanceRemaining)}
-                  </td>
+                  {tableViewMode === 'detailed' && (
+                    <>
+                      <td className="p-3 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                        {formatBr(row.cumulativeEscalated)}
+                      </td>
+                      <td className="p-3 text-right font-mono text-slate-500 dark:text-slate-400">
+                        {formatBr(row.balanceRemaining)}
+                      </td>
+                    </>
+                  )}
                 </tr>
               );
             })}
           </tbody>
 
-          {/* Summary Footer */}
-          <tfoot className="bg-slate-100 dark:bg-slate-850 font-black text-xs border-t-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums">
-            <tr className="bg-indigo-50/70 dark:bg-indigo-950/30">
-              <td className="p-3 uppercase text-indigo-900 dark:text-indigo-200" colSpan={2}>
-                Total Forecast — Remaining Works ({firstForecastEfy} &ndash; {lastForecastEfy})
+          <tfoot className="bg-indigo-50/70 dark:bg-indigo-950/30 font-black text-xs border-t-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums">
+            <tr>
+              <td className="p-3 uppercase text-indigo-900 dark:text-indigo-200" colSpan={tableViewMode === 'detailed' ? 2 : 1}>
+                Total Forecast ({firstForecastEfy}–{lastForecastEfy})
               </td>
-              <td className="p-3 text-center font-mono tabular-nums text-amber-700 dark:text-amber-400">
+              <td className="p-3 text-center font-mono text-amber-700 dark:text-amber-400">
                 {totalRemainingPlanPct.toFixed(1)}%
               </td>
-              <td className="p-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-100">{formatBr(totalBaseForecast)}</td>
-              <td className="p-3 text-center font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
-                Avg {avgFuturePn.toFixed(4)}
+              <td className="p-3 text-right font-mono text-slate-800 dark:text-slate-100">
+                {formatBr(totalBaseForecast)}
               </td>
-              <td className="p-3 text-right font-mono tabular-nums text-rose-600 dark:text-rose-400">+{formatBr(totalFuturePaAdder)}</td>
-              <td className="p-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400 text-sm">{formatBr(totalProjectedEscalated)}</td>
-              <td className="p-3 text-right font-mono tabular-nums">
-                <div className="flex flex-col items-end">
-                  <span
-                    className={
-                      netPortfolioVarianceType === 'gap'
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : netPortfolioVarianceType === 'surplus'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }
-                  >
-                    {formatBr(netPortfolioVarianceAbs)}
-                  </span>
-                  <span className="text-[9px] font-sans font-semibold text-slate-500 dark:text-slate-400">
-                    {netPortfolioVarianceType === 'gap'
-                      ? 'Net Funding Gap'
+              {tableViewMode === 'detailed' && (
+                <td className="p-3 text-center font-mono text-indigo-700 dark:text-indigo-300">
+                  Avg {avgFuturePn.toFixed(4)}
+                </td>
+              )}
+              <td className="p-3 text-right font-mono text-rose-600 dark:text-rose-400">
+                +{formatBr(totalFuturePaAdder)}
+              </td>
+              <td className="p-3 text-right font-mono text-emerald-600 dark:text-emerald-400 text-sm">
+                {formatBr(totalProjectedEscalated)}
+              </td>
+              <td className="p-3 text-right font-mono">
+                <span
+                  className={
+                    netPortfolioVarianceType === 'gap'
+                      ? 'text-rose-600 dark:text-rose-400'
                       : netPortfolioVarianceType === 'surplus'
-                      ? 'Net Surplus'
-                      : 'On Plan'}
-                  </span>
-                </div>
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }
+                >
+                  {formatBr(netPortfolioVarianceAbs)}
+                </span>
+                <span className="text-[9.5px] font-sans font-semibold text-slate-500 dark:text-slate-400 block">
+                  {netPortfolioVarianceType === 'gap' ? 'Net Gap' : netPortfolioVarianceType === 'surplus' ? 'Net Surplus' : 'On Plan'}
+                </span>
               </td>
-              <td className="p-3 text-right font-mono tabular-nums text-indigo-600 dark:text-indigo-400 text-sm">{formatBr(totalProjectedEscalated)}</td>
-              <td className="p-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">Br. 0.00</td>
+              {tableViewMode === 'detailed' && (
+                <>
+                  <td className="p-3 text-right font-mono text-indigo-600 dark:text-indigo-400 text-sm">
+                    {formatBr(totalProjectedEscalated)}
+                  </td>
+                  <td className="p-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                    Br. 0.00
+                  </td>
+                </>
+              )}
             </tr>
           </tfoot>
         </table>
       </div>
 
-      {/* Statutory Compliance & FIDIC Sub-Clause 13.8 Audit Governance Card */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-        {/* Methodological Guidance */}
-        <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-1.5">
-          <div className="font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
-            <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-            <span>Remaining Works Plan &amp; EFY Methodology:</span>
-          </div>
-          <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-            Remaining % is always <strong>100% &minus; Monthly Cumulative Actual at {actualRefMonthLabel} ({actualAtCurrentMonth.toFixed(1)}%) = {remainingPct.toFixed(1)}%</strong> (<strong>{formatBr(remainingBalance)}</strong>), planned across <strong>{firstForecastEfy}</strong> through <strong>{lastForecastEfy}</strong>. Whenever Monthly Plan &gt; Actual for the reporting month, the shortfall (+Plan &minus; Actual) is added as additional budget on Current EFY; whenever Actual &gt; Plan, the surplus is subtracted from the EFY budget. Price Adjustment compounds via <strong>Pn = P0 &times; (1 + r)^t</strong> using Financial Data baseline <strong>P0 = {basePaFactor.toFixed(4)}</strong> and increment rate <strong>r = {(annualInflation * 100).toFixed(2)}% p.a.</strong>
-          </p>
+      {/* Compact Single-Line Governance & Methodology Footnote */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-1.5">
+          <Scale className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          <span>
+            <strong>PPA 20% Cap:</strong> Lifetime PA {formatBr(totalLifetimePa)} ({ppaThresholdRatio.toFixed(1)}% of contract) ·{' '}
+            <strong className={isPpaCompliant ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+              {isPpaCompliant ? 'Compliant' : 'Exceeds 20% Cap'}
+            </strong>
+          </span>
         </div>
-
-        {/* Statutory PPA 20% Variance Guardrail */}
-        <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700/60 space-y-1.5">
-          <div className="font-bold flex items-center justify-between text-slate-900 dark:text-white">
-            <div className="flex items-center gap-1.5">
-              <Scale className="w-4 h-4 text-amber-500 shrink-0" />
-              <span>Ethiopian PPA 20% Statutory Cap Check:</span>
-            </div>
-            <span
-              className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full ${
-                isPpaCompliant
-                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40'
-                  : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/40'
-              }`}
-            >
-              {isPpaCompliant ? 'Compliant' : 'Warning'}
-            </span>
-          </div>
-          <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-            Combined Price Adjustment (Certified PA to-date {formatBr(financialPa.totalPa)} + Forecasted PA on remaining works {formatBr(totalFuturePaAdder)}) equals <strong className="text-slate-900 dark:text-white font-mono">{formatBr(totalLifetimePa)}</strong>, representing <strong className={isPpaCompliant ? 'text-emerald-600 dark:text-emerald-400 font-mono' : 'text-rose-600 dark:text-rose-400 font-mono'}>{ppaThresholdRatio.toFixed(2)}%</strong> of Accepted Contract Amount ({formatBr(BAC)}).
-          </p>
+        <div className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+          Pn = P0 &times; (1 + r)^t · P0={basePaFactor.toFixed(4)} · r={(annualInflation * 100).toFixed(2)}%
         </div>
       </div>
     </div>

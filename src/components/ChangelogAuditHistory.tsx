@@ -16,6 +16,7 @@ import {
   Download
 } from 'lucide-react';
 import { HistoryItem } from '../types';
+import { sanitizeHistoryItem } from '../lib/projectAuditDiff';
 
 interface ChangelogAuditHistoryProps {
   history: HistoryItem[];
@@ -43,26 +44,32 @@ export default function ChangelogAuditHistory({
   // Pagination or items limit
   const [displayLimit, setDisplayLimit] = useState(50);
 
+  // Sanitize all history items (including legacy records) so raw JSON blobs never display
+  const sanitizedHistory = useMemo(
+    () => (history || []).map(item => sanitizeHistoryItem(item)),
+    [history]
+  );
+
   // Extract unique sections and users for filter dropdowns
   const uniqueSections = useMemo(() => {
     const set = new Set<string>();
-    history.forEach(h => {
+    sanitizedHistory.forEach(h => {
       if (h.section) set.add(h.section);
     });
     return Array.from(set).sort();
-  }, [history]);
+  }, [sanitizedHistory]);
 
   const uniqueUsers = useMemo(() => {
     const set = new Set<string>();
-    history.forEach(h => {
+    sanitizedHistory.forEach(h => {
       if (h.user) set.add(h.user);
     });
     return Array.from(set).sort();
-  }, [history]);
+  }, [sanitizedHistory]);
 
   // Filter history items
   const filteredHistory = useMemo(() => {
-    return history.filter(item => {
+    return sanitizedHistory.filter(item => {
       // Section filter
       if (selectedSectionFilter !== 'ALL' && item.section !== selectedSectionFilter) {
         return false;
@@ -94,7 +101,7 @@ export default function ChangelogAuditHistory({
 
       return true;
     });
-  }, [history, selectedSectionFilter, selectedUserFilter, searchQuery]);
+  }, [sanitizedHistory, selectedSectionFilter, selectedUserFilter, searchQuery]);
 
   const toggleItemExpansion = (key: string) => {
     setExpandedItemIds(prev => ({

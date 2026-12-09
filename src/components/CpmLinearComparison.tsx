@@ -1,25 +1,14 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  GitMerge, 
-  TrendingUp, 
-  Clock, 
-  Activity, 
-  FileText, 
-  CheckCircle, 
-  AlertTriangle, 
-  Ruler, 
-  ShieldCheck, 
-  ArrowRight, 
-  Info, 
-  Layers, 
-  Network,
-  Scale,
-  ShieldAlert,
-  Award
+import {
+  CheckCircle,
+  AlertTriangle,
+  ShieldCheck,
+  ArrowRight,
+  Layers,
+  Network
 } from 'lucide-react';
-import { Project, WorkProgramActivity, formatAccounting, isProjectClosed } from '../types';
-import { calculateIpcMaturation } from '../lib/ipcCalculations';
+import { Project } from '../types';
 
 interface CpmLinearComparisonProps {
   project: Project;
@@ -239,50 +228,53 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
   ];
 
   return (
-    <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl shadow-sm text-xs p-5 space-y-5">
+    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl shadow-sm text-xs p-5 space-y-4">
       {/* Structural Methodology Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-700/60 pb-3">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/60 pb-3">
         <div>
-          <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
             <Layers className="w-4 h-4 text-emerald-500" />
-            Dual Perspective: CPM vs. Linear Scheduling Comparative Report
+            <span>CPM Schedule vs. Linear Pavement Synchronization</span>
           </h3>
-          <p className="text-[11px] text-slate-400 dark:text-slate-500">
-            Comparing **Logical Time-Critical Networks (CPM)** with **Continuous Physical Highway Elevational Progress (Linear)**.
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Compares logical CPM network paths with continuous physical highway layer execution.
           </p>
         </div>
 
         {/* View Toggle Panel */}
-        <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/50 p-1 rounded-xl border border-slate-105">
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
           <button
+            type="button"
             onClick={() => setActiveAnalysisMode('sync')}
-            className={`px-3 py-1 text-[11px] font-extrabold rounded-lg transition-all ${
+            className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
               activeAnalysisMode === 'sync'
-                ? 'bg-white dark:bg-slate-750 text-emerald-600 dark:text-emerald-400 shadow-3xs'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            📊 Layer Synchronization
+            Layer Sync
           </button>
           <button
+            type="button"
             onClick={() => setActiveAnalysisMode('stacking')}
-            className={`px-3 py-1 text-[11px] font-extrabold rounded-lg transition-all ${
+            className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
               activeAnalysisMode === 'stacking'
-                ? 'bg-white dark:bg-slate-750 text-emerald-600 dark:text-emerald-400 shadow-3xs'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            📦 Stacking Audit
+            Stacking Audit
           </button>
           <button
+            type="button"
             onClick={() => setActiveAnalysisMode('verdict')}
-            className={`px-3 py-1 text-[11px] font-extrabold rounded-lg transition-all ${
+            className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
               activeAnalysisMode === 'verdict'
-                ? 'bg-white dark:bg-slate-755 text-emerald-600 dark:text-emerald-400 shadow-3xs'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            🏛️ Synergy Verdict
+            Synergy Verdict
           </button>
         </div>
       </div>
@@ -438,19 +430,20 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                 >
                   <div className="mt-0.5">
                     {rpt.condition ? (
-                      <ShieldCheck className="w-4.5 h-4.5 text-emerald-500 shrink-0" />
+                      <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
                     ) : (
-                      <AlertTriangle className="w-4.5 h-4.5 text-rose-500 shrink-0 animate-bounce" />
+                      <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
                     )}
                   </div>
                   <div className="space-y-0.5 leading-snug">
-                    <span className="font-extrabold text-[11px] block text-slate-800 dark:text-zinc-150">{rpt.layerName} Audit</span>
-                    <p className="text-slate-500 dark:text-slate-350 leading-relaxed text-[10.5px]">
+                    <span className="font-bold text-[11px] block text-slate-800 dark:text-slate-100">{rpt.layerName} Audit</span>
+                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed text-[10.5px]">
                       {rpt.details}
                     </p>
-                    <div className="flex items-center gap-1.5 pt-1 text-[9px] uppercase tracking-wider font-bold">
-                      <span className={rpt.condition ? 'text-emerald-600 dark:text-emerald-450' : 'text-rose-600 dark:text-rose-450'}>
-                        {rpt.condition ? '✓ Layer Stacking Approved' : '✗ Structural Hazard Warning'}
+                    <div className="flex items-center gap-1.5 pt-1 text-[10px] uppercase tracking-wider font-bold">
+                      <span className={`inline-flex items-center gap-1 ${rpt.condition ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {rpt.condition ? <CheckCircle className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                        {rpt.condition ? 'Layer Stacking Approved' : 'Structural Sequence Warning'}
                       </span>
                     </div>
                   </div>
@@ -459,268 +452,28 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
             </div>
 
             {/* Core physical schematic visualization */}
-            <div className="bg-slate-50 dark:bg-slate-900 p-4 border border-slate-105 rounded-xl space-y-2.5">
-              <span className="text-[10px] font-black uppercase text-slate-400 block tracking-wider">
-                Elevation Cross-Section Stacking Schematic (Spatial footprint ratio)
+            <div className="bg-slate-50 dark:bg-slate-900 p-4 border border-slate-200 dark:border-slate-700/60 rounded-xl space-y-2.5">
+              <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block tracking-wider">
+                Elevation Cross-Section Stacking Profile
               </span>
               <div className="space-y-1.5 pt-1">
                 {mappingTiers.map((tier) => (
                   <div key={tier.id} className="flex items-center gap-2 text-[10px]">
-                    <span className="w-28 text-slate-500 dark:text-slate-400 truncate font-bold text-right pr-2">{tier.label}:</span>
+                    <span className="w-28 text-slate-600 dark:text-slate-300 truncate font-bold text-right pr-2">{tier.label}:</span>
                     <div className="flex-1 h-3.5 bg-slate-200 dark:bg-slate-800 rounded-sm overflow-hidden border border-slate-300/30 relative">
                       <div 
                         className={`h-full bg-gradient-to-r ${tier.color} transition-all duration-500`}
                         style={{ width: `${tier.progress.pct}%` }}
                       />
-                      <span className="absolute inset-0 flex justify-end pr-2 text-[8px] font-bold text-white drop-shadow-md items-center font-mono">
+                      <span className="absolute inset-0 flex justify-end pr-2 text-[9px] font-bold text-white drop-shadow items-center font-mono tabular-nums">
                         {tier.progress.pct.toFixed(2)}%
                       </span>
                     </div>
                   </div>
                 ))}
               </div>
-              <p className="text-[9.5px] text-slate-400 leading-normal italic text-center pt-1.5">
-                * Correct structural envelope requires a wider spatial width at the bottom (Sub-Grade) tapering structurally up.
-              </p>
             </div>
 
-            {/* Unpaid Certified IPC Balances & FIDIC Consequences Report */}
-            {(() => {
-              const rate = project.usdExchangeRate !== undefined && project.usdExchangeRate > 0 ? project.usdExchangeRate : 57.50;
-              const defaultAnnualRate = project.annualInterestRate !== undefined && project.annualInterestRate > 0 ? project.annualInterestRate : 16.50;
-              const isUsdEnabled = project.enableUsdPayments !== undefined
-                ? Boolean(project.enableUsdPayments)
-                : Boolean(project.supervisionConsultant?.enableUsdPayments || (project.ipcTracker && project.ipcTracker.some(i => (i.certifiedUsd || 0) > 0 || (i.grossBillUsd || 0) > 0)));
-              
-              const ipcs = project.ipcTracker || [];
-              const now = new Date();
-              
-              let unpaidEtb = 0;
-              let unpaidUsd = 0;
-              let totalAccruedInterestEtb = 0;
-              let totalUnpaidIpcCount = 0;
-              let overdueIpcCount = 0;
-              let oldestUnpaidPaymentNo = '';
-              let oldestUnpaidDate = '';
-              let oldestDaysElapsed = 0;
-              let oldestOverdueDays = 0;
-
-              const isClosed = isProjectClosed(project.status);
-
-              ipcs.forEach(item => {
-                const mat = calculateIpcMaturation(item, defaultAnnualRate, rate, now, isUsdEnabled);
-                
-                if (!mat.isFullyPaid && !isClosed) {
-                  totalUnpaidIpcCount++;
-                  unpaidEtb += mat.unpaidCertifiedEtb;
-                  if (isUsdEnabled) {
-                    unpaidUsd += mat.unpaidCertifiedUsd;
-                  }
-                  
-                  if (mat.isOverdue) {
-                    overdueIpcCount++;
-                  }
-                  if (mat.accruedInterestEqvEtb > 0) {
-                    totalAccruedInterestEtb += mat.accruedInterestEqvEtb;
-                  }
-
-                  if (mat.submissionDate) {
-                    if (!oldestUnpaidDate || mat.submissionDate < oldestUnpaidDate) {
-                      oldestUnpaidDate = mat.submissionDate;
-                      oldestUnpaidPaymentNo = item.paymentNo;
-                      oldestDaysElapsed = mat.daysElapsed;
-                      oldestOverdueDays = mat.overdueDays;
-                    }
-                  }
-                }
-              });
-
-              const totalCertifiedUnpaidCombinedEtb = unpaidEtb + (isUsdEnabled ? (unpaidUsd * rate) : 0);
-              const BAC = project.revisedContractAmountEtb || project.contractAmountEtb || ((project.origAmount || 0) * 1_000_000) || 0;
-              const finalBacPct = BAC > 0 && totalCertifiedUnpaidCombinedEtb > 0 ? ((totalCertifiedUnpaidCombinedEtb / BAC) * 100).toFixed(2) : '0.00';
-
-              // Project-specific ROW calculation: Comparison between ROW Request By Contractor and ROW Obstruction free Section
-              const rowObstructionMetric = (project.rowMetrics || []).find(m => 
-                m.name === 'ROW Obstruction free Section' ||
-                m.name.toLowerCase().includes('obstruction free') || 
-                m.name.toLowerCase().includes('free section') ||
-                m.name.toLowerCase().includes('site possession') || 
-                m.name.toLowerCase().includes('row cleared')
-              );
-              const rowRequestedMetric = (project.rowMetrics || []).find(m => 
-                m.name === 'ROW Request By Contractor' ||
-                (m.name.toLowerCase().includes('row request') && m.name.toLowerCase().includes('contractor'))
-              );
-              const rowSectionVal = rowObstructionMetric 
-                ? (Number(rowObstructionMetric.value) || 0) 
-                : (project.lengthKm || 0);
-              const rowDenominator = (rowRequestedMetric && Number(rowRequestedMetric.value) > 0)
-                ? Number(rowRequestedMetric.value)
-                : (project.lengthKm || 0);
-              const calcRowClearPct = rowDenominator > 0 
-                ? Math.min(100, Math.max(0, (rowSectionVal / rowDenominator) * 100)) 
-                : 100;
-              const finalRowClearPct = calcRowClearPct.toFixed(2);
-
-              // Project-specific Cost Variation calculation
-              const origBAC = project.contractAmountEtb || ((project.origAmount || 0) * 1_000_000) || 0;
-              const revBAC = project.revisedContractAmountEtb || 0;
-              const hasVariation = revBAC > 0 && origBAC > 0 && revBAC !== origBAC;
-              const variationPct = hasVariation ? ((revBAC - origBAC) / origBAC) * 100 : 0;
-
-              return (
-                <div className="space-y-4 pt-2">
-                  <div className="bg-slate-50 dark:bg-slate-900/40 border border-slate-150 dark:border-slate-800 p-4 rounded-xl space-y-4 shadow-xs">
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-                      <div>
-                        <h3 className="font-extrabold text-sm text-slate-800 dark:text-zinc-150 flex items-center gap-2">
-                          <Scale className="w-4.5 h-4.5 text-emerald-500" />
-                          Unpaid Certified IPC Balances &amp; FIDIC Consequences Report
-                        </h3>
-                        <p className="text-[10px] text-slate-400 mt-0.5">
-                          Active cash-flow risk assessment dynamically derived from this project's Interim Payment Certificates (IPCs).
-                        </p>
-                      </div>
-                      {overdueIpcCount > 0 ? (
-                        <span className="self-start md:self-center px-2 py-0.5 rounded text-[9px] font-extrabold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 uppercase tracking-wider animate-pulse">
-                          ▲ High Cash Flow Vulnerability ({overdueIpcCount} Overdue IPC{overdueIpcCount > 1 ? 's' : ''})
-                        </span>
-                      ) : totalUnpaidIpcCount > 0 ? (
-                        <span className="self-start md:self-center px-2 py-0.5 rounded text-[9px] font-extrabold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 uppercase tracking-wider">
-                          ● Active Unpaid IPCs ({totalUnpaidIpcCount} within 56d window)
-                        </span>
-                      ) : (
-                        <span className="self-start md:self-center px-2 py-0.5 rounded text-[9px] font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 uppercase tracking-wider">
-                          ✓ Optimal Cash Flow (0 Overdue IPCs)
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Metrics Grid */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-100 dark:border-slate-700/50 shadow-2xs">
-                        <span className="text-[10px] font-bold text-slate-400 block uppercase font-mono tracking-wider">Unpaid ETB (Local Part)</span>
-                        <span className="text-sm font-black font-mono text-slate-800 dark:text-zinc-150 block mt-1">
-                          {formatAccounting(unpaidEtb, 'Br.')}
-                        </span>
-                        <span className={`text-[9px] font-medium block mt-0.5 ${unpaidEtb > 0 ? 'text-rose-500' : 'text-emerald-500'}`}>
-                          {unpaidEtb > 0 ? 'Subject to delayed payment financing charges' : 'No outstanding local currency balance'}
-                        </span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-100 dark:border-slate-700/50 shadow-2xs">
-                        <span className="text-[10px] font-bold text-slate-400 block uppercase font-mono tracking-wider">Unpaid USD (Foreign Part)</span>
-                        <span className="text-sm font-black font-mono text-slate-800 dark:text-zinc-150 block mt-1">
-                          {formatAccounting(unpaidUsd, '$')}
-                        </span>
-                        <span className="text-[9px] text-slate-400 block mt-0.5">
-                          {isUsdEnabled ? `${rate.toFixed(2)} exchange rate equivalent` : 'USD tracking not enabled for this project'}
-                        </span>
-                      </div>
-                      <div className={`bg-white dark:bg-slate-800 p-3 rounded-lg border shadow-2xs ${
-                        totalCertifiedUnpaidCombinedEtb > 0 
-                          ? 'border-rose-100 dark:border-rose-900/50 bg-rose-500/[0.01]' 
-                          : 'border-slate-100 dark:border-slate-700/50'
-                      }`}>
-                        <span className={`text-[10px] font-bold block uppercase font-mono tracking-wider ${
-                          totalCertifiedUnpaidCombinedEtb > 0 ? 'text-rose-500' : 'text-slate-400'
-                        }`}>Total Combined Unpaid (ETB)</span>
-                        <span className={`text-sm font-black font-mono block mt-1 ${
-                          totalCertifiedUnpaidCombinedEtb > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-800 dark:text-zinc-150'
-                        }`}>
-                          {formatAccounting(totalCertifiedUnpaidCombinedEtb, 'Br.')}
-                        </span>
-                        <span className="text-[9px] text-slate-400 block mt-0.5">
-                          {finalBacPct}% of total budget at completion (BAC)
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* FIDIC Legal & Operational Risks */}
-                    <div className="grid grid-cols-1 gap-3">
-                      <div className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-100 dark:border-slate-700/50 space-y-2">
-                        <h4 className="text-xs font-bold text-slate-700 dark:text-zinc-300 flex items-center gap-1.5 border-b pb-1">
-                          <Clock className="w-3.5 h-3.5 text-amber-500" />
-                          Overdue Status &amp; Sub-clause 14.8 Financial Charges
-                        </h4>
-                        <div className="space-y-1 text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
-                          {oldestUnpaidPaymentNo ? (
-                            <>
-                              <p>
-                                Oldest unpaid invoice: <strong>{oldestUnpaidPaymentNo}</strong>{oldestUnpaidDate ? <>, submitted on <strong>{oldestUnpaidDate}</strong>.</> : '.'}
-                              </p>
-                              <p>
-                                Under <strong>FIDIC Sub-clause 14.7</strong>, payment is due within <strong>56 days</strong> of submission.{' '}
-                                {oldestOverdueDays > 0 ? (
-                                  <>This invoice is currently <strong className="text-rose-600 dark:text-rose-400 font-extrabold">{oldestOverdueDays} days overdue</strong> (Day {oldestDaysElapsed}).</>
-                                ) : (
-                                  <>This invoice is currently active (<strong className="text-blue-600 dark:text-blue-400 font-bold">{oldestDaysElapsed}/56 days</strong> elapsed).</>
-                                )}
-                              </p>
-                            </>
-                          ) : (
-                            <p>
-                              All certified Interim Payment Certificates are currently paid in full. There are no outstanding overdue payment certificates against the Employer.
-                            </p>
-                          )}
-                          <p>
-                            <strong>Sub-clause 14.8 Financing Charges:</strong> Contractor is legally entitled to interest computed monthly at <strong>{defaultAnnualRate}%</strong> per annum ({isUsdEnabled ? `with foreign currency converted at ${rate.toFixed(2)} ETB/USD` : 'local currency'}).
-                          </p>
-                          <div className={`mt-1.5 p-1.5 rounded-lg border ${
-                            totalAccruedInterestEtb > 0 
-                              ? 'bg-amber-500/10 border-amber-500/20 text-amber-800 dark:text-amber-400' 
-                              : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-800 dark:text-emerald-400'
-                          }`}>
-                            <span className="font-bold">Projected Accrued Interest Penalty:</span>{' '}
-                            <span className="font-mono font-black">{formatAccounting(totalAccruedInterestEtb, 'Br.')}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Contractual Recommendations and warning cards */}
-                  <div className="grid grid-cols-1 gap-4">
-                    {/* Risk Assessment Column card */}
-                    <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 p-4 rounded-xl shadow-xs space-y-2.5">
-                      <div className="flex justify-between items-center border-b pb-1.5">
-                        <h3 className="font-extrabold text-sm text-slate-800 dark:text-zinc-150 flex items-center gap-1.5">
-                          <ShieldAlert className="w-4 h-4 text-rose-500" />
-                          Vulnerability Audit Report (EVM &amp; ROW)
-                        </h3>
-                        <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-900/50 text-slate-700 dark:text-slate-300 text-[9px] font-black uppercase rounded-lg">
-                          {project.fidicContractType ? project.fidicContractType.split(' ')[0] : 'FIDIC'} Book
-                        </span>
-                      </div>
-
-                      <div className="space-y-2 text-2xs leading-relaxed">
-                        <p>
-                          <strong>Cost Risk Variation:</strong> Status:{' '}
-                          <span className={`font-bold ${variationPct > 15 ? 'text-rose-500' : variationPct > 0 ? 'text-amber-500' : 'text-emerald-500'}`}>
-                            {hasVariation ? `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}% variation sum` : '0.00% (Within Baseline)'}
-                          </span>
-                          <br />
-                          {hasVariation && variationPct > 15 
-                            ? `HIGH CONTRACT VARIATION. Revised contract amount exceeds original baseline by over 15%, requiring executive authorization under Ethiopian Procurement Directives.`
-                            : hasVariation && variationPct > 0 
-                              ? `MODERATE VARIATION. Approved scope modifications remain within standard 15% limits, managed under FIDIC Clause 13.`
-                              : `LOW VULNERABILITY. Financial outlays conform to original contract pricing baseline.`}
-                        </p>
-                        <p>
-                          <strong>Right-Of-Way Impediments:</strong> Clearance status:{' '}
-                          <span className="text-blue-500 font-bold font-mono">
-                            {finalRowClearPct}% clear ({rowSectionVal.toFixed(2)} Km of {rowDenominator.toFixed(2)} Km {rowRequestedMetric && Number(rowRequestedMetric.value) > 0 ? 'requested' : 'total length'})
-                          </span>
-                          <br />
-                          {calcRowClearPct >= 100 
-                            ? 'Corridor possession is 100% unobstructed across the entire highway length.' 
-                            : `Ensure community representatives finalize compensation logs for remaining sections to prevent contractor idle-time claims under FIDIC Sub-Clause 2.1.`}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
           </motion.div>
         )}
 

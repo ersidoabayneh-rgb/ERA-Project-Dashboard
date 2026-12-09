@@ -3,7 +3,7 @@ import { Project, HistoryItem, HistoryChangeDetail, formatAccounting } from '../
 /**
  * Maps field keys to human-readable display labels for the audit changelog.
  */
-const FIELD_LABELS: Record<string, string> = {
+export const FIELD_LABELS: Record<string, string> = {
   name: 'Project Name',
   status: 'Project Lifecycle Status',
   contractor: 'Contractor',
@@ -39,18 +39,197 @@ const FIELD_LABELS: Record<string, string> = {
   quantities: 'Major Work Quantities & Accomplishments',
   linear: 'Main Road Linear Progress Diagram',
   linearSpur: 'Spur Road Linear Progress Diagram',
-  monthly: 'Monthly Progress Accomplishment History',
+  monthly: 'Monthly Accomplishment Progress Records',
   series: 'Contract Bill Series & Executed Quantities',
   supervisionConsultant: 'Supervision Consultant Agreement & Personnel',
   annual: 'Annual Physical & Financial Accomplishments',
+  payment: 'Financial Payment Breakdown',
   rowMetrics: 'Right of Way (ROW) Status & Metrics',
   rowCompensation: 'Right of Way Compensation Schedule',
   utilityCompensation: 'Utility Relocation & Compensation',
   risks: 'Risk Register & Mitigations',
   issues: 'Issue Management & Lessons Learned Log',
   documents: 'Project Documents & Dossier Attachments',
-  progressPlan: 'Progress Plan Baseline'
+  progressPlan: 'Progress Plan Baseline',
+  progressPlanLabels: 'Progress Plan Period Labels',
+  progressPlanHistory: 'Progress Comparison History Snapshots',
+  kpiMonthlyRecords: 'KPI Monthly Evaluation Records',
+  monthlyGradingRecords: 'Monthly Grading & Evaluation Ledger',
+  dailySiteLogs: 'Daily Site Logs',
+  dailyActivities: 'Daily Site Activities',
+  dlpDefects: 'Defect Liability Period (DLP) Register',
+  region: 'Regional State',
+  regions: 'Assigned Regional States',
+  regionLengths: 'Regional Length Allocation',
+  aiChatHistory: 'AI Assistant Chat History'
 };
+
+function isRawJsonString(str: string): boolean {
+  const t = str.trim();
+  if (!t) return false;
+  if (t.startsWith('{') || t.startsWith('[')) {
+    return t.includes('":') || t.length > 40;
+  }
+  return t.includes('{"') || t.includes('[{"') || (t.includes('":') && t.length > 100);
+}
+
+function summarizeRawJsonBlob(rawStr: string, fieldKey?: string): string {
+  const trimmed = rawStr.trim();
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return `${parsed.length} ${parsed.length === 1 ? 'record' : 'records'}`;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const count = Object.keys(parsed).length;
+      if (fieldKey === 'kpiMonthlyRecords') {
+        return `${count} monthly ${count === 1 ? 'record' : 'records'}`;
+      }
+      return `${count} ${count === 1 ? 'entry' : 'entries'}`;
+    }
+  } catch {
+    // Fallback if truncated or not strict JSON
+  }
+  return 'Updated record';
+}
+
+function splitTopLevelAuditSegments(text: string): string[] {
+  const segments: string[] = [];
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let inQuotes = false;
+  let escaped = false;
+  let start = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '{') braceDepth++;
+      else if (ch === '}' && braceDepth > 0) braceDepth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+      else if (ch === ';' && braceDepth === 0 && bracketDepth === 0) {
+        segments.push(text.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  segments.push(text.slice(start));
+  return segments;
+}
+
+function findTopLevelArrowIndex(text: string): number {
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let inQuotes = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '{') braceDepth++;
+      else if (ch === '}' && braceDepth > 0) braceDepth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+      else if (ch === '→' && braceDepth === 0 && bracketDepth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+export function sanitizeAuditDetailsText(details?: string, sectionName?: string): string {
+  if (!details || typeof details !== 'string') return '';
+  if (!isRawJsonString(details)) return details;
+
+  const segments = splitTopLevelAuditSegments(details);
+  const cleanedSegments: string[] = [];
+
+  segments.forEach(seg => {
+    const trimmedSeg = seg.trim();
+    if (!trimmedSeg) return;
+
+    if (!isRawJsonString(trimmedSeg)) {
+      cleanedSegments.push(trimmedSeg);
+      return;
+    }
+
+    const colonIdx = trimmedSeg.indexOf(':');
+    const rawKey = colonIdx > 0 && colonIdx < 60 ? trimmedSeg.slice(0, colonIdx).trim() : '';
+    const fieldLabel = (rawKey && FIELD_LABELS[rawKey]) || rawKey || sectionName || 'Project Records';
+
+    const arrowIdx = findTopLevelArrowIndex(trimmedSeg);
+    const targetPart = arrowIdx >= 0
+      ? trimmedSeg.slice(arrowIdx + 1).trim()
+      : (colonIdx >= 0 ? trimmedSeg.slice(colonIdx + 1).trim() : trimmedSeg);
+
+    let summarySuffix = '';
+    if (targetPart.startsWith('{') || targetPart.startsWith('[')) {
+      const countSummary = summarizeRawJsonBlob(targetPart, rawKey);
+      if (countSummary !== 'Updated record') {
+        summarySuffix = ` (${countSummary})`;
+      }
+    }
+
+    const sentence = `Updated ${fieldLabel}${summarySuffix}`;
+    if (!cleanedSegments.includes(sentence)) {
+      cleanedSegments.push(sentence);
+    }
+  });
+
+  return cleanedSegments.length > 0
+    ? cleanedSegments.join('; ')
+    : `Updated ${sectionName || 'Project Records'}`;
+}
+
+export function sanitizeHistoryItem(item: HistoryItem): HistoryItem {
+  const cleanDetails = sanitizeAuditDetailsText(item.details, item.section);
+  const cleanChanges = Array.isArray(item.changes)
+    ? item.changes.map(c => {
+        const mappedLabel = FIELD_LABELS[c.field] || (c.label ? FIELD_LABELS[c.label] || c.label : c.field);
+        const oldStr = c.oldVal !== undefined && c.oldVal !== null ? String(c.oldVal) : undefined;
+        const newStr = c.newVal !== undefined && c.newVal !== null ? String(c.newVal) : undefined;
+        return {
+          ...c,
+          label: mappedLabel,
+          oldVal: oldStr && isRawJsonString(oldStr) ? summarizeRawJsonBlob(oldStr, c.field) : c.oldVal,
+          newVal: newStr && isRawJsonString(newStr) ? summarizeRawJsonBlob(newStr, c.field) : c.newVal,
+          description: c.description ? sanitizeAuditDetailsText(c.description, mappedLabel) : c.description
+        };
+      })
+    : undefined;
+
+  return {
+    ...item,
+    details: cleanDetails,
+    changes: cleanChanges
+  };
+}
 
 function formatVal(val: any, fieldKey?: string): string {
   if (val === undefined || val === null) return 'None';
@@ -74,12 +253,19 @@ function formatVal(val: any, fieldKey?: string): string {
     return val.toLocaleString();
   }
   if (typeof val === 'string') {
+    if (isRawJsonString(val) || val.length > 80) {
+      return summarizeRawJsonBlob(val, fieldKey);
+    }
     return val.trim() === '' ? 'Empty' : val;
   }
   if (Array.isArray(val)) {
-    return `[${val.length} items]`;
+    return `${val.length} ${val.length === 1 ? 'record' : 'records'}`;
   }
-  return typeof val === 'object' ? JSON.stringify(val) : String(val);
+  if (typeof val === 'object') {
+    const count = Object.keys(val).length;
+    return `${count} ${count === 1 ? 'entry' : 'entries'}`;
+  }
+  return String(val);
 }
 
 /**
@@ -118,6 +304,49 @@ export function generateAuditChangeDetails(
     }
 
     const fieldLabel = FIELD_LABELS[key as string] || String(key);
+
+    if (key === 'kpiMonthlyRecords') {
+      const oldCount = oldVal && typeof oldVal === 'object' ? Object.keys(oldVal).length : 0;
+      const newCount = newVal && typeof newVal === 'object' ? Object.keys(newVal).length : 0;
+      const desc = `Updated KPI Monthly Evaluation Records (${newCount} monthly ${newCount === 1 ? 'record' : 'records'})`;
+      changes.push({
+        field: key,
+        label: fieldLabel,
+        oldVal: `${oldCount} monthly ${oldCount === 1 ? 'record' : 'records'}`,
+        newVal: `${newCount} monthly ${newCount === 1 ? 'record' : 'records'}`,
+        description: desc
+      });
+      summarySentences.push(desc);
+      return;
+    }
+
+    if (key === 'monthlyGradingRecords' && Array.isArray(newVal)) {
+      const oldLen = Array.isArray(oldVal) ? oldVal.length : 0;
+      const desc = `Updated Monthly Grading & Evaluation Ledger (${newVal.length} monthly ${newVal.length === 1 ? 'record' : 'records'})`;
+      changes.push({
+        field: key,
+        label: fieldLabel,
+        oldVal: `${oldLen} monthly ${oldLen === 1 ? 'record' : 'records'}`,
+        newVal: `${newVal.length} monthly ${newVal.length === 1 ? 'record' : 'records'}`,
+        description: desc
+      });
+      summarySentences.push(desc);
+      return;
+    }
+
+    if (key === 'progressPlanHistory' && Array.isArray(newVal)) {
+      const oldLen = Array.isArray(oldVal) ? oldVal.length : 0;
+      const desc = `Updated Progress Comparison History Snapshots (${newVal.length} ${newVal.length === 1 ? 'snapshot' : 'snapshots'})`;
+      changes.push({
+        field: key,
+        label: fieldLabel,
+        oldVal: `${oldLen} snapshots`,
+        newVal: `${newVal.length} snapshots`,
+        description: desc
+      });
+      summarySentences.push(desc);
+      return;
+    }
 
     // Specific formatting for complex array/object keys:
     if (key === 'ipcTracker' && Array.isArray(newVal)) {
@@ -287,6 +516,35 @@ export function generateAuditChangeDetails(
         label: fieldLabel,
         oldVal: `${(oldVal || []).length} items`,
         newVal: `${newVal.length} items`,
+        description: desc
+      });
+      summarySentences.push(desc);
+      return;
+    }
+
+    if (Array.isArray(newVal)) {
+      const oldLen = Array.isArray(oldVal) ? oldVal.length : 0;
+      const desc = `Updated ${fieldLabel} (${newVal.length} ${newVal.length === 1 ? 'record' : 'records'})`;
+      changes.push({
+        field: key as string,
+        label: fieldLabel,
+        oldVal: `${oldLen} ${oldLen === 1 ? 'record' : 'records'}`,
+        newVal: `${newVal.length} ${newVal.length === 1 ? 'record' : 'records'}`,
+        description: desc
+      });
+      summarySentences.push(desc);
+      return;
+    }
+
+    if (typeof newVal === 'object' && newVal !== null) {
+      const oldCount = oldVal && typeof oldVal === 'object' ? Object.keys(oldVal).length : 0;
+      const newCount = Object.keys(newVal).length;
+      const desc = `Updated ${fieldLabel} (${newCount} ${newCount === 1 ? 'entry' : 'entries'})`;
+      changes.push({
+        field: key as string,
+        label: fieldLabel,
+        oldVal: oldVal ? `${oldCount} ${oldCount === 1 ? 'entry' : 'entries'}` : 'None',
+        newVal: `${newCount} ${newCount === 1 ? 'entry' : 'entries'}`,
         description: desc
       });
       summarySentences.push(desc);
