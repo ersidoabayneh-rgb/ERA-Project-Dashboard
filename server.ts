@@ -55,6 +55,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'healthy',
     application: 'ERA ERP Management System',
+    websocket: true,
     timestamp: new Date().toISOString()
   });
 });
@@ -534,7 +535,7 @@ async function startServer() {
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

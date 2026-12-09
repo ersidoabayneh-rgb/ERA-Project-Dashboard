@@ -2053,13 +2053,28 @@ let isBatchSyncRunning = false;
     };
 
     let wsFailedAttempts = 0;
-    const initWebSocket = () => {
+    const initWebSocket = async () => {
       if (isDisposed || typeof window === 'undefined' || typeof window.WebSocket !== 'function') return;
       const host = window.location.hostname || '';
-      if (window.location.protocol === 'file:' || host.includes('github.io') || host.includes('gitlab.io')) return;
-      if (wsFailedAttempts >= 2) return;
+      if (
+        window.location.protocol === 'file:' ||
+        host.includes('github.io') ||
+        host.includes('gitlab.io') ||
+        host.startsWith('ais-pre-')
+      ) {
+        return;
+      }
+      if (wsFailedAttempts >= 1) return;
       if (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING)) return;
+
       try {
+        // Verify backend WebSocket capability before opening a socket (prevents console errors in static/HTTP-only previews)
+        const healthRes = await fetch('/api/health', { cache: 'no-store' });
+        const contentType = healthRes.headers.get('content-type') || '';
+        if (!healthRes.ok || !contentType.includes('application/json')) return;
+        const healthData = await healthRes.json();
+        if (!healthData?.websocket || isDisposed) return;
+
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/ws`;
         const nextSocket = new WebSocket(wsUrl);
@@ -2099,9 +2114,9 @@ let isBatchSyncRunning = false;
           if (wsSocket === nextSocket) wsSocket = null;
           if (globalWsRef.current === nextSocket) globalWsRef.current = null;
           if (isDisposed) return;
-          if (wsFailedAttempts < 2) {
+          if (wsFailedAttempts === 0) {
             if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
-            wsReconnectTimeout = setTimeout(initWebSocket, 5000);
+            wsReconnectTimeout = setTimeout(() => { void initWebSocket(); }, 5000);
           }
         };
       } catch {
@@ -2180,7 +2195,7 @@ let isBatchSyncRunning = false;
 
     try {
       // 0. Defer WebSocket startup slightly so React StrictMode double-mount cleanup cancels cleanly before opening
-      wsInitTimeout = setTimeout(initWebSocket, 150);
+      wsInitTimeout = setTimeout(() => { void initWebSocket(); }, 150);
 
       if (!isSyncSuspended()) {
         // 1. Listen for real-time deletions across all users and devices
@@ -3435,7 +3450,6 @@ let isBatchSyncRunning = false;
     const isDB = updatedProject.contractType === 'DB';
     const tc = (updatedProject.series || []).reduce((sum, item) => sum + (item.contractAmt || 0), 0);
     const teVal = (updatedProject.series || []).reduce((sum, item) => sum + (item.execAmt || 0), 0);
-    const totalSeriesSum = tc;
     const ps = updatedProject.provisionalSum || 0;
 
     let er = 0;
@@ -4061,7 +4075,7 @@ let isBatchSyncRunning = false;
   };
 
   return (
-    <div className={`min-h-screen text-slate-800 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300 relative ${themeSettings.wallpaper ? 'bg-slate-50/75 dark:bg-slate-900/80 backdrop-blur-xs' : 'bg-slate-50/50 dark:bg-slate-900/60'} pb-12`}>
+    <div className={`min-h-screen overflow-x-hidden text-slate-800 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300 relative ${themeSettings.wallpaper ? 'bg-slate-50/75 dark:bg-slate-900/80 backdrop-blur-xs' : 'bg-slate-50/50 dark:bg-slate-900/60'} pb-12`}>
       
       {/* Dynamic Style Injection for Theme Settings & custom color overrides */}
       {(() => {
@@ -4825,20 +4839,20 @@ let isBatchSyncRunning = false;
             )}
 
             {/* Contract Specifications Cards deck */}
-            <section className="bg-white dark:bg-slate-850 py-2 px-4 border border-slate-100 dark:border-slate-800 shadow-sm rounded-2xl grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs font-semibold text-slate-700 dark:text-slate-300 print:hidden">
-              <div className="py-1 px-1 border-r border-slate-100 dark:border-slate-800/80 flex flex-col justify-center">
+            <section className="bg-white dark:bg-slate-850 py-2.5 px-4 border border-slate-100 dark:border-slate-800 shadow-sm rounded-2xl grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs font-semibold text-slate-700 dark:text-slate-300 print:hidden">
+              <div className="py-1 px-1.5 border-r border-slate-100 dark:border-slate-800/80 flex flex-col justify-center">
                 <span className="text-[9px] text-slate-400 font-extrabold uppercase block tracking-wider mb-0.5">Original Contract Amount</span>
                 <span className="text-xs sm:text-sm font-black font-mono text-slate-800 dark:text-white leading-none">
                   <AnimatedCounter value={currentProject.origAmount * 1_000_000} prefix="Br. " />
                 </span>
               </div>
-              <div className="py-1 px-1 border-r border-slate-150 dark:border-slate-800/80 flex flex-col justify-center">
+              <div className="py-1 px-1.5 lg:border-r border-slate-150 dark:border-slate-800/80 flex flex-col justify-center">
                 <span className="text-[9px] text-slate-400 font-extrabold uppercase block tracking-wider mb-0.5">Revised Contract Amount</span>
                 <span className="text-xs sm:text-sm font-black font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/20 px-1.5 py-0.5 rounded leading-none w-fit">
                   <AnimatedCounter value={(currentProject.origAmount * 1_000_000) + (currentProject.variation || 0)} prefix="Br. " />
                 </span>
               </div>
-              <div className="py-1 px-1 border-r border-slate-150 dark:border-slate-800/80 flex flex-col justify-center">
+              <div className="py-1 px-1.5 border-r border-slate-150 dark:border-slate-800/80 flex flex-col justify-center">
                 <span className="text-[9px] text-slate-400 font-extrabold uppercase block tracking-wider mb-0.5">Commencement Date</span>
                 <span className="text-xs sm:text-sm font-black text-amber-600 dark:text-amber-500 leading-none">
                   {formatDateStr(currentProject.startDate)}

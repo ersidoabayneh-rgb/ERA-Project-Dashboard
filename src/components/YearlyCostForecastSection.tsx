@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   DollarSign, BarChart3, Sliders,
   Copy, Check, Download, Layers, Sparkles, RefreshCw, Info,
@@ -216,44 +216,64 @@ const HeaderTooltip: React.FC<HeaderTooltipProps> = ({
   methodologyNote,
   align = 'left'
 }) => {
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+
+  const handleOpen = () => {
+    if (!triggerRef.current || typeof window === 'undefined') return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const tooltipWidth = 300;
+    let left =
+      align === 'right'
+        ? rect.right - tooltipWidth
+        : align === 'center'
+        ? rect.left + rect.width / 2 - tooltipWidth / 2
+        : rect.left;
+    left = Math.max(12, Math.min(window.innerWidth - tooltipWidth - 12, left));
+    const top = Math.min(window.innerHeight - 190, rect.bottom + 8);
+    setCoords({ top, left });
+  };
+
   return (
     <div
-      className={`group relative inline-flex items-center gap-1 cursor-help select-none ${
+      ref={triggerRef}
+      onMouseEnter={handleOpen}
+      onMouseLeave={() => setCoords(null)}
+      onFocus={handleOpen}
+      onBlur={() => setCoords(null)}
+      tabIndex={0}
+      className={`group relative inline-flex items-center gap-1 cursor-help select-none outline-none ${
         align === 'right' ? 'justify-end w-full' : align === 'center' ? 'justify-center w-full' : 'justify-start'
       }`}
     >
-      <span className="truncate">{title}</span>
+      <span className="leading-tight">{title}</span>
       <Info className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 group-hover:text-amber-500 dark:group-hover:text-amber-300 transition-colors shrink-0" />
 
-      <div
-        className={`absolute top-full mt-2 hidden group-hover:block w-72 sm:w-80 p-3 bg-slate-900 dark:bg-slate-950 text-slate-100 text-left text-xs rounded-xl shadow-2xl border border-slate-700 dark:border-indigo-500/70 z-50 pointer-events-none backdrop-blur-md transition-all ${
-          align === 'right' ? 'right-0' : align === 'center' ? 'left-1/2 -translate-x-1/2' : 'left-0'
-        }`}
-      >
+      {coords && (
         <div
-          className={`absolute bottom-full -mb-1 border-4 border-transparent border-b-slate-900 dark:border-b-slate-950 ${
-            align === 'right' ? 'right-4' : align === 'center' ? 'left-1/2 -translate-x-1/2' : 'left-4'
-          }`}
-        />
-        <div className="flex items-center gap-1.5 font-bold text-amber-300 text-[10px] uppercase tracking-wider pb-1.5 border-b border-slate-800 dark:border-indigo-900/60">
-          <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
-          <span>{tooltipTitle}</span>
+          style={{ top: `${coords.top}px`, left: `${coords.left}px`, width: '300px' }}
+          className="fixed p-3 bg-slate-900 dark:bg-slate-950 text-slate-100 text-left text-xs rounded-xl shadow-2xl border border-slate-700 dark:border-indigo-500/70 z-50 pointer-events-none backdrop-blur-md"
+        >
+          <div className="flex items-center gap-1.5 font-bold text-amber-300 text-[10px] uppercase tracking-wider pb-1.5 border-b border-slate-800 dark:border-indigo-900/60">
+            <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
+            <span>{tooltipTitle}</span>
+          </div>
+          {formula && (
+            <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-slate-800 dark:bg-indigo-950/90 border border-slate-700 dark:border-indigo-700/60 font-mono text-emerald-400 dark:text-emerald-300 text-[11px] font-bold tracking-tight whitespace-normal break-words">
+              {formula}
+            </div>
+          )}
+          <p className="mt-1.5 text-[11px] text-slate-200 leading-relaxed font-normal whitespace-normal">
+            {explanation}
+          </p>
+          {methodologyNote && (
+            <div className="mt-2 pt-1.5 border-t border-slate-800 text-[10px] text-indigo-300 leading-tight whitespace-normal">
+              <strong className="text-indigo-200">Methodology: </strong>
+              {methodologyNote}
+            </div>
+          )}
         </div>
-        {formula && (
-          <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-slate-800 dark:bg-indigo-950/90 border border-slate-700 dark:border-indigo-700/60 font-mono text-emerald-400 dark:text-emerald-300 text-[11px] font-bold tracking-tight">
-            {formula}
-          </div>
-        )}
-        <p className="mt-1.5 text-[11px] text-slate-200 leading-relaxed font-normal whitespace-normal">
-          {explanation}
-        </p>
-        {methodologyNote && (
-          <div className="mt-2 pt-1.5 border-t border-slate-800 text-[10px] text-indigo-300 leading-tight whitespace-normal">
-            <strong className="text-indigo-200">Methodology: </strong>
-            {methodologyNote}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 };
@@ -2021,9 +2041,9 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
         <table className="w-full text-xs text-left border-collapse">
           <thead className="bg-slate-50 dark:bg-slate-900/80 text-[10px] uppercase font-mono font-bold text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
             <tr>
-              <th className="px-4 py-3.5 whitespace-nowrap">
+              <th className={tableViewMode === 'detailed' ? 'px-3 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'}>
                 <HeaderTooltip
-                  title={`Fiscal Period (${calendarView})`}
+                  title={`Period (${calendarView})`}
                   tooltipTitle="Ethiopian Fiscal Year Horizon"
                   formula="EFY N = Jul (N+7) to Jun (N+8)"
                   explanation={`Starts from Current EFY ${currentEfy} through completion EFY for remaining works only.`}
@@ -2032,9 +2052,9 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
               </th>
 
               {tableViewMode === 'detailed' && (
-                <th className="px-4 py-3.5 text-center whitespace-nowrap">
+                <th className="px-2.5 xl:px-3.5 py-3 text-center">
                   <HeaderTooltip
-                    title="Stage & Basis"
+                    title="Stage / Basis"
                     tooltipTitle="Remaining Works Schedule Basis"
                     explanation="Allocates unexecuted BOQ work across EFYs from the Monthly Cumulative Plan."
                     align="center"
@@ -2042,9 +2062,9 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 </th>
               )}
 
-              <th className="px-4 py-3.5 text-center whitespace-nowrap">
+              <th className={tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3 text-center' : 'px-3.5 lg:px-4 py-3.5 text-center'}>
                 <HeaderTooltip
-                  title="Work Share (%)"
+                  title="Share (%)"
                   tooltipTitle="Remaining Plan Percentage per EFY"
                   formula={`Total = 100% − Actual (${actualRefMonthLabel})`}
                   explanation={`Allocates the ${remainingPct.toFixed(1)}% remaining works across active and upcoming fiscal years.`}
@@ -2052,9 +2072,9 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 />
               </th>
 
-              <th className="px-4 py-3.5 text-right whitespace-nowrap">
+              <th className={tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3 text-right' : 'px-3.5 lg:px-4 py-3.5 text-right'}>
                 <HeaderTooltip
-                  title="Base Cost (ETB)"
+                  title="Base Cost"
                   tooltipTitle="Base Remaining Planned Allocation"
                   formula="Base = Contract × Remaining Share (%)"
                   explanation="Contract base portion allocated to this fiscal period before Price Adjustment."
@@ -2063,7 +2083,7 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
               </th>
 
               {tableViewMode === 'detailed' && (
-                <th className="px-4 py-3.5 text-center whitespace-nowrap">
+                <th className="px-2.5 xl:px-3.5 py-3 text-center">
                   <HeaderTooltip
                     title="Factor (Pn)"
                     tooltipTitle="FIDIC Sub-Clause 13.8 Escalation Factor"
@@ -2074,9 +2094,9 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 </th>
               )}
 
-              <th className="px-4 py-3.5 text-right whitespace-nowrap">
+              <th className={tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3 text-right' : 'px-3.5 lg:px-4 py-3.5 text-right'}>
                 <HeaderTooltip
-                  title="Forecasted PA"
+                  title="Forecast PA"
                   tooltipTitle="Projected Price Adjustment"
                   formula="PA = Base × (Pn − 1.0)"
                   explanation="Estimated Price Adjustment adder for this fiscal year."
@@ -2084,17 +2104,17 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 />
               </th>
 
-              <th className="px-4 py-3.5 text-right whitespace-nowrap">
+              <th className={tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3 text-right' : 'px-3.5 lg:px-4 py-3.5 text-right'}>
                 <HeaderTooltip
-                  title="Est. Outlay (incl. PA)"
-                  tooltipTitle="Total EFY Commitment"
+                  title="Est. Outlay"
+                  tooltipTitle="Total EFY Commitment (incl. PA)"
                   formula="Outlay = Base + PA"
                   explanation="Total projected disbursement for remaining works in this fiscal period."
                   align="right"
                 />
               </th>
 
-              <th className="px-4 py-3.5 text-right whitespace-nowrap">
+              <th className={tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3 text-right' : 'px-3.5 lg:px-4 py-3.5 text-right'}>
                 <HeaderTooltip
                   title="Variance"
                   tooltipTitle="Plan vs Projected Outlay Variance"
@@ -2106,18 +2126,18 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
               {tableViewMode === 'detailed' && (
                 <>
-                  <th className="px-4 py-3.5 text-right whitespace-nowrap">
+                  <th className="px-2.5 xl:px-3.5 py-3 text-right">
                     <HeaderTooltip
-                      title="Cumulative Outlay"
+                      title="Cumulative"
                       tooltipTitle="Progressive Remaining Cash Flow"
                       formula="Cumulative(t) = Σ Outlay(current..t)"
                       explanation="Running cumulative cash requirement through completion."
                       align="right"
                     />
                   </th>
-                  <th className="px-4 py-3.5 text-right whitespace-nowrap">
+                  <th className="px-2.5 xl:px-3.5 py-3 text-right">
                     <HeaderTooltip
-                      title="Remaining Balance"
+                      title="Rem. Balance"
                       tooltipTitle="Post-EFY Unexecuted Contract Balance"
                       formula="Balance(t) = Balance(t-1) − Base(t)"
                       explanation="Remaining unexecuted contract balance tapering to Br. 0.00."
@@ -2145,9 +2165,11 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                 ? 'bg-emerald-50/40 dark:bg-emerald-950/10 font-semibold text-slate-900 dark:text-slate-100'
                 : 'hover:bg-slate-50/80 dark:hover:bg-slate-700/30 transition text-slate-800 dark:text-slate-200';
 
+              const cellPad = tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5';
+
               return (
                 <tr key={`rem-efy-${row.efyYear}-${rIdx}`} className={rowClass}>
-                  <td className="px-4 py-3.5 align-middle whitespace-nowrap">
+                  <td className={`${tableViewMode === 'detailed' ? 'px-3 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle whitespace-nowrap`}>
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-bold text-slate-900 dark:text-white">
                         {calendarView === 'EFY' ? row.efy : row.periodLabel}
@@ -2162,16 +2184,16 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                   </td>
 
                   {tableViewMode === 'detailed' && (
-                    <td className="px-4 py-3.5 align-middle text-center text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    <td className={`${cellPad} align-middle text-center text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap`}>
                       {row.basisType === 'plan' ? 'Monthly Plan' : `${row.activeMonthsInEfy}m Horizon`}
                     </td>
                   )}
 
-                  <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap">
+                  <td className={`${cellPad} align-middle text-center font-mono whitespace-nowrap`}>
                     <span className="text-amber-700 dark:text-amber-400 font-bold text-xs">
                       {row.remainingPlanPct.toFixed(1)}%
                     </span>
-                    <div className="w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto mt-1.5 overflow-hidden">
+                    <div className="w-16 lg:w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto mt-1.5 overflow-hidden">
                       <div
                         className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
                         style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
@@ -2179,18 +2201,18 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     </div>
                   </td>
 
-                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-slate-700 dark:text-slate-300">
+                  <td className={`${cellPad} align-middle text-right font-mono whitespace-nowrap text-slate-700 dark:text-slate-300`}>
                     {formatBr(row.baseCost)}
                   </td>
 
                   {tableViewMode === 'detailed' && (
-                    <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap text-slate-700 dark:text-slate-200">
+                    <td className={`${cellPad} align-middle text-center font-mono whitespace-nowrap text-slate-700 dark:text-slate-200`}>
                       <span>{row.pnFactor.toFixed(4)}</span>
                       <span className="text-[9.5px] text-slate-400 block font-sans mt-0.5">{row.paSourceTag}</span>
                     </td>
                   )}
 
-                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap font-semibold text-rose-600 dark:text-rose-400">
+                  <td className={`${cellPad} align-middle text-right font-mono whitespace-nowrap font-semibold text-rose-600 dark:text-rose-400`}>
                     +{formatBr(row.paAdder)}
                     {tableViewMode === 'summary' && (
                       <span className="text-[10px] font-normal text-slate-400 block mt-0.5">
@@ -2199,11 +2221,11 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     )}
                   </td>
 
-                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap font-black text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm">
+                  <td className={`${cellPad} align-middle text-right font-mono whitespace-nowrap font-black text-emerald-600 dark:text-emerald-400 text-xs lg:text-sm`}>
                     {formatBr(row.escalatedCost)}
                   </td>
 
-                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap">
+                  <td className={`${cellPad} align-middle text-right font-mono whitespace-nowrap`}>
                     <span
                       className={`font-bold ${
                         row.budgetVarianceType === 'gap'
@@ -2222,10 +2244,10 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
                   {tableViewMode === 'detailed' && (
                     <>
-                      <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap font-bold text-indigo-600 dark:text-indigo-400">
+                      <td className={`${cellPad} align-middle text-right font-mono whitespace-nowrap font-bold text-indigo-600 dark:text-indigo-400`}>
                         {formatBr(row.cumulativeEscalated)}
                       </td>
-                      <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-slate-500 dark:text-slate-400">
+                      <td className={`${cellPad} align-middle text-right font-mono whitespace-nowrap text-slate-500 dark:text-slate-400`}>
                         {formatBr(row.balanceRemaining)}
                       </td>
                     </>
@@ -2237,27 +2259,30 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
 
           <tfoot className="bg-indigo-50/70 dark:bg-indigo-950/30 font-black text-xs border-t-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white tabular-nums">
             <tr>
-              <td className="px-4 py-3.5 align-middle uppercase text-indigo-900 dark:text-indigo-200 whitespace-nowrap" colSpan={tableViewMode === 'detailed' ? 2 : 1}>
-                Total Forecast ({firstForecastEfy}–{lastForecastEfy})
+              <td
+                className={`${tableViewMode === 'detailed' ? 'px-3 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle uppercase text-indigo-900 dark:text-indigo-200 whitespace-nowrap`}
+                colSpan={tableViewMode === 'detailed' ? 2 : 1}
+              >
+                Total ({firstForecastEfy}–{lastForecastEfy})
               </td>
-              <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap text-amber-700 dark:text-amber-400">
+              <td className={`${tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle text-center font-mono whitespace-nowrap text-amber-700 dark:text-amber-400`}>
                 {totalRemainingPlanPct.toFixed(1)}%
               </td>
-              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-slate-800 dark:text-slate-100">
+              <td className={`${tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle text-right font-mono whitespace-nowrap text-slate-800 dark:text-slate-100`}>
                 {formatBr(totalBaseForecast)}
               </td>
               {tableViewMode === 'detailed' && (
-                <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap text-indigo-700 dark:text-indigo-300">
+                <td className="px-2.5 xl:px-3.5 py-3 align-middle text-center font-mono whitespace-nowrap text-indigo-700 dark:text-indigo-300">
                   Avg {avgFuturePn.toFixed(4)}
                 </td>
               )}
-              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-rose-600 dark:text-rose-400">
+              <td className={`${tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle text-right font-mono whitespace-nowrap text-rose-600 dark:text-rose-400`}>
                 +{formatBr(totalFuturePaAdder)}
               </td>
-              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400 text-sm">
+              <td className={`${tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400 text-xs lg:text-sm`}>
                 {formatBr(totalProjectedEscalated)}
               </td>
-              <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap">
+              <td className={`${tableViewMode === 'detailed' ? 'px-2.5 xl:px-3.5 py-3' : 'px-3.5 lg:px-4 py-3.5'} align-middle text-right font-mono whitespace-nowrap`}>
                 <span
                   className={
                     netPortfolioVarianceType === 'gap'
@@ -2275,10 +2300,10 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
               </td>
               {tableViewMode === 'detailed' && (
                 <>
-                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-indigo-600 dark:text-indigo-400 text-sm">
+                  <td className="px-2.5 xl:px-3.5 py-3 align-middle text-right font-mono whitespace-nowrap text-indigo-600 dark:text-indigo-400 text-xs lg:text-sm">
                     {formatBr(totalProjectedEscalated)}
                   </td>
-                  <td className="px-4 py-3.5 align-middle text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400">
+                  <td className="px-2.5 xl:px-3.5 py-3 align-middle text-right font-mono whitespace-nowrap text-emerald-600 dark:text-emerald-400">
                     Br. 0.00
                   </td>
                 </>

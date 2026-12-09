@@ -266,7 +266,7 @@ export default function ChangelogAuditHistory({
                     <button
                       type="button"
                       onClick={handleToggleAllItems}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-lg transition-colors flex items-center gap-1 shadow-2xs"
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-lg transition-colors flex items-center gap-1 shadow-xs"
                       title={allExpanded ? "Collapse all detailed field changes" : "Expand all detailed field changes"}
                     >
                       <ChevronsUpDown className="w-3.5 h-3.5" />
@@ -279,7 +279,7 @@ export default function ChangelogAuditHistory({
                     <button
                       type="button"
                       onClick={exportChangelogCsv}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-lg transition-colors flex items-center gap-1 shadow-2xs"
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-lg transition-colors flex items-center gap-1 shadow-xs"
                       title="Export Changelog to CSV"
                     >
                       <Download className="w-3.5 h-3.5 text-blue-500" />

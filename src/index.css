@@ -26,6 +26,14 @@
   --primary-color: #2563eb;
 }
 
+.scroller-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scroller-none::-webkit-scrollbar {
+  display: none;
+}
+
 .dark {
   --bg-app: #0f172a;
   --bg-card: #1e293b;
