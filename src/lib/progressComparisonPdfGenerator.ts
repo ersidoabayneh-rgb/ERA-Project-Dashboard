@@ -9,6 +9,7 @@ import {
 } from './pdfReportEngine';
 import { formatPdfDate } from './dateUtils';
 import { sortProgressPlanHistoryDescending } from './monthlySync';
+import { canonicalizeMilestoneQuarter } from '../components/PortfolioMilestonePeriodSelector';
 
 export interface ProgressComparisonPdfOptions {
   project: Project;
@@ -28,8 +29,8 @@ export function generateProgressComparisonPdf(options: ProgressComparisonPdfOpti
   const currentUser = options.currentUser;
   const activePlan = options.activePlan;
   const monthLabel = options.monthLabel;
-  const quarterLabel = options.quarterLabel;
   const efyLabel = options.efyLabel;
+  const quarterLabel = canonicalizeMilestoneQuarter(options.quarterLabel, monthLabel, efyLabel);
   const historyList = sortProgressPlanHistoryDescending(options.historyList);
   const includeHistoryTable = options.includeHistoryTable ?? true;
   const includeVerificationStamps = options.includeVerificationStamps ?? true;
@@ -199,7 +200,7 @@ export function generateProgressComparisonPdf(options: ProgressComparisonPdfOpti
       const hActTot = clampTodate(h.actualTodate || 0);
       return {
         period: h.monthLabel,
-        subperiod: `${h.quarterLabel || 'Q1'} | ${h.efyLabel}`,
+        subperiod: `${canonicalizeMilestoneQuarter(h.quarterLabel, h.monthLabel, h.efyLabel)} | ${h.efyLabel}`,
         contractor: `${h.contractorMonth.toFixed(2)} Km  (Tot: ${hContrTot.toFixed(1)} Km)`,
         era: `${h.eraMonth.toFixed(2)} Km  (Tot: ${hEraTot.toFixed(1)} Km)`,
         actual: `${h.actualMonth.toFixed(2)} Km  (Tot: ${hActTot.toFixed(1)} Km)`,

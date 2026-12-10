@@ -47,6 +47,7 @@ import {
 import {
   getCanonicalProgressPlanMonthKey,
   parseMonthKey,
+  parseProgressPlanMonthRank,
   sortProgressPlanHistoryDescending,
   sortProgressPlanHistoryWithOrder
 } from '../lib/monthlySync';
@@ -58,8 +59,75 @@ import {
 } from '../lib/efyPlanSync';
 import { generateProgressComparisonPdf } from '../lib/progressComparisonPdfGenerator';
 import { getCredentialSignatures } from '../lib/pdfReportEngine';
+import {
+  canonicalizeMilestoneEfy,
+  canonicalizeMilestoneQuarter,
+  formatThreeMonthEfyQuarter
+} from './PortfolioMilestonePeriodSelector';
 
 export { sortProgressPlanHistoryDescending, sortProgressPlanHistoryWithOrder };
+
+function buildEfyQuarterOptions(
+  monthStr?: string,
+  efyStr?: string,
+  currentQuarterStr?: string
+): string[] {
+  const resolvedEfy = canonicalizeMilestoneEfy(efyStr, monthStr);
+  const efyNum = parseInt(resolvedEfy, 10);
+  const baseEfy = !isNaN(efyNum) && efyNum >= 1900 && efyNum <= 2100 ? efyNum : 2017;
+  const yr1 = baseEfy + 7;
+  const yr2 = yr1 + 1;
+  const standardQuarters = [
+    `July ${yr1}-September ${yr1}`,
+    `October ${yr1}-December ${yr1}`,
+    `January ${yr2}-March ${yr2}`,
+    `April ${yr2}-June ${yr2}`
+  ];
+  const canonicalCurrent = canonicalizeMilestoneQuarter(currentQuarterStr, monthStr, efyStr);
+  if (canonicalCurrent && !standardQuarters.includes(canonicalCurrent)) {
+    return [canonicalCurrent, ...standardQuarters];
+  }
+  return standardQuarters;
+}
+
+function resolvePeriodOnMonthInput(
+  nextMonth: string,
+  currentEfy: string
+): { quarterLabel: string; efyLabel: string } | null {
+  if (!/\d/.test(nextMonth)) return null;
+  const rank = parseProgressPlanMonthRank(nextMonth, currentEfy);
+  if (rank <= 0) return null;
+  const totalMonths = Math.floor(rank / 100) - 1;
+  const gregYear = Math.floor(totalMonths / 12);
+  const gregMonthIdx = totalMonths % 12;
+  if (gregYear < 1900 || gregYear > 2100 || gregMonthIdx < 0 || gregMonthIdx >= 12) return null;
+  const efyNum = gregMonthIdx >= 6 ? gregYear - 7 : gregYear - 8;
+  const usesEfyPrefix = /^\s*efy\b/i.test(currentEfy) || !currentEfy.trim();
+  return {
+    quarterLabel: formatThreeMonthEfyQuarter(gregYear, gregMonthIdx),
+    efyLabel: usesEfyPrefix ? `EFY ${efyNum}` : String(efyNum)
+  };
+}
+
+function resolveQuarterOnEfyInput(newEfy: string, currentQuarter: string): string | null {
+  const efyMatch = newEfy.match(/\b((?:19|20)\d{2})\b/);
+  if (!efyMatch) return null;
+  const efyNum = parseInt(efyMatch[1], 10);
+  if (isNaN(efyNum) || efyNum < 1900 || efyNum > 2100) return null;
+  const yr1 = efyNum + 7;
+  const yr2 = yr1 + 1;
+  const lower = currentQuarter.toLowerCase();
+  if (lower.includes('october') || lower.includes('december')) {
+    return `October ${yr1}-December ${yr1}`;
+  }
+  if (lower.includes('january') || lower.includes('march')) {
+    return `January ${yr2}-March ${yr2}`;
+  }
+  if (lower.includes('april') || lower.includes('june')) {
+    return `April ${yr2}-June ${yr2}`;
+  }
+  return `July ${yr1}-September ${yr1}`;
+}
 
 export const getPreviousPeriodSuggestion = (
   existingList: ProgressPlanHistoryItem[], 
@@ -106,11 +174,14 @@ export const getPreviousPeriodSuggestion = (
   const prevMonthName = months[mIdx];
   const shortYear = String(y).slice(-2);
   const prevMonthLabel = `${prevMonthName} '${shortYear}`;
+  const prevQuarterLabel = formatThreeMonthEfyQuarter(y, mIdx);
+  const prevEfyNum = mIdx >= 6 ? y - 7 : y - 8;
+  const usesEfyPrefix = /^\s*efy\b/i.test(activeEfy) || !activeEfy.trim();
   
   return {
     monthLabel: prevMonthLabel,
-    quarterLabel: activeQuarter,
-    efyLabel: activeEfy
+    quarterLabel: prevQuarterLabel || canonicalizeMilestoneQuarter(activeQuarter, prevMonthLabel, activeEfy),
+    efyLabel: usesEfyPrefix ? `EFY ${prevEfyNum}` : String(prevEfyNum)
   };
 };
 
@@ -150,8 +221,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   // Active comparison labels
   const initialMonthLabel = project.progressPlanLabels?.monthLabel || "Sep '24";
-  const initialQuarterLabel = project.progressPlanLabels?.quarterLabel || "July 2024-September 2024";
   const initialEfyLabel = project.progressPlanLabels?.efyLabel || "EFY 2017";
+  const initialQuarterLabel = canonicalizeMilestoneQuarter(
+    project.progressPlanLabels?.quarterLabel,
+    initialMonthLabel,
+    initialEfyLabel
+  );
 
   const [monthLabel, setMonthLabel] = useState<string>(initialMonthLabel);
   const [quarterLabel, setQuarterLabel] = useState<string>(initialQuarterLabel);
@@ -223,9 +298,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     });
     if (lastExternalSyncRef.current === sig) return;
     lastExternalSyncRef.current = sig;
-    setMonthLabel(project.progressPlanLabels?.monthLabel || "Sep '24");
-    setQuarterLabel(project.progressPlanLabels?.quarterLabel || "July 2024-September 2024");
-    setEfyLabel(project.progressPlanLabels?.efyLabel || "EFY 2017");
+    const nextMonthLabel = project.progressPlanLabels?.monthLabel || "Sep '24";
+    const nextEfyLabel = project.progressPlanLabels?.efyLabel || "EFY 2017";
+    setMonthLabel(nextMonthLabel);
+    setQuarterLabel(
+      canonicalizeMilestoneQuarter(
+        project.progressPlanLabels?.quarterLabel,
+        nextMonthLabel,
+        nextEfyLabel
+      )
+    );
+    setEfyLabel(nextEfyLabel);
     setActivePlan(initialPlan);
   }, [project.id, project.progressPlanLabels, project.progressPlan, initialPlan]);
 
@@ -354,15 +437,29 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
 
 
+  const displayQuarterLabel = useMemo(
+    () => canonicalizeMilestoneQuarter(quarterLabel, monthLabel, efyLabel),
+    [quarterLabel, monthLabel, efyLabel]
+  );
+
+  const activeQuarterOptions = useMemo(
+    () => buildEfyQuarterOptions(monthLabel, efyLabel, displayQuarterLabel),
+    [monthLabel, efyLabel, displayQuarterLabel]
+  );
+
   // Filtered History List
   const filteredHistoryList = useMemo(() => {
     if (!historySearchQuery.trim()) return historyList;
     const q = historySearchQuery.trim().toLowerCase();
-    return historyList.filter(h => 
-      (h.monthLabel && h.monthLabel.toLowerCase().includes(q)) ||
-      (h.quarterLabel && h.quarterLabel.toLowerCase().includes(q)) ||
-      (h.efyLabel && h.efyLabel.toLowerCase().includes(q))
-    );
+    return historyList.filter(h => {
+      const canonicalQ = canonicalizeMilestoneQuarter(h.quarterLabel, h.monthLabel, h.efyLabel).toLowerCase();
+      return (
+        (h.monthLabel && h.monthLabel.toLowerCase().includes(q)) ||
+        (h.quarterLabel && h.quarterLabel.toLowerCase().includes(q)) ||
+        canonicalQ.includes(q) ||
+        (h.efyLabel && h.efyLabel.toLowerCase().includes(q))
+      );
+    });
   }, [historyList, historySearchQuery]);
 
   // Handle PDF Export
@@ -374,7 +471,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         currentUser,
         activePlan,
         monthLabel,
-        quarterLabel,
+        quarterLabel: displayQuarterLabel,
         efyLabel,
         historyList,
         includeHistoryTable: includeHistoryInPdf,
@@ -505,7 +602,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     const newSnapshot: ProgressPlanHistoryItem = {
       id: resolvedId,
       monthLabel,
-      quarterLabel,
+      quarterLabel: displayQuarterLabel,
       efyLabel,
       contractorMonth: cappedPlan.contractor.month,
       contractorQuarter: cappedPlan.contractor.quarter,
@@ -545,7 +642,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
     const updates: Partial<Project> = {
       progressPlan: cappedPlan,
-      progressPlanLabels: { monthLabel, quarterLabel, efyLabel },
+      progressPlanLabels: { monthLabel, quarterLabel: displayQuarterLabel, efyLabel },
       progressPlanHistory: updatedHistory,
       physicalProgress: calculatedPhysicalProgress
     };
@@ -600,7 +697,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       : project.physicalProgress;
     const updates: Partial<Project> = {
       progressPlan: mergedPlan,
-      progressPlanLabels: { monthLabel, quarterLabel, efyLabel },
+      progressPlanLabels: { monthLabel, quarterLabel: displayQuarterLabel, efyLabel },
       ...(mergedPlan.actual.todate !== activePlan.actual.todate ? { physicalProgress: syncedPhysicalProgress } : {})
     };
 
@@ -794,7 +891,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   // Open Edit Modal
   const handleOpenEditModal = (item: ProgressPlanHistoryItem, e: React.MouseEvent) => {
     e.stopPropagation();
-    setEditingItem({ ...item });
+    setEditingItem({
+      ...item,
+      quarterLabel: canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)
+    });
     setModalMode('edit');
     setIsModalOpen(true);
   };
@@ -882,6 +982,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
     const updatedItem: ProgressPlanHistoryItem = {
       ...editingItem,
+      quarterLabel: canonicalizeMilestoneQuarter(
+        editingItem.quarterLabel,
+        editingItem.monthLabel,
+        editingItem.efyLabel
+      ),
       id: existingSameMonth?.id || editingItem.id,
       contractorTodate: cappedContractorTodate,
       eraTodate: cappedEraTodate,
@@ -963,7 +1068,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     const headers = [
       'Category',
       `Current Month (${monthLabel}) [Km]`,
-      `Current Quarter (${quarterLabel}) [Km]`,
+      `Current Quarter (${displayQuarterLabel}) [Km]`,
       `Current EFY (${efyLabel}) [Km]`,
       'Cumulative To Date [Km]',
       'Cumulative Progress [%]'
@@ -1151,7 +1256,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               type="text"
               value={monthLabel}
               disabled={isActiveMonthLocked}
-              onChange={(e) => setMonthLabel(e.target.value)}
+              onChange={(e) => {
+                const nextMonth = e.target.value;
+                setMonthLabel(nextMonth);
+                const resolved = resolvePeriodOnMonthInput(nextMonth, efyLabel);
+                if (resolved) {
+                  setQuarterLabel(resolved.quarterLabel);
+                  setEfyLabel(resolved.efyLabel);
+                }
+              }}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
                 isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
               }`}
@@ -1160,16 +1273,18 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-500 uppercase text-[11px] whitespace-nowrap">Quarter:</span>
-            <input
-              type="text"
-              value={quarterLabel}
+            <select
+              value={displayQuarterLabel}
               disabled={isActiveMonthLocked}
-              onChange={(e) => setQuarterLabel(e.target.value)}
+              onChange={(e) => setQuarterLabel(canonicalizeMilestoneQuarter(e.target.value, undefined, efyLabel))}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800 cursor-pointer'
               }`}
-              placeholder="e.g. July 2024-September 2024"
-            />
+            >
+              {activeQuarterOptions.map(qOpt => (
+                <option key={qOpt} value={qOpt}>{qOpt}</option>
+              ))}
+            </select>
           </div>
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-500 uppercase text-[11px] whitespace-nowrap">EFY:</span>
@@ -1177,7 +1292,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               type="text"
               value={efyLabel}
               disabled={isActiveMonthLocked}
-              onChange={(e) => setEfyLabel(e.target.value)}
+              onChange={(e) => {
+                const nextEfy = e.target.value;
+                setEfyLabel(nextEfy);
+                const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, displayQuarterLabel);
+                if (shiftedQuarter) {
+                  setQuarterLabel(shiftedQuarter);
+                }
+              }}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
                 isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
               }`}
@@ -1289,7 +1411,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </th>
                 <th className="p-4 text-center">
                   <div>Current Quarter</div>
-                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{quarterLabel}</div>
+                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{displayQuarterLabel}</div>
                   <div className="text-[9px] text-slate-500 dark:text-slate-400 font-semibold normal-case mt-0.5">
                     Up to {linkedEfy.slot.gregorianMonthLabel}
                   </div>
@@ -1643,7 +1765,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <div className="bg-slate-50 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-100 dark:border-slate-800">
               <div className="text-[10px] font-bold text-slate-400 uppercase">Selected Period</div>
               <div className="text-sm font-black text-slate-850 dark:text-slate-100 mt-0.5">{monthLabel}</div>
-              <div className="text-[11px] text-slate-500 font-medium">{quarterLabel} | {efyLabel}</div>
+              <div className="text-[11px] text-slate-500 font-medium">{displayQuarterLabel} | {efyLabel}</div>
             </div>
 
             {/* Lock Status & Quick Action in Left Panel */}
@@ -1847,7 +1969,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   const newItem: ProgressPlanHistoryItem = {
                     id: snapshotId,
                     monthLabel: monthLabel,
-                    quarterLabel: quarterLabel,
+                    quarterLabel: displayQuarterLabel,
                     efyLabel: efyLabel,
                     contractorMonth: activePlan.contractor.month,
                     contractorQuarter: activePlan.contractor.quarter,
@@ -1971,7 +2093,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       onClick={() => {
                         setSelectedArchivedKey(item.id);
                         setMonthLabel(item.monthLabel);
-                        if (item.quarterLabel) setQuarterLabel(item.quarterLabel);
+                        setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
                         if (item.efyLabel) setEfyLabel(item.efyLabel);
                         setActivePlan({
                           contractor: {
@@ -2027,7 +2149,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           )}
                         </div>
                         <div className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">
-                          {item.quarterLabel || 'Q1'} | {item.efyLabel}
+                          {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)} | {item.efyLabel}
                         </div>
 
                         <div className="mt-3 space-y-1 text-[11px]">
@@ -2141,7 +2263,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       onClick={() => {
                         setSelectedArchivedKey(item.id);
                         setMonthLabel(item.monthLabel);
-                        if (item.quarterLabel) setQuarterLabel(item.quarterLabel);
+                        setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
                         if (item.efyLabel) setEfyLabel(item.efyLabel);
                         setActivePlan({
                           contractor: {
@@ -2196,8 +2318,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="hidden sm:block text-[11px] text-slate-500 max-w-44 truncate">
-                          {item.quarterLabel || 'Q1'}
+                        <div className="hidden sm:block text-[11px] text-slate-500 max-w-52 truncate">
+                          {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)}
                         </div>
                       </div>
 
@@ -2491,7 +2613,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     type="text"
                     value={editingItem.monthLabel}
                     disabled={editingItem.isLocked}
-                    onChange={(e) => setEditingItem({ ...editingItem, monthLabel: e.target.value })}
+                    onChange={(e) => {
+                      const nextMonth = e.target.value;
+                      const resolved = resolvePeriodOnMonthInput(nextMonth, editingItem.efyLabel);
+                      setEditingItem({
+                        ...editingItem,
+                        monthLabel: nextMonth,
+                        ...(resolved ? { quarterLabel: resolved.quarterLabel, efyLabel: resolved.efyLabel } : {})
+                      });
+                    }}
                     placeholder="e.g. Aug '24"
                     className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
                       editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
@@ -2500,16 +2630,37 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Quarter Label</label>
-                  <input
-                    type="text"
-                    value={editingItem.quarterLabel || ''}
-                    disabled={editingItem.isLocked}
-                    onChange={(e) => setEditingItem({ ...editingItem, quarterLabel: e.target.value })}
-                    placeholder="e.g. July 2024-September 2024"
-                    className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
-                    }`}
-                  />
+                  {(() => {
+                    const modalQuarterValue = canonicalizeMilestoneQuarter(
+                      editingItem.quarterLabel,
+                      editingItem.monthLabel,
+                      editingItem.efyLabel
+                    );
+                    const modalQuarterOptions = buildEfyQuarterOptions(
+                      editingItem.monthLabel,
+                      editingItem.efyLabel,
+                      modalQuarterValue
+                    );
+                    return (
+                      <select
+                        value={modalQuarterValue}
+                        disabled={editingItem.isLocked}
+                        onChange={(e) =>
+                          setEditingItem({
+                            ...editingItem,
+                            quarterLabel: canonicalizeMilestoneQuarter(e.target.value, undefined, editingItem.efyLabel)
+                          })
+                        }
+                        className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
+                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800 cursor-pointer'
+                        }`}
+                      >
+                        {modalQuarterOptions.map(qOpt => (
+                          <option key={qOpt} value={qOpt}>{qOpt}</option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">EFY Label</label>
@@ -2517,7 +2668,20 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     type="text"
                     value={editingItem.efyLabel}
                     disabled={editingItem.isLocked}
-                    onChange={(e) => setEditingItem({ ...editingItem, efyLabel: e.target.value })}
+                    onChange={(e) => {
+                      const nextEfy = e.target.value;
+                      const currentModalQ = canonicalizeMilestoneQuarter(
+                        editingItem.quarterLabel,
+                        editingItem.monthLabel,
+                        editingItem.efyLabel
+                      );
+                      const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, currentModalQ);
+                      setEditingItem({
+                        ...editingItem,
+                        efyLabel: nextEfy,
+                        ...(shiftedQuarter ? { quarterLabel: shiftedQuarter } : {})
+                      });
+                    }}
                     placeholder="e.g. EFY 2017"
                     className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
                       editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
@@ -2533,6 +2697,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
                 );
                 if (!clash) return null;
+                const clashQuarter = canonicalizeMilestoneQuarter(clash.quarterLabel, clash.monthLabel, clash.efyLabel);
                 return (
                   <div
                     className={`text-[11px] font-bold px-3 py-1.5 rounded-xl border flex items-center gap-2 ${
@@ -2544,8 +2709,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {clash.isLocked
-                        ? `Locked record already exists for "${clash.monthLabel}" (${clash.quarterLabel || 'Q1'}). Only one record per month is allowed and it cannot be overwritten while locked.`
-                        : `Record for "${clash.monthLabel}" (${clash.quarterLabel || 'Q1'}) already exists — saving will update this single monthly record (no duplicate Quarter entry will be kept).`}
+                        ? `Locked record already exists for "${clash.monthLabel}" (${clashQuarter}). Only one record per month is allowed and it cannot be overwritten while locked.`
+                        : `Record for "${clash.monthLabel}" (${clashQuarter}) already exists — saving will update this single monthly record (no duplicate Quarter entry will be kept).`}
                     </span>
                   </div>
                 );

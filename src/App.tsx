@@ -383,6 +383,7 @@ import AiAssistantChat from './components/AiAssistantChat';
 import UserGuideManualModal from './components/UserGuideManualModal';
 import ThemeCustomizerModal from './components/ThemeCustomizerModal';
 import { UserProfileModal } from './components/UserProfileModal';
+import { PageNavigationTabsBar } from './components/PageNavigationTabsBar';
 import { 
   getCurrentDeviceId, 
   ensureUserSignInRecords, 
@@ -6291,9 +6292,11 @@ let isBatchSyncRunning = false;
             })()}
 
             {/* Navigation Tabs Bar */}
-            <div className="flex items-center gap-1 overflow-x-auto scroller-none py-1 border-b border-slate-200 dark:border-slate-800 text-xs font-bold font-mono print:hidden">
-              {[
-                { id: 'dash', label: '📊 Dashboard' },
+            <PageNavigationTabsBar
+              activeTab={activeTab}
+              onSelectTab={setActiveTab}
+              tabs={[
+                { id: 'dash', label: '📊 Dashboard', badgeCount: totalUserPendingApprovals.length },
                 { id: 'seriesEditor', label: '📋 Financial Data' },
                 { id: 'issueLog', label: '🚩 Issue Log' },
                 { id: 'dailyActivities', label: '🚜 Daily Activities' },
@@ -6316,27 +6319,8 @@ let isBatchSyncRunning = false;
                 { id: 'documentation', label: '📁 Documentation' },
                 { id: 'history', label: '📜 History' },
                 { id: 'settings', label: '⚙️ Settings' }
-              ]
-                .filter((tab) => canUserViewPage(currentUserObj, tab.id))
-                .map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-2 rounded-xl transition duration-150 whitespace-nowrap relative ${
-                    activeTab === tab.id
-                      ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-sm'
-                      : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500'
-                  }`}
-                >
-                  {tab.label}
-                  {tab.id === 'dash' && totalUserPendingApprovals.length > 0 && (
-                    <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black w-4 h-4 rounded-full flex items-center justify-center animate-pulse">
-                      {totalUserPendingApprovals.length}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
+              ].filter((tab) => canUserViewPage(currentUserObj, tab.id))}
+            />
 
             {/* Tab Views Swappers */}
             <div className={`tab-page-container ${activeTab !== 'dash' && activeTab !== 'history' ? 'unified-page-containers' : ''} ${activeTab === 'dash' ? "space-y-0" : "space-y-4"}`}>

@@ -50,7 +50,6 @@ import {
   Scale,
   BarChart3,
   Calendar,
-  CalendarClock,
   CalendarRange,
   Copy,
   ArrowUpRight,
@@ -75,6 +74,14 @@ import {
 import { Project, User, formatAccounting, isProjectClosed, ContractorScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, ConsultantScoringWeights, DEFAULT_CONSULTANT_SCORING_WEIGHTS, CustomScoringCriterion, SupervisionConsultantInfo, ProgressPlan, ProgressPlanHistoryItem, ConsultantInvoice } from '../types';
 import { getProgressHealth, getHealthBadgeClass } from '../lib/healthUtils';
 import { sortProgressPlanHistoryDescending } from './DashboardView';
+import { getCanonicalProgressPlanMonthKey, parseProgressPlanMonthRank } from '../lib/monthlySync';
+import {
+  PortfolioMilestonePeriodSelector,
+  isGenericMilestonePeriod,
+  canonicalizeMilestoneMonth,
+  canonicalizeMilestoneQuarter,
+  canonicalizeMilestoneEfy,
+} from './PortfolioMilestonePeriodSelector';
 import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
 import { QtyItem } from '../types';
 import { calculateIpcMaturation } from '../lib/ipcCalculations';
@@ -7942,81 +7949,69 @@ export default function GroupReportGenerator({
     physicalProgress?: number;
   }
 
-  // Check if a period label is generic (like "Current Month", "Current Quarter", "Current EFY", "Current", etc.)
-  const isGenericPeriod = (str?: string): boolean => {
-    if (!str || typeof str !== 'string') return true;
-    const lower = str.trim().toLowerCase();
-    return (
-      lower === 'current month' ||
-      lower === 'current quarter' ||
-      lower === 'current efy' ||
-      lower === 'current' ||
-      lower === 'month' ||
-      lower === 'quarter' ||
-      lower === 'efy' ||
-      lower === 'active' ||
-      lower === 'live' ||
-      lower === 'default'
-    );
-  };
+  const isGenericPeriod = isGenericMilestonePeriod;
+  const canonicalizeMonthLabel = canonicalizeMilestoneMonth;
+  const canonicalizeEfyLabel = canonicalizeMilestoneEfy;
+  const canonicalizeQuarterLabel = canonicalizeMilestoneQuarter;
 
-  // Helper to resolve the exact month name (e.g. "Sep '24" or "Aug 2026")
+  // Helper to resolve the exact month name (e.g. "September 2026")
   const resolveExactMonth = (proj?: Project | null, rawMonth?: string): string => {
-    if (rawMonth && !isGenericPeriod(rawMonth)) return rawMonth;
-    if (proj?.progressPlanLabels?.monthLabel && !isGenericPeriod(proj.progressPlanLabels.monthLabel)) {
-      return proj.progressPlanLabels.monthLabel;
-    }
-    if (proj?.progressPlanHistory && proj.progressPlanHistory.length > 0) {
-      const validHist = proj.progressPlanHistory.find(h => h.monthLabel && !isGenericPeriod(h.monthLabel));
-      if (validHist?.monthLabel) return validHist.monthLabel;
-    }
-    if (projects && projects.length > 0) {
-      const otherProj = projects.find(p => p.progressPlanLabels?.monthLabel && !isGenericPeriod(p.progressPlanLabels.monthLabel));
-      if (otherProj?.progressPlanLabels?.monthLabel) return otherProj.progressPlanLabels.monthLabel;
-    }
-    return "Sep '24";
+    const candidate =
+      (rawMonth && !isGenericPeriod(rawMonth) && rawMonth) ||
+      (proj?.progressPlanLabels?.monthLabel && !isGenericPeriod(proj.progressPlanLabels.monthLabel) && proj.progressPlanLabels.monthLabel) ||
+      (proj?.progressPlanHistory?.find(h => h.monthLabel && !isGenericPeriod(h.monthLabel))?.monthLabel) ||
+      (projects?.find(p => p.progressPlanLabels?.monthLabel && !isGenericPeriod(p.progressPlanLabels.monthLabel))?.progressPlanLabels?.monthLabel) ||
+      "September 2024";
+    return canonicalizeMonthLabel(candidate, proj?.progressPlanLabels?.efyLabel) || "September 2024";
   };
 
-  // Helper to resolve the exact quarter name (e.g. 'July 2024-September 2024')
+  // Helper to resolve the exact 3-month July-June EFY quarter name (e.g. 'July 2026-September 2026')
   const resolveExactQuarter = (proj?: Project | null, rawQuarter?: string, exactMonth?: string): string => {
-    if (rawQuarter && !isGenericPeriod(rawQuarter)) return rawQuarter;
-    if (proj?.progressPlanLabels?.quarterLabel && !isGenericPeriod(proj.progressPlanLabels.quarterLabel)) {
-      return proj.progressPlanLabels.quarterLabel;
-    }
-    if (proj?.progressPlanHistory && proj.progressPlanHistory.length > 0) {
-      const validHist = proj.progressPlanHistory.find(h => h.quarterLabel && !isGenericPeriod(h.quarterLabel));
-      if (validHist?.quarterLabel) return validHist.quarterLabel;
-    }
-    return "July 2024-September 2024";
+    const candidate =
+      (rawQuarter && !isGenericPeriod(rawQuarter) && rawQuarter) ||
+      (proj?.progressPlanLabels?.quarterLabel && !isGenericPeriod(proj.progressPlanLabels.quarterLabel) && proj.progressPlanLabels.quarterLabel) ||
+      (proj?.progressPlanHistory?.find(h => h.quarterLabel && !isGenericPeriod(h.quarterLabel))?.quarterLabel) ||
+      '';
+    return canonicalizeQuarterLabel(candidate, exactMonth, proj?.progressPlanLabels?.efyLabel);
   };
 
   // Helper to resolve the exact EFY (e.g. '2017' or '2018')
   const resolveExactEfy = (proj?: Project | null, rawEfy?: string, exactMonth?: string): string => {
-    if (rawEfy && !isGenericPeriod(rawEfy)) {
-      return rawEfy.replace(/^efy\s*/i, '').trim();
-    }
-    if (proj?.progressPlanLabels?.efyLabel && !isGenericPeriod(proj.progressPlanLabels.efyLabel)) {
-      return proj.progressPlanLabels.efyLabel.replace(/^efy\s*/i, '').trim();
-    }
-    if (proj?.progressPlanHistory && proj.progressPlanHistory.length > 0) {
-      const validHist = proj.progressPlanHistory.find(h => h.efyLabel && !isGenericPeriod(h.efyLabel));
-      if (validHist?.efyLabel) return validHist.efyLabel.replace(/^efy\s*/i, '').trim();
-    }
-    if (projects && projects.length > 0) {
-      const otherProj = projects.find(p => p.progressPlanLabels?.efyLabel && !isGenericPeriod(p.progressPlanLabels.efyLabel));
-      if (otherProj?.progressPlanLabels?.efyLabel) return otherProj.progressPlanLabels.efyLabel.replace(/^efy\s*/i, '').trim();
-    }
-    return '2017';
+    const candidate =
+      (rawEfy && !isGenericPeriod(rawEfy) && rawEfy) ||
+      (proj?.progressPlanLabels?.efyLabel && !isGenericPeriod(proj.progressPlanLabels.efyLabel) && proj.progressPlanLabels.efyLabel) ||
+      (proj?.progressPlanHistory?.find(h => h.efyLabel && !isGenericPeriod(h.efyLabel))?.efyLabel) ||
+      (projects?.find(p => p.progressPlanLabels?.efyLabel && !isGenericPeriod(p.progressPlanLabels.efyLabel))?.progressPlanLabels?.efyLabel) ||
+      '';
+    return canonicalizeEfyLabel(candidate, exactMonth);
   };
 
   const availableMilestones = useMemo<MilestonePeriodOption[]>(() => {
     if (!activeComparisonProject) return [];
     const list: MilestonePeriodOption[] = [];
+    const seenMonthKeys = new Set<string>();
+
+    const pushUniqueMilestone = (item: MilestonePeriodOption) => {
+      const cMonth = canonicalizeMonthLabel(item.monthLabel, item.efyLabel) || item.monthLabel.trim();
+      const cEfy = canonicalizeEfyLabel(item.efyLabel, cMonth);
+      const cQuarter = canonicalizeQuarterLabel(item.quarterLabel, cMonth, cEfy);
+      const canonicalKey = getCanonicalProgressPlanMonthKey(cMonth, cEfy, item.key);
+
+      if (seenMonthKeys.has(canonicalKey)) return;
+      seenMonthKeys.add(canonicalKey);
+
+      list.push({
+        ...item,
+        monthLabel: cMonth,
+        quarterLabel: cQuarter,
+        efyLabel: cEfy
+      });
+    };
 
     // 1. Live Workspace Milestone (Directly reflects active progressPlan & progressPlanLabels from Progress Comparisons page)
-    const liveMonthLabel = activeComparisonProject.progressPlanLabels?.monthLabel || "Sep '24";
-    const liveQuarterLabel = activeComparisonProject.progressPlanLabels?.quarterLabel || "July 2024-September 2024";
-    const liveEfyLabel = (activeComparisonProject.progressPlanLabels?.efyLabel || "EFY 2017").replace(/^efy\s*/i, '').trim();
+    const liveMonthLabel = resolveExactMonth(activeComparisonProject, activeComparisonProject.progressPlanLabels?.monthLabel);
+    const liveEfyLabel = resolveExactEfy(activeComparisonProject, activeComparisonProject.progressPlanLabels?.efyLabel, liveMonthLabel);
+    const liveQuarterLabel = resolveExactQuarter(activeComparisonProject, activeComparisonProject.progressPlanLabels?.quarterLabel, liveMonthLabel);
 
     const livePlan = activeComparisonProject.progressPlan || {
       contractor: { month: 1.20, quarter: 3.70, efy: 7.87, todate: 85.12 },
@@ -8024,7 +8019,7 @@ export default function GroupReportGenerator({
       actual: { month: 2.28, quarter: 3.73, efy: 4.80, todate: 27.29 }
     };
 
-    list.push({
+    pushUniqueMilestone({
       key: 'LIVE_CURRENT',
       monthLabel: liveMonthLabel,
       quarterLabel: liveQuarterLabel,
@@ -8053,15 +8048,16 @@ export default function GroupReportGenerator({
         : activeComparisonProject.physicalProgress
     });
 
-    // 2. Archived progressPlanHistory from active project
+    // 2. Archived progressPlanHistory from active project (deduplicated by canonical month)
     if (activeComparisonProject.progressPlanHistory && activeComparisonProject.progressPlanHistory.length > 0) {
       const sortedHistory = sortProgressPlanHistoryDescending(activeComparisonProject.progressPlanHistory);
       sortedHistory.forEach(h => {
+        if (!h.monthLabel || isGenericPeriod(h.monthLabel)) return;
         const key = h.id || `hist_${(h.monthLabel || '').replace(/\s+/g, '_')}`;
-        const hMonth = h.monthLabel || liveMonthLabel;
-        const hQuarter = h.quarterLabel || liveQuarterLabel;
-        const hEfy = (h.efyLabel || liveEfyLabel).replace(/^efy\s*/i, '').trim();
-        list.push({
+        const hMonth = canonicalizeMonthLabel(h.monthLabel, h.efyLabel) || h.monthLabel;
+        const hEfy = canonicalizeEfyLabel(h.efyLabel || liveEfyLabel, hMonth);
+        const hQuarter = canonicalizeQuarterLabel(h.quarterLabel, hMonth, hEfy);
+        pushUniqueMilestone({
           key,
           monthLabel: hMonth,
           quarterLabel: hQuarter,
@@ -8092,40 +8088,83 @@ export default function GroupReportGenerator({
       });
     }
 
-    // 3. Include any additional recorded history milestones from other projects
+    // 3. Include any additional recorded history milestones from other projects (deduplicated by canonical month)
     (projects || []).forEach(p => {
+      const pLiveM = p.progressPlanLabels?.monthLabel;
+      if (pLiveM && !isGenericPeriod(pLiveM) && p.progressPlan) {
+        const cM = canonicalizeMonthLabel(pLiveM, p.progressPlanLabels?.efyLabel) || pLiveM;
+        const cE = canonicalizeEfyLabel(p.progressPlanLabels?.efyLabel, cM);
+        const cQ = canonicalizeQuarterLabel(p.progressPlanLabels?.quarterLabel, cM, cE);
+        pushUniqueMilestone({
+          key: `proj_${p.id}_${cM.replace(/\s+/g, '_')}`,
+          monthLabel: cM,
+          quarterLabel: cQ,
+          efyLabel: cE,
+          isLive: false,
+          contractor: {
+            month: Number(p.progressPlan.contractor?.month ?? 0),
+            quarter: Number(p.progressPlan.contractor?.quarter ?? 0),
+            efy: Number(p.progressPlan.contractor?.efy ?? 0),
+            todate: Number(p.progressPlan.contractor?.todate ?? 0)
+          },
+          era: {
+            month: Number(p.progressPlan.era?.month ?? 0),
+            quarter: Number(p.progressPlan.era?.quarter ?? 0),
+            efy: Number(p.progressPlan.era?.efy ?? 0),
+            todate: Number(p.progressPlan.era?.todate ?? 0)
+          },
+          actual: {
+            month: Number(p.progressPlan.actual?.month ?? 0),
+            quarter: Number(p.progressPlan.actual?.quarter ?? 0),
+            efy: Number(p.progressPlan.actual?.efy ?? 0),
+            todate: Number(p.progressPlan.actual?.todate ?? 0)
+          },
+          physicalProgress: p.physicalProgress
+        });
+      }
+
       (p.progressPlanHistory || []).forEach(h => {
-        if (!h.monthLabel) return;
-        const exists = list.some(item => item.monthLabel === h.monthLabel || item.key === h.id);
-        if (!exists) {
-          list.push({
-            key: h.id || `hist_${(h.monthLabel || '').replace(/\s+/g, '_')}`,
-            monthLabel: h.monthLabel,
-            quarterLabel: h.quarterLabel || liveQuarterLabel,
-            efyLabel: (h.efyLabel || liveEfyLabel).replace(/^efy\s*/i, '').trim(),
-            isLive: false,
-            contractor: {
-              month: typeof h.contractorMonth === 'number' ? h.contractorMonth : 0,
-              quarter: typeof h.contractorQuarter === 'number' ? h.contractorQuarter : 0,
-              efy: typeof h.contractorEfy === 'number' ? h.contractorEfy : 0,
-              todate: typeof h.contractorTodate === 'number' ? h.contractorTodate : 0
-            },
-            era: {
-              month: typeof h.eraMonth === 'number' ? h.eraMonth : 0,
-              quarter: typeof h.eraQuarter === 'number' ? h.eraQuarter : 0,
-              efy: typeof h.eraEfy === 'number' ? h.eraEfy : 0,
-              todate: typeof h.eraTodate === 'number' ? h.eraTodate : 0
-            },
-            actual: {
-              month: typeof h.actualMonth === 'number' ? h.actualMonth : 0,
-              quarter: typeof h.actualQuarter === 'number' ? h.actualQuarter : 0,
-              efy: typeof h.actualEfy === 'number' ? h.actualEfy : 0,
-              todate: typeof h.actualTodate === 'number' ? h.actualTodate : 0
-            },
-            physicalProgress: h.physicalProgress
-          });
-        }
+        if (!h.monthLabel || isGenericPeriod(h.monthLabel)) return;
+        const cM = canonicalizeMonthLabel(h.monthLabel, h.efyLabel) || h.monthLabel;
+        const cE = canonicalizeEfyLabel(h.efyLabel || p.progressPlanLabels?.efyLabel, cM);
+        const cQ = canonicalizeQuarterLabel(h.quarterLabel, cM, cE);
+        pushUniqueMilestone({
+          key: h.id || `hist_${cM.replace(/\s+/g, '_')}`,
+          monthLabel: cM,
+          quarterLabel: cQ,
+          efyLabel: cE,
+          isLive: false,
+          contractor: {
+            month: typeof h.contractorMonth === 'number' ? h.contractorMonth : 0,
+            quarter: typeof h.contractorQuarter === 'number' ? h.contractorQuarter : 0,
+            efy: typeof h.contractorEfy === 'number' ? h.contractorEfy : 0,
+            todate: typeof h.contractorTodate === 'number' ? h.contractorTodate : 0
+          },
+          era: {
+            month: typeof h.eraMonth === 'number' ? h.eraMonth : 0,
+            quarter: typeof h.eraQuarter === 'number' ? h.eraQuarter : 0,
+            efy: typeof h.eraEfy === 'number' ? h.eraEfy : 0,
+            todate: typeof h.eraTodate === 'number' ? h.eraTodate : 0
+          },
+          actual: {
+            month: typeof h.actualMonth === 'number' ? h.actualMonth : 0,
+            quarter: typeof h.actualQuarter === 'number' ? h.actualQuarter : 0,
+            efy: typeof h.actualEfy === 'number' ? h.actualEfy : 0,
+            todate: typeof h.actualTodate === 'number' ? h.actualTodate : 0
+          },
+          physicalProgress: h.physicalProgress
+        });
       });
+    });
+
+    // Sort descending chronologically while keeping LIVE_CURRENT first if tied
+    list.sort((a, b) => {
+      const rankA = parseProgressPlanMonthRank(a.monthLabel, a.efyLabel);
+      const rankB = parseProgressPlanMonthRank(b.monthLabel, b.efyLabel);
+      if (rankA !== rankB) return rankB - rankA;
+      if (a.isLive && !b.isLive) return -1;
+      if (!a.isLive && b.isLive) return 1;
+      return 0;
     });
 
     return list;
@@ -8139,10 +8178,10 @@ export default function GroupReportGenerator({
       if (found) selected = found;
     }
     
-    // Safety guarantee: exact month, quarter, and EFY are always used instead of generic "Current"
-    const exactM = resolveExactMonth(activeComparisonProject, selected.monthLabel);
-    const exactQ = resolveExactQuarter(activeComparisonProject, selected.quarterLabel, exactM);
-    const exactE = resolveExactEfy(activeComparisonProject, selected.efyLabel, exactM);
+    // Safety guarantee: exact month, 3-month EFY quarter, and EFY always match dropdown options
+    const exactM = canonicalizeMonthLabel(selected.monthLabel, selected.efyLabel) || resolveExactMonth(activeComparisonProject, selected.monthLabel);
+    const exactE = canonicalizeEfyLabel(selected.efyLabel, exactM);
+    const exactQ = canonicalizeQuarterLabel(selected.quarterLabel, exactM, exactE);
 
     return {
       ...selected,
@@ -8154,20 +8193,45 @@ export default function GroupReportGenerator({
 
   const uniqueMonths = useMemo(() => {
     if (!availableMilestones) return [];
-    const months = availableMilestones.map(m => m.monthLabel);
-    return Array.from(new Set(months));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of availableMilestones) {
+      const cKey = getCanonicalProgressPlanMonthKey(m.monthLabel, m.efyLabel);
+      if (!seen.has(cKey)) {
+        seen.add(cKey);
+        out.push(m.monthLabel);
+      }
+    }
+    return out;
   }, [availableMilestones]);
 
   const uniqueQuarters = useMemo(() => {
     if (!availableMilestones) return [];
-    const quarters = availableMilestones.map(m => m.quarterLabel);
-    return Array.from(new Set(quarters));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of availableMilestones) {
+      const normalizedQuarter = canonicalizeQuarterLabel(m.quarterLabel, m.monthLabel, m.efyLabel);
+      const dedupeKey = normalizedQuarter.toLowerCase();
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
+        out.push(normalizedQuarter);
+      }
+    }
+    return out;
   }, [availableMilestones]);
 
   const uniqueEfys = useMemo(() => {
     if (!availableMilestones) return [];
-    const efys = availableMilestones.map(m => m.efyLabel);
-    return Array.from(new Set(efys));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of availableMilestones) {
+      const clean = m.efyLabel.replace(/^efy\s*/i, '').trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
   }, [availableMilestones]);
 
   // Helper to resolve month index from tracking period
@@ -8344,6 +8408,7 @@ export default function GroupReportGenerator({
     if (!activeMilestone) return [];
     const targetMonth = activeMilestone.monthLabel;
     const targetClean = (targetMonth || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const targetCanonicalKey = getCanonicalProgressPlanMonthKey(activeMilestone.monthLabel, activeMilestone.efyLabel);
 
     const commencedProjects = processedProjects.filter(p => {
       if (activeMilestone.efyLabel) {
@@ -8355,6 +8420,7 @@ export default function GroupReportGenerator({
     return commencedProjects.map(p => {
       const hist = (p.progressPlanHistory || []).find(h => {
         if (!h.monthLabel) return false;
+        if (getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetCanonicalKey) return true;
         if (h.monthLabel === targetMonth) return true;
         const hClean = h.monthLabel.toLowerCase().replace(/[^a-z0-9]/g, '');
         return Boolean(targetClean && hClean && (hClean === targetClean || hClean.includes(targetClean) || targetClean.includes(hClean)));
@@ -11898,66 +11964,28 @@ export default function GroupReportGenerator({
                       </div>
 
                       {/* Active Milestone Display with Month/Quarter/EFY select options */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-indigo-50/40 dark:bg-slate-800/40 rounded-xl border border-indigo-100 dark:border-slate-800">
-                        <div className="flex items-center gap-2">
-                          <CalendarClock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                          <span className="text-xs font-extrabold text-slate-700 dark:text-zinc-200 uppercase tracking-wider">
-                            Select Performance Milestone Period:
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-3 flex-wrap text-2xs font-bold">
-                          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                            <span className="text-slate-400 dark:text-zinc-400 font-extrabold uppercase text-[9px]">Month:</span>
-                            <select
-                              value={activeMilestone?.monthLabel || ''}
-                              onChange={(e) => {
-                                const mLabel = e.target.value;
-                                const match = availableMilestones.find(m => m.monthLabel === mLabel);
-                                if (match) setSelectedComparisonMonthKey(match.key);
-                              }}
-                              className="bg-transparent text-slate-850 dark:text-zinc-100 outline-none cursor-pointer"
-                            >
-                              {uniqueMonths.map(m => (
-                                <option key={m} value={m} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white">{m}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                            <span className="text-slate-400 dark:text-zinc-400 font-extrabold uppercase text-[9px]">Quarter:</span>
-                            <select
-                              value={activeMilestone?.quarterLabel || ''}
-                              onChange={(e) => {
-                                const qLabel = e.target.value;
-                                const match = availableMilestones.find(m => m.quarterLabel === qLabel);
-                                if (match) setSelectedComparisonMonthKey(match.key);
-                              }}
-                              className="bg-transparent text-slate-850 dark:text-zinc-100 outline-none cursor-pointer"
-                            >
-                              {uniqueQuarters.map(q => (
-                                <option key={q} value={q} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white">{q}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                            <span className="text-slate-400 dark:text-zinc-400 font-extrabold uppercase text-[9px]">EFY Year:</span>
-                            <select
-                              value={activeMilestone?.efyLabel || ''}
-                              onChange={(e) => {
-                                const efyLabel = e.target.value;
-                                const match = availableMilestones.find(m => m.efyLabel === efyLabel);
-                                if (match) setSelectedComparisonMonthKey(match.key);
-                              }}
-                              className="bg-transparent text-slate-850 dark:text-zinc-100 outline-none cursor-pointer"
-                            >
-                              {uniqueEfys.map(efy => (
-                                <option key={efy} value={efy} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white">EFY {efy}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
+                      <PortfolioMilestonePeriodSelector
+                        title="Select Performance Milestone Period:"
+                        variant="performance"
+                        activeMonthLabel={activeMilestone?.monthLabel || ''}
+                        activeQuarterLabel={activeMilestone?.quarterLabel || ''}
+                        activeEfyLabel={activeMilestone?.efyLabel || ''}
+                        monthOptions={uniqueMonths}
+                        quarterOptions={uniqueQuarters}
+                        efyOptions={uniqueEfys}
+                        onSelectMonth={(mLabel) => {
+                          const match = availableMilestones.find(m => m.monthLabel === mLabel);
+                          if (match) setSelectedComparisonMonthKey(match.key);
+                        }}
+                        onSelectQuarter={(qLabel) => {
+                          const match = availableMilestones.find(m => m.quarterLabel === qLabel);
+                          if (match) setSelectedComparisonMonthKey(match.key);
+                        }}
+                        onSelectEfy={(efyLabel) => {
+                          const match = availableMilestones.find(m => m.efyLabel === efyLabel);
+                          if (match) setSelectedComparisonMonthKey(match.key);
+                        }}
+                      />
 
                       {/* Directorate and PMO Summary Table */}
                       <div className="overflow-auto max-h-[500px] rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-xs">
@@ -12368,66 +12396,28 @@ export default function GroupReportGenerator({
                   {isGroupPortfolioSummaryExpanded && (
                     <div className="space-y-3 p-3 bg-slate-50/50 dark:bg-slate-900/40 border-b border-slate-200 dark:border-slate-800">
                       {/* Active Milestone Display with Month/Quarter/EFY select options */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white dark:bg-slate-850 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs">
-                        <div className="flex items-center gap-2">
-                          <CalendarClock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                          <span className="text-xs font-extrabold text-slate-700 dark:text-zinc-200 uppercase tracking-wider">
-                            Select Portfolio Milestone Period:
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-3 flex-wrap text-2xs font-bold">
-                          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                            <span className="text-slate-400 dark:text-zinc-400 font-extrabold uppercase text-[9px]">Month:</span>
-                            <select
-                              value={activeMilestone?.monthLabel || ''}
-                              onChange={(e) => {
-                                const mLabel = e.target.value;
-                                const match = availableMilestones.find(m => m.monthLabel === mLabel);
-                                if (match) setSelectedComparisonMonthKey(match.key);
-                              }}
-                              className="bg-transparent text-slate-850 dark:text-zinc-100 outline-none cursor-pointer text-2xs"
-                            >
-                              {uniqueMonths.map(m => (
-                                <option key={m} value={m} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white">{m}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                            <span className="text-slate-400 dark:text-zinc-400 font-extrabold uppercase text-[9px]">Quarter:</span>
-                            <select
-                              value={activeMilestone?.quarterLabel || ''}
-                              onChange={(e) => {
-                                const qLabel = e.target.value;
-                                const match = availableMilestones.find(m => m.quarterLabel === qLabel);
-                                if (match) setSelectedComparisonMonthKey(match.key);
-                              }}
-                              className="bg-transparent text-slate-850 dark:text-zinc-100 outline-none cursor-pointer text-2xs"
-                            >
-                              {uniqueQuarters.map(q => (
-                                <option key={q} value={q} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white">{q}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                            <span className="text-slate-400 dark:text-zinc-400 font-extrabold uppercase text-[9px]">EFY Year:</span>
-                            <select
-                              value={activeMilestone?.efyLabel || ''}
-                              onChange={(e) => {
-                                const efyLabel = e.target.value;
-                                const match = availableMilestones.find(m => m.efyLabel === efyLabel);
-                                if (match) setSelectedComparisonMonthKey(match.key);
-                              }}
-                              className="bg-transparent text-slate-850 dark:text-zinc-100 outline-none cursor-pointer text-2xs"
-                            >
-                              {uniqueEfys.map(efy => (
-                                <option key={efy} value={efy} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white">EFY {efy}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
+                      <PortfolioMilestonePeriodSelector
+                        title="Select Portfolio Milestone Period:"
+                        variant="portfolio"
+                        activeMonthLabel={activeMilestone?.monthLabel || ''}
+                        activeQuarterLabel={activeMilestone?.quarterLabel || ''}
+                        activeEfyLabel={activeMilestone?.efyLabel || ''}
+                        monthOptions={uniqueMonths}
+                        quarterOptions={uniqueQuarters}
+                        efyOptions={uniqueEfys}
+                        onSelectMonth={(mLabel) => {
+                          const match = availableMilestones.find(m => m.monthLabel === mLabel);
+                          if (match) setSelectedComparisonMonthKey(match.key);
+                        }}
+                        onSelectQuarter={(qLabel) => {
+                          const match = availableMilestones.find(m => m.quarterLabel === qLabel);
+                          if (match) setSelectedComparisonMonthKey(match.key);
+                        }}
+                        onSelectEfy={(efyLabel) => {
+                          const match = availableMilestones.find(m => m.efyLabel === efyLabel);
+                          if (match) setSelectedComparisonMonthKey(match.key);
+                        }}
+                      />
                     </div>
                   )}
 
