@@ -424,7 +424,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   };
 
   const handleExportCsv = () => {
-    const headerCols = ['Category / Row', ...monthHeaders, 'Total (Km)'];
+    const headerCols = ['Category / Row', ...monthHeaders, `${selectedEfyYear} EFY Sum (Km)`];
     const lines: string[] = [headerCols.join(',')];
 
     EFY_PLAN_BLOCKS.forEach(block => {
@@ -657,9 +657,10 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                   </th>
                   <th
                     rowSpan={2}
-                    className="w-20 min-w-[76px] py-1 px-2 text-center font-semibold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70"
+                    title={`Sum of the 12 months (${monthHeaders[0]} – ${monthHeaders[11]}) for ${selectedEfyYear} EFY only`}
+                    className="w-28 min-w-[104px] py-1 px-2 text-center font-semibold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70"
                   >
-                    Total (Km)
+                    {selectedEfyYear} EFY Sum (Km)
                   </th>
                 </tr>
                 <tr className="bg-white dark:bg-slate-800/90">
@@ -675,10 +676,10 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
               </thead>
               <tbody>
                 {block.rows.map(row => {
-                  const rowValues = getRowValues(row.field);
+                  const rowValues = getRowValues(row.field).slice(0, 12);
                   const isActualPhysicalRow = row.field === 'physicalActual';
                   const hasValues = rowValues.some(v => typeof v === 'number');
-                  const rowTotal = rowValues.reduce<number>(
+                  const rowEfySum = rowValues.reduce<number>(
                     (sum, v) => sum + (typeof v === 'number' ? v : 0),
                     0
                   );
@@ -745,8 +746,15 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                           </td>
                         );
                       })}
-                      <td className="py-1 px-2 text-right font-mono font-semibold text-[11px] tabular-nums text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40">
-                        {hasValues ? rowTotal.toFixed(2) : ''}
+                      <td
+                        className="py-1 px-2 text-right font-mono font-semibold text-[11px] tabular-nums text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40"
+                        title={
+                          hasValues
+                            ? `Sum for ${selectedEfyYear} EFY (${monthHeaders[0]} – ${monthHeaders[11]}): ${rowEfySum.toFixed(2)} Km`
+                            : `No values recorded for ${selectedEfyYear} EFY`
+                        }
+                      >
+                        {hasValues ? rowEfySum.toFixed(2) : ''}
                       </td>
                     </tr>
                   );
