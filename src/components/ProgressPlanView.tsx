@@ -64,6 +64,7 @@ import {
   canonicalizeMilestoneQuarter,
   formatThreeMonthEfyQuarter
 } from './PortfolioMilestonePeriodSelector';
+import { CalendarMonthPickerField } from './CalendarMonthPickerField';
 
 export { sortProgressPlanHistoryDescending, sortProgressPlanHistoryWithOrder };
 
@@ -1252,12 +1253,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-500 uppercase text-[11px] whitespace-nowrap">Month:</span>
-            <input
-              type="text"
+            <CalendarMonthPickerField
               value={monthLabel}
+              efyHint={efyLabel}
               disabled={isActiveMonthLocked}
-              onChange={(e) => {
-                const nextMonth = e.target.value;
+              placeholder="e.g. Sep '24"
+              inputClassName={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
+                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+              }`}
+              onTextChange={(nextMonth) => {
                 setMonthLabel(nextMonth);
                 const resolved = resolvePeriodOnMonthInput(nextMonth, efyLabel);
                 if (resolved) {
@@ -1265,10 +1269,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   setEfyLabel(resolved.efyLabel);
                 }
               }}
-              className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
-              }`}
-              placeholder="e.g. Sep '24"
+              onPickCalendarMonth={({ monthLabel: pickedMonth, quarterLabel: pickedQuarter, efyLabel: pickedEfy }) => {
+                setMonthLabel(pickedMonth);
+                setQuarterLabel(pickedQuarter);
+                setEfyLabel(pickedEfy);
+              }}
             />
           </div>
           <div className="flex items-center gap-2">
@@ -2609,12 +2614,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Month Label</label>
-                  <input
-                    type="text"
+                  <CalendarMonthPickerField
                     value={editingItem.monthLabel}
+                    efyHint={editingItem.efyLabel}
                     disabled={editingItem.isLocked}
-                    onChange={(e) => {
-                      const nextMonth = e.target.value;
+                    placeholder="e.g. Aug '24"
+                    inputClassName={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
+                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    }`}
+                    onTextChange={(nextMonth) => {
                       const resolved = resolvePeriodOnMonthInput(nextMonth, editingItem.efyLabel);
                       setEditingItem({
                         ...editingItem,
@@ -2622,10 +2630,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...(resolved ? { quarterLabel: resolved.quarterLabel, efyLabel: resolved.efyLabel } : {})
                       });
                     }}
-                    placeholder="e.g. Aug '24"
-                    className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
-                    }`}
+                    onPickCalendarMonth={({ monthLabel: pickedMonth, quarterLabel: pickedQuarter, efyLabel: pickedEfy }) => {
+                      setEditingItem({
+                        ...editingItem,
+                        monthLabel: pickedMonth,
+                        quarterLabel: pickedQuarter,
+                        efyLabel: pickedEfy
+                      });
+                    }}
                   />
                 </div>
                 <div>
