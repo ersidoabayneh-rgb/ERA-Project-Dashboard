@@ -656,6 +656,7 @@ export function linkAndRecalculateMonthlyResourceRecords(
 
   for (let i = 0; i < sortedAsc.length; i++) {
     const rec = sortedAsc[i];
+    if (rec.isLocked) continue;
     const prevRec = i > 0 ? sortedAsc[i - 1] : null;
 
     rec.materialProduction = (rec.materialProduction || []).map(item => {
@@ -1064,6 +1065,9 @@ export function syncDailyProductionToLogistics(
   }
 
   const targetRec = workingRecords[targetIdx];
+  if (targetRec.isLocked) {
+    return null;
+  }
   targetRec.materialProduction = (targetRec.materialProduction || []).map(item => {
     const delta = deltaById.get(item.id);
     if (!delta) return item;
@@ -1150,6 +1154,14 @@ export function createLogisticsProductionItemFromDaily(
         : []
     };
     workingRecords.push(targetRec);
+  }
+
+  if (targetRec.isLocked) {
+    return {
+      newLogisticsId: '__locked__',
+      monthlyResourceRecords: project.monthlyResourceRecords || ctx.allRecords,
+      materialProduction: project.materialProduction || (ctx.allRecords[0]?.materialProduction ?? [])
+    };
   }
 
   targetRec.materialProduction = [...targetRec.materialProduction, newMatItem];

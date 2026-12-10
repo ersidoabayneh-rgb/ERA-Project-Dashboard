@@ -4306,6 +4306,10 @@ export default function DailyActivitiesView({
                                       prod,
                                       currentUserObj?.email || currentUserObj?.username
                                     );
+                                    if (created.newLogisticsId === '__locked__') {
+                                      alert('🔒 This month\'s Logistics, Material Production & Supply record is approved and locked by Directorate Admin. Only Master Admin can revert the lock to edit format before adding new linked items.');
+                                      return;
+                                    }
                                     const list = productionList.map((item, i) =>
                                       i === idx ? { ...item, linkedLogisticsId: created.newLogisticsId, linkedLogisticsCategory: 'Production' } : item
                                     );

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Project, ResourceMobilizationItem, MaterialProductionItem, MonthlyResourceRecord } from '../types';
+import { Project, ResourceMobilizationItem, MaterialProductionItem, MonthlyResourceRecord, User } from '../types';
 import { 
   Plus, 
   Trash2, 
@@ -31,13 +31,17 @@ import {
   Boxes,
   Calculator,
   ArrowRight,
-  Link2
+  Link2,
+  Lock,
+  Unlock,
+  ShieldCheck
 } from 'lucide-react';
 import {
   linkAndRecalculateMonthlyResourceRecords as linkAndRecalculateMonthlyRecords,
   isLogisticsProductionItem,
   getMonthlyDailyProductionTotalsMap
 } from '../lib/dailyActivitiesSync';
+import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 
 interface AccountingInputProps {
   value: number;
@@ -261,27 +265,37 @@ const SUPPLY_CATEGORIES = [
 
 interface ResourceMobilizationViewProps {
   project: Project;
+  currentUser?: User | null;
   onUpdateProject: (fields: Partial<Project>, section: string) => void;
   isReadonly?: boolean;
 }
 
 export default function ResourceMobilizationView({ 
   project, 
+  currentUser = null,
   onUpdateProject, 
   isReadonly = false 
 }: ResourceMobilizationViewProps) {
 
-  // Current logged in user name or default
-  const currentUserEmail = (() => {
+  const resolvedCurrentUser: User | null = useMemo(() => {
+    if (currentUser) return currentUser;
     try {
-      const raw = localStorage.getItem('currentUser');
-      if (!raw) return project.lastModifiedBy || 'Authorized Officer';
-      const parsed = JSON.parse(raw);
-      return parsed.email || parsed.username || project.lastModifiedBy || 'Authorized Officer';
+      const raw = localStorage.getItem('era_current_user_obj') || localStorage.getItem('currentUser');
+      return raw ? (JSON.parse(raw) as User) : null;
     } catch {
-      return project.lastModifiedBy || 'Authorized Officer';
+      return null;
     }
-  })();
+  }, [currentUser]);
+
+  const isDirectorateAdmin = isStrictDirectorateAdmin(resolvedCurrentUser);
+  const isMasterAdmin = isStrictMasterAdmin(resolvedCurrentUser);
+
+  // Current logged in user name or default
+  const currentUserEmail =
+    resolvedCurrentUser?.fullName ||
+    resolvedCurrentUser?.username ||
+    project.lastModifiedBy ||
+    'Authorized Officer';
 
   // 1. Initialize or get monthly records with linked previous month + this month totals
   const monthlyRecords: MonthlyResourceRecord[] = useMemo(() => {
@@ -329,6 +343,8 @@ export default function ResourceMobilizationView({
   // Is active record the latest recorded month?
   const isLatestMonth = monthlyRecords.length > 0 && activeRecord.id === monthlyRecords[0].id;
   const latestRecord = monthlyRecords[0];
+  const isActiveMonthLocked = Boolean(activeRecord?.isLocked);
+  const isEffectiveReadonly = Boolean(isReadonly || isActiveMonthLocked);
 
   // Tab State
   const [activeTab, setActiveTab] = useState<'supplies' | 'production' | 'equipment' | 'personnel' | 'history'>('supplies');
@@ -350,7 +366,7 @@ export default function ResourceMobilizationView({
   const [newMonthName, setNewMonthName] = useState('October 2026');
   const [newMonthNotes, setNewMonthNotes] = useState('');
   const [newMonthPrefill, setNewMonthPrefill] = useState<'copy_clear_actuals' | 'copy_all' | 'blank'>('copy_clear_actuals');
-  const [newMonthStatus, setNewMonthStatus] = useState<'Approved' | 'Submitted' | 'Draft'>('Approved');
+  const [newMonthStatus, setNewMonthStatus] = useState<'Approved' | 'Submitted' | 'Draft'>('Draft');
 
   // Helper to persist updated records after recalculation
   const persistRecords = (updatedRecords: MonthlyResourceRecord[], logMsg: string) => {
@@ -368,6 +384,7 @@ export default function ResourceMobilizationView({
 
   // Helper to update active record
   const updateActiveRecord = (partial: Partial<MonthlyResourceRecord>, logMsg: string) => {
+    if (isEffectiveReadonly) return;
     const updated = monthlyRecords.map(r => {
       if (r.id === activeRecord.id) {
         return { ...r, ...partial };
@@ -473,6 +490,7 @@ export default function ResourceMobilizationView({
   // Handlers for Resource Mobilization (Equipment / Personnel)
   // ----------------------------------------------------------------
   const handleResourceChange = (id: string, field: keyof ResourceMobilizationItem, value: any) => {
+    if (isEffectiveReadonly) return;
     const updated = currentMobList.map(item => {
       if (item.id === id) {
         const draft = { ...item, [field]: value };
@@ -490,6 +508,7 @@ export default function ResourceMobilizationView({
   };
 
   const handleAddResourceRow = (isPersonnel: boolean) => {
+    if (isEffectiveReadonly) return;
     const newItem: ResourceMobilizationItem = {
       id: 'res_' + Date.now(),
       desc: isPersonnel ? 'New Key Personnel Title' : 'New Equipment / Machinery Item',
@@ -508,6 +527,7 @@ export default function ResourceMobilizationView({
   };
 
   const handleDeleteResourceRow = (id: string) => {
+    if (isEffectiveReadonly) return;
     const updated = currentMobList.filter(item => item.id !== id);
     updateActiveRecord(
       { resourceMobilization: updated }, 
@@ -520,6 +540,7 @@ export default function ResourceMobilizationView({
   // With Automatic Sum: Total Todate = Previous Month Total + This Month
   // ----------------------------------------------------------------
   const handleMaterialChange = (id: string, field: keyof MaterialProductionItem, value: any) => {
+    if (isEffectiveReadonly) return;
     const updated = currentMatList.map(item => {
       if (item.id === id) {
         const draft = { ...item, [field]: value };
@@ -551,6 +572,7 @@ export default function ResourceMobilizationView({
   };
 
   const handleAddMaterialRow = (isProduction: boolean) => {
+    if (isEffectiveReadonly) return;
     const newItem: MaterialProductionItem = {
       id: 'mat_' + Date.now(),
       desc: isProduction ? 'New Crusher / Batching Material' : 'New Logistical Supply Material',
@@ -572,6 +594,7 @@ export default function ResourceMobilizationView({
   };
 
   const handleDeleteMaterialRow = (id: string) => {
+    if (isEffectiveReadonly) return;
     const updated = currentMatList.filter(item => item.id !== id);
     updateActiveRecord(
       { materialProduction: updated }, 
@@ -583,6 +606,7 @@ export default function ResourceMobilizationView({
   // Handlers for Monthly Records (Create, Clone, Delete, Status)
   // ----------------------------------------------------------------
   const handleCreateNewMonth = () => {
+    if (isReadonly) return;
     if (!newMonthStr || !newMonthName) return;
 
     // Check if month key already exists
@@ -629,6 +653,7 @@ export default function ResourceMobilizationView({
       recordedDate: new Date().toISOString().split('T')[0],
       recordedBy: currentUserEmail,
       status: newMonthStatus,
+      isLocked: false,
       notes: newMonthNotes || `Monthly logistical record for ${newMonthName}.`,
       resourceMobilization: prefilledMob,
       materialProduction: prefilledMat
@@ -642,11 +667,18 @@ export default function ResourceMobilizationView({
   };
 
   const handleDeleteMonth = (recordId: string) => {
+    if (isReadonly) return;
     if (monthlyRecords.length <= 1) {
       alert('Cannot delete the only remaining monthly record. At least one month must be kept in the repository.');
       return;
     }
     const target = monthlyRecords.find(r => r.id === recordId);
+    if (target?.isLocked) {
+      alert(
+        `🔒 LOCKED MONTHLY RECORD\n\n${target.monthName} is approved and locked by Directorate Admin. Only Master Admin can revert the lock to edit format before it can be modified or removed.`
+      );
+      return;
+    }
     if (!window.confirm(`Are you sure you want to delete the monthly record for ${target?.monthName || 'this month'}? This cannot be undone.`)) {
       return;
     }
@@ -659,6 +691,7 @@ export default function ResourceMobilizationView({
   };
 
   const handleCloneMonthForward = () => {
+    if (isReadonly) return;
     const [yearStr, monthStr] = activeRecord.month.split('-');
     let year = parseInt(yearStr);
     let month = parseInt(monthStr) + 1;
@@ -678,11 +711,90 @@ export default function ResourceMobilizationView({
     setIsRecordModalOpen(true);
   };
 
+  const handleToggleLockMonth = (targetRecord: MonthlyResourceRecord, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (isReadonly) return;
+    const currentlyLocked = Boolean(targetRecord.isLocked);
+
+    if (currentlyLocked) {
+      if (!isMasterAdmin) {
+        alert(
+          `Unauthorized: ${targetRecord.monthName} Logistics, Material Production & Supply data is approved and locked by Directorate Admin. Only Master Admin can revert the lock to edit format.`
+        );
+        return;
+      }
+      if (
+        !window.confirm(
+          `Revert lock for ${targetRecord.monthName} back to edit format? Authorized personnel will be able to edit this month's supplies, production, equipment, and personnel figures until Directorate Admin re-approves and locks it.`
+        )
+      ) {
+        return;
+      }
+    } else {
+      if (!isDirectorateAdmin) {
+        alert(
+          'Unauthorized: Approving and locking monthly Logistics, Material Production & Supply data is restricted exclusively to Directorate Admin.'
+        );
+        return;
+      }
+      if (
+        !window.confirm(
+          `Approve & Lock ${targetRecord.monthName} Logistics, Material Production & Supply data? Once approved and locked, all figures for ${targetRecord.monthName} will be read-only for all users until Master Admin reverts the lock to edit format.`
+        )
+      ) {
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName =
+      resolvedCurrentUser?.fullName ||
+      resolvedCurrentUser?.username ||
+      (currentlyLocked ? 'Master Admin' : 'Directorate Admin');
+
+    const updated = monthlyRecords.map(rec => {
+      if (rec.id !== targetRecord.id) return rec;
+      if (!currentlyLocked) {
+        return {
+          ...rec,
+          status: 'Approved' as const,
+          isLocked: true,
+          approvedByDirectorate: true,
+          approvedBy: actorName,
+          approvedAt: nowIso,
+          lockedBy: actorName,
+          lockedAt: nowIso,
+          unlockedBy: undefined,
+          unlockedAt: undefined
+        };
+      }
+      return {
+        ...rec,
+        status: 'Draft' as const,
+        isLocked: false,
+        approvedByDirectorate: false,
+        approvedBy: undefined,
+        approvedAt: undefined,
+        lockedBy: undefined,
+        lockedAt: undefined,
+        unlockedBy: actorName,
+        unlockedAt: nowIso
+      };
+    });
+
+    persistRecords(
+      updated,
+      !currentlyLocked
+        ? `Directorate Admin (${actorName}) approved & locked ${targetRecord.monthName} Logistics data`
+        : `Master Admin (${actorName}) reverted lock to edit format for ${targetRecord.monthName} Logistics data`
+    );
+  };
+
   const handleExportCSV = () => {
     const rows = [
       ['Ethiopian Roads Administration - Monthly Logistics & Resources Record'],
       [`Project: ${project.name}`, `Contractor: ${project.contractor}`, `Consultant: ${project.supervisionConsultant?.firmName || 'Supervision Consultant'}`],
-      [`Period: ${activeRecord.monthName}`, `Status: ${activeRecord.status}`, `Recorded By: ${activeRecord.recordedBy || 'N/A'}`],
+      [`Period: ${activeRecord.monthName}`, `Status: ${activeRecord.isLocked ? 'Approved & Locked (Directorate Admin)' : activeRecord.status}`, `Recorded By: ${activeRecord.recordedBy || 'N/A'}`],
       ['Formula: Total Todate = Previous Month Total + Delivered/Produced This Month'],
       [''],
       ['--- MATERIAL SUPPLY & DELIVERIES ---'],
@@ -816,7 +928,7 @@ export default function ResourceMobilizationView({
                 >
                   {monthlyRecords.map((r, idx) => (
                     <option key={r.id} value={r.id} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
-                      {r.monthName} {idx === 0 ? '★ (Latest)' : ''} — [{r.status}]
+                      {r.monthName} {idx === 0 ? '★ (Latest)' : ''} — {r.isLocked ? '🔒 Approved & Locked' : `[${r.status}]`}
                     </option>
                   ))}
                 </select>
@@ -831,6 +943,43 @@ export default function ResourceMobilizationView({
                   <RefreshCw className="w-3.5 h-3.5" />
                   Jump to Latest Month
                 </button>
+              )}
+
+              {/* Directorate Admin Only: Approve & Lock Month */}
+              {!isReadonly && !isActiveMonthLocked && isDirectorateAdmin && (
+                <button
+                  type="button"
+                  onClick={(e) => handleToggleLockMonth(activeRecord, e)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-xl transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  title="Directorate Admin Only: Approve & Lock this month's Logistics, Material Production & Supply data"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Approve &amp; Lock ({activeRecord.monthName})</span>
+                </button>
+              )}
+
+              {/* Master Admin Only: Revert Lock to Edit Format */}
+              {!isReadonly && isActiveMonthLocked && isMasterAdmin && (
+                <button
+                  type="button"
+                  onClick={(e) => handleToggleLockMonth(activeRecord, e)}
+                  className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-xl transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  title="Master Admin Only: Revert Directorate Admin lock back to editable format"
+                >
+                  <Unlock className="w-4 h-4" />
+                  <span>Revert Lock to Edit</span>
+                </button>
+              )}
+
+              {/* Read-only Lock Status Pill for non-Master Admin when locked */}
+              {isActiveMonthLocked && !isMasterAdmin && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60"
+                  title="Approved & locked by Directorate Admin. Only Master Admin can revert lock to edit format."
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Approved &amp; Locked</span>
+                </span>
               )}
 
               {/* Record New Month Button */}
@@ -848,6 +997,7 @@ export default function ResourceMobilizationView({
                     const dateObj = new Date(year, month - 1, 1);
                     setNewMonthStr(nextMonthStr);
                     setNewMonthName(dateObj.toLocaleString('en-US', { month: 'long', year: 'numeric' }));
+                    setNewMonthStatus('Draft');
                     setIsRecordModalOpen(true);
                   }}
                   className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black px-3.5 py-1.5 rounded-xl transition flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 cursor-pointer"
@@ -877,6 +1027,39 @@ export default function ResourceMobilizationView({
               </button>
             </div>
           </div>
+
+          {/* Directorate Admin Approval & Lock Banner */}
+          {isActiveMonthLocked && (
+            <div className="p-3.5 rounded-2xl border bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 flex flex-wrap items-center justify-between gap-3 text-rose-950 dark:text-rose-200 shadow-xs">
+              <div className="flex items-center gap-2.5 text-xs">
+                <div className="p-2 rounded-xl bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100 shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-bold uppercase tracking-wide flex flex-wrap items-center gap-2">
+                    <span>{activeRecord.monthName} Logistics, Production &amp; Supply Data Approved &amp; Locked</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">
+                      Directorate Admin Approved &amp; Locked
+                    </span>
+                  </div>
+                  <p className="text-[11px] opacity-90 mt-0.5">
+                    Approved &amp; locked by <strong>{activeRecord.approvedBy || activeRecord.lockedBy || 'Directorate Admin'}</strong>
+                    {activeRecord.approvedAt ? ` on ${new Date(activeRecord.approvedAt).toLocaleDateString()}` : ''}. All Material Supply, Own Production, Equipment, and Personnel figures for {activeRecord.monthName} are read-only until Master Admin reverts the lock to edit format.
+                  </p>
+                </div>
+              </div>
+              {isMasterAdmin && !isReadonly && (
+                <button
+                  type="button"
+                  onClick={(e) => handleToggleLockMonth(activeRecord, e)}
+                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>Revert Lock to Edit Format (Master Admin)</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Upfront Key Performance Indicator (KPI) Metric Cards */}
           {showExecutiveKpis && (
@@ -1030,9 +1213,19 @@ export default function ResourceMobilizationView({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200 dark:border-slate-700/60">
                 <div className="flex items-center gap-3 flex-wrap text-[11px]">
                   <span><strong>Period:</strong> {activeRecord.monthName} ({activeRecord.month})</span>
-                  <span><strong>Status:</strong> <span className="text-teal-600 dark:text-teal-400 font-semibold">{activeRecord.status}</span></span>
+                  <span>
+                    <strong>Status:</strong>{' '}
+                    <span className={`font-semibold ${isActiveMonthLocked ? 'text-rose-600 dark:text-rose-400' : 'text-teal-600 dark:text-teal-400'}`}>
+                      {isActiveMonthLocked ? 'Approved & Locked' : activeRecord.status}
+                    </span>
+                  </span>
                   <span><strong>Previous Month Reference:</strong> {previousRecord ? `${previousRecord.monthName} (${previousRecord.month})` : 'Earliest Recorded Baseline'}</span>
                   <span><strong>Logged by:</strong> {activeRecord.recordedBy || 'ERA Project Unit'}</span>
+                  {!isActiveMonthLocked && activeRecord.unlockedAt && (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      <strong>Reverted to Edit:</strong> {activeRecord.unlockedBy || 'Master Admin'} ({new Date(activeRecord.unlockedAt).toLocaleDateString()})
+                    </span>
+                  )}
                 </div>
                 {activeRecord.notes && (
                   <div className="italic text-slate-600 dark:text-slate-300 text-[11px] truncate max-w-lg">
@@ -1138,7 +1331,7 @@ export default function ResourceMobilizationView({
             </button>
           )}
 
-          {!isReadonly && monthlyRecords.length > 1 && (
+          {!isEffectiveReadonly && monthlyRecords.length > 1 && (
             <button
               onClick={() => handleDeleteMonth(activeRecord.id)}
               className="px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 rounded-xl border border-rose-200 dark:border-rose-900/50 flex items-center gap-1.5"
@@ -1303,7 +1496,7 @@ export default function ResourceMobilizationView({
                   onChange={(e) => setSupplySearch(e.target.value)}
                   className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs py-1.5 px-3 rounded-xl w-48 text-slate-800 dark:text-zinc-200"
                 />
-                {!isReadonly && (
+                {!isEffectiveReadonly && (
                   <button
                     onClick={() => handleAddMaterialRow(false)}
                     className="bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 shadow-sm transition"
@@ -1357,7 +1550,7 @@ export default function ResourceMobilizationView({
                     <th className="px-2 py-1.5 text-right w-20 min-w-[65px] text-blue-600 dark:text-blue-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Used</th>
                     <th className="px-2 py-1.5 text-right w-20 min-w-[65px] text-emerald-600 dark:text-emerald-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">In Stock</th>
                     <th className="px-2 py-1.5 text-right w-24 min-w-[75px] bg-amber-500/5 text-amber-700 dark:text-amber-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Remaining Bal.</th>
-                    {!isReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
+                    {!isEffectiveReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-150 dark:divide-slate-800">
@@ -1385,7 +1578,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 font-medium border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AutoWrapTextInput
                               value={item.desc}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'desc', val)}
                               focusColor="focus:ring-teal-500"
                               className="text-slate-800 dark:text-zinc-100 font-bold text-xs"
@@ -1396,9 +1589,9 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <select
                               value={detectedCat}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(e) => handleMaterialChange(item.id, 'category', e.target.value)}
-                              className="w-full text-[11px] bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1 text-slate-700 dark:text-slate-300 font-medium disabled:opacity-80 cursor-pointer"
+                              className="w-full text-[11px] bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1 text-slate-700 dark:text-slate-300 font-medium disabled:opacity-80 disabled:cursor-not-allowed cursor-pointer"
                             >
                               {SUPPLY_CATEGORIES.map(cat => (
                                 <option key={cat} value={cat}>{cat}</option>
@@ -1410,7 +1603,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AutoWrapTextInput
                               value={item.scope}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'scope', val)}
                               focusColor="focus:ring-teal-500"
                               className="font-mono font-medium text-slate-700 dark:text-slate-300 text-xs"
@@ -1421,7 +1614,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 bg-teal-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={item.monthlyTarget || 0}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'monthlyTarget', val)}
                               focusColor="focus:ring-teal-500"
                               decimals={0}
@@ -1433,7 +1626,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 bg-slate-100/70 dark:bg-slate-800/60 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={prevTotal}
-                              disabled={previousRecord !== null || isReadonly}
+                              disabled={previousRecord !== null || isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'previousMonthTotal', val)}
                               focusColor="focus:ring-slate-400"
                               decimals={0}
@@ -1445,7 +1638,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 bg-teal-500/10 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={actualThisMonth}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'thisMonth', val)}
                               focusColor="focus:ring-teal-500"
                               decimals={0}
@@ -1502,7 +1695,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={item.availableStock || 0}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'availableStock', val)}
                               focusColor="focus:ring-teal-500"
                               decimals={0}
@@ -1521,7 +1714,7 @@ export default function ResourceMobilizationView({
                           </td>
 
                           {/* 12. Actions */}
-                          {!isReadonly && (
+                          {!isEffectiveReadonly && (
                             <td className="p-2.5 text-center align-top whitespace-normal break-words">
                               <button
                                 onClick={() => handleDeleteMaterialRow(item.id)}
@@ -1584,7 +1777,7 @@ export default function ResourceMobilizationView({
                   onChange={(e) => setProductionSearch(e.target.value)}
                   className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs py-1.5 px-3 rounded-xl w-48 text-slate-800 dark:text-zinc-200"
                 />
-                {!isReadonly && (
+                {!isEffectiveReadonly && (
                   <button
                     onClick={() => handleAddMaterialRow(true)}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 shadow-sm transition"
@@ -1636,7 +1829,7 @@ export default function ResourceMobilizationView({
                     <th className="px-2 py-1.5 text-right w-20 min-w-[65px] text-blue-600 dark:text-blue-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Used</th>
                     <th className="px-2 py-1.5 text-right w-20 min-w-[65px] text-emerald-600 dark:text-emerald-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Available Stock</th>
                     <th className="px-2 py-1.5 text-right w-24 min-w-[75px] bg-amber-500/5 text-amber-700 dark:text-amber-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Remaining Bal.</th>
-                    {!isReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
+                    {!isEffectiveReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-150 dark:divide-slate-800">
@@ -1656,7 +1849,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 font-medium border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AutoWrapTextInput
                               value={item.desc}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'desc', val)}
                               focusColor="focus:ring-emerald-500"
                               className="text-slate-800 dark:text-zinc-100 font-bold text-xs"
@@ -1665,7 +1858,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AutoWrapTextInput
                               value={item.scope}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'scope', val)}
                               focusColor="focus:ring-emerald-500"
                               className="font-mono font-medium text-slate-700 dark:text-slate-300 text-xs"
@@ -1674,7 +1867,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 bg-emerald-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={item.monthlyTarget || 0}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'monthlyTarget', val)}
                               focusColor="focus:ring-emerald-500"
                               decimals={0}
@@ -1686,7 +1879,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 bg-slate-100/70 dark:bg-slate-800/60 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={prevTotal}
-                              disabled={previousRecord !== null || isReadonly}
+                              disabled={previousRecord !== null || isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'previousMonthTotal', val)}
                               focusColor="focus:ring-slate-400"
                               decimals={0}
@@ -1698,7 +1891,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 bg-emerald-500/10 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={actualThisMonth}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'thisMonth', val)}
                               focusColor="focus:ring-emerald-500"
                               decimals={0}
@@ -1763,7 +1956,7 @@ export default function ResourceMobilizationView({
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AccountingInput
                               value={item.availableStock || 0}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleMaterialChange(item.id, 'availableStock', val)}
                               focusColor="focus:ring-emerald-500"
                               decimals={0}
@@ -1781,7 +1974,7 @@ export default function ResourceMobilizationView({
                             />
                           </td>
 
-                          {!isReadonly && (
+                          {!isEffectiveReadonly && (
                             <td className="p-2.5 text-center align-top whitespace-normal break-words">
                               <button
                                 onClick={() => handleDeleteMaterialRow(item.id)}
@@ -1835,7 +2028,7 @@ export default function ResourceMobilizationView({
                   onChange={(e) => setEquipmentSearch(e.target.value)}
                   className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs py-1.5 px-3 rounded-xl w-48 text-slate-800 dark:text-zinc-200"
                 />
-                {!isReadonly && (
+                {!isEffectiveReadonly && (
                   <button
                     onClick={() => handleAddResourceRow(false)}
                     className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 shadow-sm transition"
@@ -1857,7 +2050,7 @@ export default function ResourceMobilizationView({
                     <th className="px-2 py-1.5 text-center w-14 min-w-[55px] bg-rose-500/5 text-rose-600 dark:text-rose-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Deficiency</th>
                     <th className="px-2 py-1.5 text-center w-28 min-w-[90px] font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Readiness Gauge</th>
                     <th className="px-2 py-1.5 font-bold min-w-[160px] border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Operational Status / Breakdown Details</th>
-                    {!isReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
+                    {!isEffectiveReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-150 dark:divide-slate-800">
@@ -1871,7 +2064,7 @@ export default function ResourceMobilizationView({
                           <td className="px-1.5 py-1 font-medium border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AutoWrapTextInput
                               value={item.desc}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleResourceChange(item.id, 'desc', val)}
                               focusColor="focus:ring-blue-500"
                               className="text-slate-800 dark:text-zinc-100 font-bold text-xs"
@@ -1881,27 +2074,27 @@ export default function ResourceMobilizationView({
                             <input
                               type="number"
                               value={item.originalPlan}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(e) => handleResourceChange(item.id, 'originalPlan', parseInt(e.target.value) || 0)}
-                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5"
+                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5 disabled:cursor-not-allowed"
                             />
                           </td>
                           <td className="px-1.5 py-1 text-center border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <input
                               type="number"
                               value={item.revisedPlan}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(e) => handleResourceChange(item.id, 'revisedPlan', parseInt(e.target.value) || 0)}
-                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5"
+                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5 disabled:cursor-not-allowed"
                             />
                           </td>
                           <td className="px-1.5 py-1 text-center bg-blue-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <input
                               type="number"
                               value={item.available}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(e) => handleResourceChange(item.id, 'available', parseInt(e.target.value) || 0)}
-                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-black text-blue-600 dark:text-blue-400 px-0.5 py-0.5"
+                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-black text-blue-600 dark:text-blue-400 px-0.5 py-0.5 disabled:cursor-not-allowed"
                             />
                           </td>
                           <td className="px-1.5 py-1 text-center bg-rose-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
@@ -1926,13 +2119,13 @@ export default function ResourceMobilizationView({
                           <td className="px-1.5 py-1 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <AutoWrapTextInput
                               value={item.breakdown}
-                              disabled={isReadonly}
+                              disabled={isEffectiveReadonly}
                               onChange={(val) => handleResourceChange(item.id, 'breakdown', val)}
                               focusColor="focus:ring-blue-500"
                               className="text-slate-600 dark:text-slate-400 text-xs"
                             />
                           </td>
-                          {!isReadonly && (
+                          {!isEffectiveReadonly && (
                             <td className="px-1.5 py-1 text-center align-top whitespace-normal break-words">
                               <button
                                 onClick={() => handleDeleteResourceRow(item.id)}
@@ -1986,7 +2179,7 @@ export default function ResourceMobilizationView({
                   onChange={(e) => setPersonnelSearch(e.target.value)}
                   className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs py-1.5 px-3 rounded-xl w-48 text-slate-800 dark:text-zinc-200"
                 />
-                {!isReadonly && (
+                {!isEffectiveReadonly && (
                   <button
                     onClick={() => handleAddResourceRow(true)}
                     className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 shadow-sm transition"
@@ -2007,7 +2200,7 @@ export default function ResourceMobilizationView({
                     <th className="px-2 py-1.5 text-center w-18 min-w-[65px] bg-indigo-500/5 text-indigo-700 dark:text-indigo-300 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Available</th>
                     <th className="px-2 py-1.5 text-center w-14 min-w-[55px] bg-rose-500/5 text-rose-600 dark:text-rose-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Deficiency</th>
                     <th className="px-2 py-1.5 font-bold min-w-[160px] border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Duty Station / Specific Task Assignment</th>
-                    {!isReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
+                    {!isEffectiveReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-150 dark:divide-slate-800">
@@ -2018,7 +2211,7 @@ export default function ResourceMobilizationView({
                         <td className="px-1.5 py-1 font-medium border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                           <AutoWrapTextInput
                             value={item.desc}
-                            disabled={isReadonly}
+                            disabled={isEffectiveReadonly}
                             onChange={(val) => handleResourceChange(item.id, 'desc', val)}
                             focusColor="focus:ring-indigo-500"
                             className="text-slate-800 dark:text-zinc-100 font-bold text-xs"
@@ -2028,27 +2221,27 @@ export default function ResourceMobilizationView({
                           <input
                             type="number"
                             value={item.originalPlan}
-                            disabled={isReadonly}
+                            disabled={isEffectiveReadonly}
                             onChange={(e) => handleResourceChange(item.id, 'originalPlan', parseInt(e.target.value) || 0)}
-                            className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5"
+                            className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5 disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="px-1.5 py-1 text-center border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                           <input
                             type="number"
                             value={item.revisedPlan}
-                            disabled={isReadonly}
+                            disabled={isEffectiveReadonly}
                             onChange={(e) => handleResourceChange(item.id, 'revisedPlan', parseInt(e.target.value) || 0)}
-                            className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5"
+                            className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5 disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="px-1.5 py-1 text-center bg-indigo-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                           <input
                             type="number"
                             value={item.available}
-                            disabled={isReadonly}
+                            disabled={isEffectiveReadonly}
                             onChange={(e) => handleResourceChange(item.id, 'available', parseInt(e.target.value) || 0)}
-                            className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-black text-indigo-600 dark:text-indigo-400 px-0.5 py-0.5"
+                            className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-black text-indigo-600 dark:text-indigo-400 px-0.5 py-0.5 disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="px-1.5 py-1 text-center bg-rose-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
@@ -2059,13 +2252,13 @@ export default function ResourceMobilizationView({
                         <td className="px-1.5 py-1 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                           <AutoWrapTextInput
                             value={item.breakdown}
-                            disabled={isReadonly}
+                            disabled={isEffectiveReadonly}
                             onChange={(val) => handleResourceChange(item.id, 'breakdown', val)}
                             focusColor="focus:ring-indigo-500"
                             className="text-slate-600 dark:text-slate-400 text-xs"
                           />
                         </td>
-                        {!isReadonly && (
+                        {!isEffectiveReadonly && (
                           <td className="px-1.5 py-1 text-center align-top whitespace-normal break-words">
                             <button
                               onClick={() => handleDeleteResourceRow(item.id)}
@@ -2138,7 +2331,7 @@ export default function ResourceMobilizationView({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <h4 className="text-sm font-black text-slate-900 dark:text-white">
                               {rec.monthName}
                             </h4>
@@ -2153,10 +2346,24 @@ export default function ResourceMobilizationView({
                           </span>
                         </div>
 
-                        <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          {rec.status}
-                        </span>
+                        {rec.isLocked ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 shrink-0">
+                            <Lock className="w-3 h-3" />
+                            Locked
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                            {rec.status}
+                          </span>
+                        )}
                       </div>
+
+                      {rec.isLocked && (
+                        <div className="mt-2.5 text-[10px] px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 text-rose-800 dark:text-rose-300">
+                          Approved &amp; locked by <strong>{rec.approvedBy || rec.lockedBy || 'Directorate Admin'}</strong>
+                          {rec.approvedAt ? ` (${new Date(rec.approvedAt).toLocaleDateString()})` : ''}.
+                        </div>
+                      )}
 
                       <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
                         <div className="bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-slate-150 dark:border-slate-700/60">
@@ -2176,7 +2383,7 @@ export default function ResourceMobilizationView({
                       )}
                     </div>
 
-                    <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
                       <button
                         onClick={() => setSelectedMonthId(rec.id)}
                         className={`text-xs font-bold px-3 py-1.5 rounded-xl transition flex items-center gap-1 ${
@@ -2189,15 +2396,41 @@ export default function ResourceMobilizationView({
                         {isSelected ? 'Currently Viewing' : 'Select This Month'}
                       </button>
 
-                      {!isReadonly && monthlyRecords.length > 1 && (
-                        <button
-                          onClick={() => handleDeleteMonth(rec.id)}
-                          className="text-slate-400 hover:text-rose-600 p-1.5 transition rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/20"
-                          title="Delete monthly record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {!isReadonly && !rec.isLocked && isDirectorateAdmin && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleLockMonth(rec, e)}
+                            className="text-[11px] font-bold px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition flex items-center gap-1 cursor-pointer"
+                            title="Directorate Admin Only: Approve & Lock this month's Logistics data"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            Approve &amp; Lock
+                          </button>
+                        )}
+
+                        {!isReadonly && rec.isLocked && isMasterAdmin && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleLockMonth(rec, e)}
+                            className="text-[11px] font-bold px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white transition flex items-center gap-1 cursor-pointer"
+                            title="Master Admin Only: Revert lock to edit format"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            Revert Lock
+                          </button>
+                        )}
+
+                        {!isReadonly && !rec.isLocked && monthlyRecords.length > 1 && (
+                          <button
+                            onClick={() => handleDeleteMonth(rec.id)}
+                            className="text-slate-400 hover:text-rose-600 p-1.5 transition rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/20"
+                            title="Delete monthly record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                   </div>

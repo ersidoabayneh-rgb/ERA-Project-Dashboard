@@ -307,6 +307,14 @@ export interface MonthlyResourceRecord {
   recordedDate: string; // e.g. "2026-09-12"
   recordedBy?: string;
   status: 'Draft' | 'Submitted' | 'Approved' | 'Finalized';
+  isLocked?: boolean;
+  approvedByDirectorate?: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
+  lockedAt?: string;
+  lockedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
   resourceMobilization: ResourceMobilizationItem[];
   materialProduction: MaterialProductionItem[];
   notes?: string;

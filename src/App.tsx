@@ -39,7 +39,7 @@ import {
   Unlock
 } from 'lucide-react';
 
-import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
+import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
 import { createProjectHistoryEntry } from './lib/projectAuditDiff';
 import { getProjectDlpInfo } from './lib/dlpUtils';
 import { syncProjectQuantitiesAndLinear } from './utils/quantityLinearSync';
@@ -3363,10 +3363,60 @@ let isBatchSyncRunning = false;
       guardedEfyPlans = nextEfyCopy;
     }
 
+    // 2d. Logistics, Material Production & Supply Monthly Record Lock Governance
+    //     Approve & Lock: Directorate Admin ONLY; Revert Lock / Unlock to Edit Format: Master Admin ONLY
+    let guardedMonthlyResourceRecords = fields.monthlyResourceRecords;
+    if (fields.monthlyResourceRecords !== undefined) {
+      const prevRecords: MonthlyResourceRecord[] = currentProject.monthlyResourceRecords || [];
+      const prevById = new Map<string, MonthlyResourceRecord>(prevRecords.map(r => [r.id, r]));
+      const nextById = new Map<string, MonthlyResourceRecord>(fields.monthlyResourceRecords.map(r => [r.id, r]));
+
+      for (const prevRec of prevRecords) {
+        if (prevRec.isLocked && !nextById.has(prevRec.id)) {
+          alert(`🔒 MONTHLY LOGISTICS RECORD LOCKED\n\n${prevRec.monthName || prevRec.month} is approved and locked by Directorate Admin. Only Master Admin can revert the lock before modifying or removing records.`);
+          return;
+        }
+      }
+
+      const sanitizedNextRecords: MonthlyResourceRecord[] = [];
+      for (const nextRec of fields.monthlyResourceRecords) {
+        const prevRec = prevById.get(nextRec.id);
+        const wasLocked = Boolean(prevRec?.isLocked);
+        const willLock = Boolean(nextRec.isLocked);
+
+        if (!wasLocked && willLock && !isStrictDirectorateAdmin(currentUserObj)) {
+          alert(`Unauthorized: Approving and locking ${nextRec.monthName || nextRec.month} Logistics data is restricted exclusively to Directorate Admin.`);
+          return;
+        }
+        if (wasLocked && !willLock && !isStrictMasterAdmin(currentUserObj)) {
+          alert(`Unauthorized: ${nextRec.monthName || nextRec.month} Logistics data is approved and locked by Directorate Admin. Only Master Admin is authorized to revert the lock to edit format.`);
+          return;
+        }
+
+        if (wasLocked && willLock && prevRec) {
+          sanitizedNextRecords.push(prevRec);
+        } else {
+          sanitizedNextRecords.push(nextRec);
+        }
+      }
+      guardedMonthlyResourceRecords = sanitizedNextRecords;
+    }
+
     const updatedProject = {
       ...currentProject,
       ...fields,
       ...(guardedEfyPlans !== undefined ? { efyPlans: guardedEfyPlans } : {}),
+      ...(guardedMonthlyResourceRecords !== undefined
+        ? {
+            monthlyResourceRecords: guardedMonthlyResourceRecords,
+            ...(fields.resourceMobilization !== undefined && guardedMonthlyResourceRecords[0]?.isLocked
+              ? { resourceMobilization: guardedMonthlyResourceRecords[0].resourceMobilization }
+              : {}),
+            ...(fields.materialProduction !== undefined && guardedMonthlyResourceRecords[0]?.isLocked
+              ? { materialProduction: guardedMonthlyResourceRecords[0].materialProduction }
+              : {}),
+          }
+        : {}),
       lastModifiedBy: currentUserObj.username,
       lastModifiedAt: new Date().toISOString(),
       lastModifiedSection: sectionName
@@ -6588,6 +6638,7 @@ let isBatchSyncRunning = false;
               {activeTab === 'resourceMobilization' && (
                 <ResourceMobilizationView
                   project={currentProject}
+                  currentUser={currentUserObj}
                   onUpdateProject={handleProjectUpdate}
                   isReadonly={!canUserEditPage(currentUserObj, 'resourceMobilization')}
                 />
