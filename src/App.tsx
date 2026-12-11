@@ -6485,11 +6485,21 @@ let isBatchSyncRunning = false;
                   currentUserObj={currentUserObj}
                   onSetPhysical={(val) => handleProjectUpdate({ physicalProgress: val }, 'Physical Progress')}
                   onUploadImage={(fileData) => {
-                    const imgs = [...currentProject.images, fileData];
+                    const existing = Array.isArray(currentProject.images)
+                      ? currentProject.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
+                      : [];
+                    const imgs = [...existing, fileData];
                     handleProjectUpdate({ images: imgs }, 'Field photo attachment Uploaded');
                   }}
+                  onUploadImages={(filesData) => {
+                    const existing = Array.isArray(currentProject.images)
+                      ? currentProject.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
+                      : [];
+                    const imgs = [...existing, ...filesData];
+                    handleProjectUpdate({ images: imgs }, `Field photo attachment Uploaded (${filesData.length})`);
+                  }}
                   onRemoveImage={(idx) => {
-                    const imgs = currentProject.images.filter((_, i) => i !== idx);
+                    const imgs = (currentProject.images || []).filter((_, i) => i !== idx);
                     handleProjectUpdate({ images: imgs }, 'Field photo attachment deleted');
                   }}
                   onClearImages={() => handleProjectUpdate({ images: [] }, 'Cleared Field photo Gallery')}
