@@ -650,6 +650,10 @@ export default function App() {
     } catch {}
     return null;
   });
+  const currentProjectRef = useRef<Project | null>(currentProject);
+  useEffect(() => {
+    currentProjectRef.current = currentProject;
+  }, [currentProject]);
 
   // User Guide Modal state
   const [isUserGuideOpen, setIsUserGuideOpen] = useState(false);
@@ -2259,9 +2263,17 @@ let isBatchSyncRunning = false;
                 if (idx === -1) {
                   merged.push(inc);
                 } else {
-                  const existingTime = merged[idx].lastModifiedAt ? new Date(merged[idx].lastModifiedAt!).getTime() : 0;
-                  const incTime = inc.lastModifiedAt ? new Date(inc.lastModifiedAt!).getTime() : 0;
-                  if (incTime >= existingTime) merged[idx] = inc;
+                  const existing = merged[idx];
+                  const existingTime = existing.lastModifiedAt ? new Date(existing.lastModifiedAt).getTime() : 0;
+                  const incTime = inc.lastModifiedAt ? new Date(inc.lastModifiedAt).getTime() : 0;
+                  const existingImgs = Array.isArray(existing.images) ? existing.images.filter(Boolean) : [];
+                  const incImgs = Array.isArray(inc.images) ? inc.images.filter(Boolean) : [];
+                  const preserveExistingImages =
+                    ((inc as any).__firestoreImagesTruncated || incTime === existingTime) &&
+                    existingImgs.length > incImgs.length;
+                  if (incTime >= existingTime) {
+                    merged[idx] = preserveExistingImages ? { ...inc, images: existingImgs } : inc;
+                  }
                 }
               });
               const filtered = merged.filter(p => !delSet.has(p.id));
@@ -2358,7 +2370,30 @@ let isBatchSyncRunning = false;
               deletedIds = JSON.parse(delStr);
             } catch {}
             const filtered = parsed.filter((p: Project) => !deletedIds.includes(p.id));
-            setProjects(filtered.map(syncProjectPayment));
+            const hasCompacted = filtered.some((p: any) => Boolean(p?.__mediaCompactedInIdb));
+            if (hasCompacted) {
+              void idbGetItem('era_proj_v28').then((idbRaw) => {
+                if (!idbRaw) return;
+                try {
+                  const idbParsed = JSON.parse(idbRaw);
+                  if (Array.isArray(idbParsed) && idbParsed.length > 0) {
+                    setProjects(idbParsed.filter((p: Project) => !deletedIds.includes(p.id)).map((p: any) => syncProjectPayment(normalizeProject(p))));
+                  }
+                } catch {}
+              });
+            } else {
+              setProjects(prev => {
+                const prevById = new Map<string, Project>(prev.map(p => [p.id, p]));
+                return filtered.map((p: any) => {
+                  const norm = syncProjectPayment(normalizeProject(p));
+                  const prevProj = prevById.get(norm.id);
+                  if (prevProj && (norm.images || []).length === 0 && (prevProj.images || []).length > 0 && p.__mediaCompactedInIdb) {
+                    return { ...norm, images: prevProj.images };
+                  }
+                  return norm;
+                });
+              });
+            }
           }
         }
         const localUsersStr = localStorage.getItem('era_users_v28');
@@ -2769,16 +2804,36 @@ let isBatchSyncRunning = false;
 
     // Dynamic asynchronous initialization from Cloud Databases (parallelized for zero delay)
     const initCloudDatabase = async () => {
-      // Recover from IndexedDB if localStorage was trimmed/offloaded on an earlier tight-quota save
+      let hydratedLocal = normalizedLocal;
+      // Always check IndexedDB for full media/projects (localStorage may have been compacted when multiple photos exceeded 5MB)
       try {
         const [idbProjsRaw, idbApprRaw] = await Promise.all([
-          !localStorage.getItem('era_proj_v28') ? idbGetItem('era_proj_v28') : Promise.resolve(null),
+          idbGetItem('era_proj_v28'),
           !localStorage.getItem('era_appr_v28') ? idbGetItem('era_appr_v28') : Promise.resolve(null),
         ]);
         if (idbProjsRaw) {
           const idbParsed = JSON.parse(idbProjsRaw);
           if (Array.isArray(idbParsed) && idbParsed.length > 0) {
-            setProjects(idbParsed.map((p: any) => syncProjectPayment(normalizeProject(p))));
+            const idbNorm = idbParsed.map((p: any) => syncProjectPayment(normalizeProject(p)));
+            const idbMap = new Map<string, Project>(idbNorm.map((p: Project) => [p.id, p]));
+            const localWasCompacted = projList.some((p: any) => Boolean(p?.__mediaCompactedInIdb));
+            if (!localStorage.getItem('era_proj_v28') || localWasCompacted) {
+              hydratedLocal = idbNorm;
+              setProjects(idbNorm);
+            } else {
+              // Merge richer images from IndexedDB if localStorage dropped compacted data URLs
+              hydratedLocal = normalizedLocal.map(lp => {
+                const idbProj = idbMap.get(lp.id);
+                if (!idbProj) return lp;
+                const lpImgs = Array.isArray(lp.images) ? lp.images.filter(Boolean) : [];
+                const idbImgs = Array.isArray(idbProj.images) ? idbProj.images.filter(Boolean) : [];
+                if (idbImgs.length > lpImgs.length) {
+                  return { ...lp, images: idbImgs };
+                }
+                return lp;
+              });
+              setProjects(hydratedLocal);
+            }
           }
         }
         if (idbApprRaw) {
@@ -2799,7 +2854,7 @@ let isBatchSyncRunning = false;
         ]);
 
         const delSet = new Set(deletedIds || []);
-        const cleanLocal = normalizedLocal.filter(p => !delSet.has(p.id));
+        const cleanLocal = hydratedLocal.filter(p => !delSet.has(p.id));
 
         if (cloudData && cloudData.length > 0) {
           const normalizedCloud = cloudData.filter(p => !delSet.has(p.id)).map(p => {
@@ -2818,7 +2873,7 @@ let isBatchSyncRunning = false;
             return { ...p, progressPlanHistory: sortProgressPlanHistoryDescending(history) };
           }).map(syncProjectPayment);
           
-          // Merge local and cloud projects ensuring conflict resolution with newer modification timestamp and zero history loss
+          // Merge local and cloud projects ensuring conflict resolution with newer modification timestamp and zero history/image loss
           const merged = [...cleanLocal];
           normalizedCloud.forEach(cloudProj => {
             const idx = merged.findIndex(p => p.id === cloudProj.id);
@@ -2835,9 +2890,16 @@ let isBatchSyncRunning = false;
               (cloudProj.progressPlanHistory || []).forEach(h => { if (h?.id) historyMap.set(h.id, h); });
               const mergedHistory = sortProgressPlanHistoryDescending(Array.from(historyMap.values()));
 
+              const existingImgs = Array.isArray(existing.images) ? existing.images.filter(Boolean) : [];
+              const cloudImgs = Array.isArray(cloudProj.images) ? cloudProj.images.filter(Boolean) : [];
+              const keepExistingImgs =
+                ((cloudProj as any).__firestoreImagesTruncated || cloudTime === existingTime) &&
+                existingImgs.length > cloudImgs.length;
+
               const base = cloudTime >= existingTime ? cloudProj : existing;
               merged[idx] = {
                 ...base,
+                ...(keepExistingImgs ? { images: existingImgs } : {}),
                 progressPlanHistory: mergedHistory.length > 0 ? mergedHistory : sortProgressPlanHistoryDescending(base.progressPlanHistory || [])
               };
             }
@@ -6485,24 +6547,41 @@ let isBatchSyncRunning = false;
                   currentUserObj={currentUserObj}
                   onSetPhysical={(val) => handleProjectUpdate({ physicalProgress: val }, 'Physical Progress')}
                   onUploadImage={(fileData) => {
-                    const existing = Array.isArray(currentProject.images)
-                      ? currentProject.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
+                    const latestProj = currentProjectRef.current || currentProject;
+                    const existing = Array.isArray(latestProj.images)
+                      ? latestProj.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
                       : [];
                     const imgs = [...existing, fileData];
+                    if (currentProjectRef.current) {
+                      currentProjectRef.current = { ...latestProj, images: imgs };
+                    }
                     handleProjectUpdate({ images: imgs }, 'Field photo attachment Uploaded');
                   }}
                   onUploadImages={(filesData) => {
-                    const existing = Array.isArray(currentProject.images)
-                      ? currentProject.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
+                    const latestProj = currentProjectRef.current || currentProject;
+                    const existing = Array.isArray(latestProj.images)
+                      ? latestProj.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
                       : [];
                     const imgs = [...existing, ...filesData];
+                    if (currentProjectRef.current) {
+                      currentProjectRef.current = { ...latestProj, images: imgs };
+                    }
                     handleProjectUpdate({ images: imgs }, `Field photo attachment Uploaded (${filesData.length})`);
                   }}
                   onRemoveImage={(idx) => {
-                    const imgs = (currentProject.images || []).filter((_, i) => i !== idx);
+                    const latestProj = currentProjectRef.current || currentProject;
+                    const imgs = (latestProj.images || []).filter((_, i) => i !== idx);
+                    if (currentProjectRef.current) {
+                      currentProjectRef.current = { ...latestProj, images: imgs };
+                    }
                     handleProjectUpdate({ images: imgs }, 'Field photo attachment deleted');
                   }}
-                  onClearImages={() => handleProjectUpdate({ images: [] }, 'Cleared Field photo Gallery')}
+                  onClearImages={() => {
+                    if (currentProjectRef.current) {
+                      currentProjectRef.current = { ...currentProjectRef.current, images: [] };
+                    }
+                    handleProjectUpdate({ images: [] }, 'Cleared Field photo Gallery');
+                  }}
                   onProjectUpdate={handleProjectUpdate}
                   onSwitchTab={setActiveTab}
                   onDeleteProject={handleDeleteProject}

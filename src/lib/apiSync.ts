@@ -262,7 +262,18 @@ export function normalizeProject(p: any): Project {
         }))
       : tmpl.history,
     annual: Array.isArray(p.annual) ? p.annual : tmpl.annual,
-    images: Array.isArray(p.images) ? p.images : tmpl.images,
+    images: Array.isArray(p.images)
+      ? p.images.filter((img: any) =>
+          typeof img === 'string'
+            ? img.trim().length > 0
+            : Boolean(
+                img &&
+                  typeof img === 'object' &&
+                  ((typeof img.url === 'string' && img.url.trim().length > 0) ||
+                    (typeof img.dataUrl === 'string' && img.dataUrl.trim().length > 0))
+              )
+        )
+      : tmpl.images,
     dlpDefects: Array.isArray(p.dlpDefects) ? p.dlpDefects : (Array.isArray(tmpl.dlpDefects) ? tmpl.dlpDefects : []),
     dailyActivities: Array.isArray(p.dailyActivities) ? p.dailyActivities : (p.id === 'proj_default' ? (tmpl.dailyActivities || []) : []),
     dailySiteLogs: p.dailySiteLogs && typeof p.dailySiteLogs === 'object' && !Array.isArray(p.dailySiteLogs) ? p.dailySiteLogs : {},
@@ -351,7 +362,33 @@ export async function safeSyncProject(proj: Project, isBackgroundQueueSync = fal
   if (!isSyncSuspended()) {
     try {
       const cleanNormalized = JSON.parse(JSON.stringify(normalized));
+      delete cleanNormalized.__mediaCompactedInIdb;
+      delete cleanNormalized.__firestoreImagesTruncated;
       cleanNormalized.updatedAt = new Date().toISOString();
+
+      // Guard against Firestore's 1 MiB (1,048,576 byte) per-document hard limit
+      const getByteSize = (obj: any) => {
+        const raw = JSON.stringify(obj);
+        return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(raw).length : raw.length * 2;
+      };
+      const FIRESTORE_SAFE_BYTES = 920_000;
+      if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES && Array.isArray(cleanNormalized.history) && cleanNormalized.history.length > 25) {
+        cleanNormalized.history = cleanNormalized.history.slice(0, 25);
+      }
+      if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES && Array.isArray(cleanNormalized.images) && cleanNormalized.images.length > 0) {
+        const keptImages: any[] = [];
+        for (const img of cleanNormalized.images) {
+          keptImages.push(img);
+          cleanNormalized.images = keptImages;
+          if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES) {
+            keptImages.pop();
+            cleanNormalized.images = keptImages;
+            cleanNormalized.__firestoreImagesTruncated = true;
+            break;
+          }
+        }
+      }
+
       await setDoc(doc(db, 'projects', normalized.id), cleanNormalized, { merge: true });
       recordSyncLog({
         recordType: 'project',

@@ -39,7 +39,8 @@ import {
   ZoomOut,
   RotateCcw,
   Download,
-  X
+  X,
+  LayoutGrid
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -125,29 +126,58 @@ export default function DashboardView({
   const [imageLoadError, setImageLoadError] = useState<boolean>(false);
   const [isDraggingGallery, setIsDraggingGallery] = useState<boolean>(false);
   const [isUploadingImages, setIsUploadingImages] = useState<boolean>(false);
+  const [galleryNotice, setGalleryNotice] = useState<string | null>(null);
+  const [failedImageKeys, setFailedImageKeys] = useState<Record<string, boolean>>({});
+  const [lightboxShowGrid, setLightboxShowGrid] = useState<boolean>(false);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
+  const activeThumbRef = useRef<HTMLButtonElement | null>(null);
 
   const galleryImages = useMemo(() => {
-    return (Array.isArray(project.images) ? project.images : [])
-      .map((img, originalIndex) => {
-        const rawSrc =
-          typeof img === 'string'
-            ? img
-            : (img as { url?: string; dataUrl?: string } | null)?.url ||
-              (img as { url?: string; dataUrl?: string } | null)?.dataUrl ||
-              '';
-        return {
-          src: typeof rawSrc === 'string' ? rawSrc.trim() : '',
-          originalIndex
-        };
-      })
-      .filter((item) => item.src.length > 0);
+    const rawList = Array.isArray(project.images) ? project.images : [];
+    const normalized: { src: string; originalIndex: number; uid: string }[] = [];
+    rawList.forEach((img, originalIndex) => {
+      const rawSrc =
+        typeof img === 'string'
+          ? img
+          : (img as { url?: string; dataUrl?: string } | null)?.url ||
+            (img as { url?: string; dataUrl?: string } | null)?.dataUrl ||
+            '';
+      const cleaned = typeof rawSrc === 'string' ? rawSrc.trim() : '';
+      if (cleaned.length > 0) {
+        normalized.push({
+          src: cleaned,
+          originalIndex,
+          uid: `${originalIndex}-${cleaned.length}-${cleaned.slice(-20)}`
+        });
+      }
+    });
+    return normalized;
   }, [project.images]);
+
+  const latestImagesRef = useRef<string[]>([]);
+  useEffect(() => {
+    latestImagesRef.current = galleryImages.map((g) => g.src);
+  }, [galleryImages]);
+
+  useEffect(() => {
+    setFailedImageKeys({});
+    setGalleryNotice(null);
+    setLightboxShowGrid(false);
+  }, [project.id]);
+
+  useEffect(() => {
+    if (selectedImageIndex !== null && activeThumbRef.current) {
+      try {
+        activeThumbRef.current.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      } catch {}
+    }
+  }, [selectedImageIndex]);
 
   const closeLightbox = useCallback(() => {
     setSelectedImageIndex(null);
     setZoomLevel(1);
     setImageLoadError(false);
+    setLightboxShowGrid(false);
     if (typeof document !== 'undefined' && document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
@@ -940,18 +970,22 @@ export default function DashboardView({
           resolve(null);
           return;
         }
-        // Keep SVGs, GIFs, or already-compact images intact
-        const isRaster = /^data:image\/(jpeg|jpg|png|webp|bmp)/i.test(rawResult);
-        if (!isRaster) {
+        // Keep SVGs or animated GIFs intact unless oversized
+        const isSvgOrGif = /^data:image\/(svg\+xml|gif)/i.test(rawResult);
+        if (isSvgOrGif) {
           resolve(rawResult);
           return;
         }
         const imgEl = new Image();
         imgEl.onload = () => {
-          const maxDim = 1600;
+          const maxDim = 1280;
           const { naturalWidth, naturalHeight } = imgEl;
-          const needsResize = naturalWidth > maxDim || naturalHeight > maxDim || rawResult.length > 300_000;
-          if (!needsResize || naturalWidth === 0 || naturalHeight === 0) {
+          if (naturalWidth === 0 || naturalHeight === 0) {
+            resolve(rawResult);
+            return;
+          }
+          const needsResize = naturalWidth > maxDim || naturalHeight > maxDim || rawResult.length > 160_000;
+          if (!needsResize) {
             resolve(rawResult);
             return;
           }
@@ -967,14 +1001,24 @@ export default function DashboardView({
               resolve(rawResult);
               return;
             }
+            // Fill solid white background so transparent PNGs/WebPs don't render black when exported as JPEG
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetW, targetH);
             ctx.drawImage(imgEl, 0, 0, targetW, targetH);
-            const compressed = canvas.toDataURL('image/jpeg', 0.84);
+
+            let compressed = canvas.toDataURL('image/jpeg', 0.78);
+            if (compressed.length > 220_000) {
+              compressed = canvas.toDataURL('image/jpeg', 0.66);
+            }
+            if (compressed.length > 280_000) {
+              compressed = canvas.toDataURL('image/jpeg', 0.56);
+            }
             resolve(compressed.length < rawResult.length ? compressed : rawResult);
           } catch {
             resolve(rawResult);
           }
         };
-        imgEl.onerror = () => resolve(rawResult);
+        imgEl.onerror = () => resolve(rawResult.startsWith('data:image/') ? rawResult : null);
         imgEl.src = rawResult;
       };
       reader.readAsDataURL(file);
@@ -983,23 +1027,52 @@ export default function DashboardView({
 
   const processImageFiles = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name));
-    if (files.length === 0) return;
+    const allSelected = Array.from(fileList);
+    const files = allSelected.filter(
+      (f) =>
+        !f.type ||
+        f.type.startsWith('image/') ||
+        /\.(png|jpe?g|jfif|webp|gif|bmp|svg|avif|heic|heif|tiff?)$/i.test(f.name)
+    );
+    if (files.length === 0) {
+      setGalleryNotice('Selected files are not recognized image formats (PNG, JPG, WebP, GIF, SVG).');
+      return;
+    }
 
+    setGalleryNotice(null);
     setIsUploadingImages(true);
     try {
-      const processed = (await Promise.all(files.map(readAndCompressImageFile))).filter(
-        (item): item is string => typeof item === 'string' && item.length > 0
-      );
-      if (processed.length === 0) return;
+      const processed: string[] = [];
+      let failedCount = 0;
+
+      // Process in small concurrent batches of 3 to avoid memory spikes when many photos are selected
+      for (let i = 0; i < files.length; i += 3) {
+        const batch = files.slice(i, i + 3);
+        const batchResults = await Promise.all(batch.map(readAndCompressImageFile));
+        batchResults.forEach((res) => {
+          if (typeof res === 'string' && res.length > 0) {
+            processed.push(res);
+          } else {
+            failedCount++;
+          }
+        });
+      }
+
+      if (processed.length === 0) {
+        setGalleryNotice('Could not read the selected image file(s). Please try PNG, JPG, or WebP format.');
+        return;
+      }
+
+      if (failedCount > 0) {
+        setGalleryNotice(`Uploaded ${processed.length} photo(s); ${failedCount} file(s) could not be read.`);
+      }
 
       if (onUploadImages) {
         onUploadImages(processed);
       } else if (onProjectUpdate) {
-        const existing = Array.isArray(project.images)
-          ? project.images.filter((img) => (typeof img === 'string' ? img.trim().length > 0 : Boolean(img)))
-          : [];
-        onProjectUpdate({ images: [...existing, ...processed] }, `Field photo attachment Uploaded (${processed.length})`);
+        const nextImages = [...latestImagesRef.current, ...processed];
+        latestImagesRef.current = nextImages;
+        onProjectUpdate({ images: nextImages }, `Field photo attachment Uploaded (${processed.length})`);
       } else {
         processed.forEach((dataUrl) => onUploadImage(dataUrl));
       }
@@ -2842,24 +2915,40 @@ export default function DashboardView({
 
       {/* Drag & Drop Upload gallery */}
       <section className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-2.5 sm:p-3 rounded-lg shadow-2xs space-y-2.5">
-        <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-700 pb-1.5">
+        <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 dark:border-slate-700 pb-1.5">
           <span className="font-bold text-xs flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
             <ImageIcon className="w-4 h-4 text-emerald-500 animate-pulse" />
             <span>Field Engineering Image Gallery</span>
             {galleryImages.length > 0 && (
-              <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                {galleryImages.length}
+              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                {galleryImages.length} {galleryImages.length === 1 ? 'Photo' : 'Photos'}
               </span>
             )}
           </span>
-          <button
-            type="button"
-            onClick={onClearImages}
-            disabled={galleryImages.length === 0}
-            className="flex items-center gap-1 text-2xs bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/20 dark:text-rose-455 px-2 py-0.5 rounded-lg font-extrabold transition disabled:opacity-50 cursor-pointer"
-          >
-            Clear Gallery
-          </button>
+          <div className="flex items-center gap-1.5">
+            {galleryImages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxShowGrid(galleryImages.length > 1);
+                  setSelectedImageIndex(0);
+                }}
+                className="flex items-center gap-1 text-2xs bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 px-2 py-0.5 rounded-lg font-extrabold transition cursor-pointer"
+                title="View all uploaded photos in Full Screen"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>Full Screen ({galleryImages.length})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClearImages}
+              disabled={galleryImages.length === 0}
+              className="flex items-center gap-1 text-2xs bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/20 dark:text-rose-455 px-2 py-0.5 rounded-lg font-extrabold transition disabled:opacity-50 cursor-pointer"
+            >
+              Clear Gallery
+            </button>
+          </div>
         </div>
 
         {/* Drag Drop Input Section */}
@@ -2890,10 +2979,10 @@ export default function DashboardView({
         >
           <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1" />
           <span className="font-semibold block text-xs">
-            {isUploadingImages ? 'Processing & uploading photos...' : 'Drag and drop site photos here or click below'}
+            {isUploadingImages ? 'Processing & uploading selected photos...' : 'Drag and drop single or multiple site photos here, or click to select'}
           </span>
           <span className="text-[10px] text-slate-400 block mt-0.5">
-            Supports PNG, JPG, WebP formats · Click any uploaded photo to view Full Screen
+            Supports PNG, JPG, WebP formats · Multi-file selection supported · Click any photo to make Full Screen
           </span>
           <input 
             type="file" 
@@ -2904,30 +2993,59 @@ export default function DashboardView({
           />
         </div>
 
-        {/* Grid Lists of Images */}
-        {galleryImages.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
-            <AnimatePresence>
-              {galleryImages.map((item, idx) => (
-                <motion.div
-                  key={`${item.originalIndex}-${item.src.slice(0, 48)}`}
-                  layout
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.9 }}
-                  className="relative group aspect-square rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer"
-                  onClick={() => setSelectedImageIndex(idx)}
-                  title="Click to make full screen"
-                >
-                  <img 
-                    src={item.src} 
-                    alt={`Field site photo ${idx + 1}`}
-                    className="w-full h-full object-cover transition duration-300 group-hover:scale-105"
-                  />
+        {galleryNotice && (
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] font-semibold">
+            <span>{galleryNotice}</span>
+            <button
+              type="button"
+              onClick={() => setGalleryNotice(null)}
+              className="p-0.5 hover:bg-amber-200/50 rounded cursor-pointer"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-                  {/* Hover Full-Screen Callout */}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end justify-between p-1.5 pointer-events-none">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-white bg-black/55 px-1.5 py-0.5 rounded">
+        {/* Responsive Multi-Photo Grid */}
+        {galleryImages.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+            {galleryImages.map((item, idx) => {
+              const isBroken = Boolean(failedImageKeys[item.uid]);
+              return (
+                <div
+                  key={item.uid}
+                  className="relative group aspect-[4/3] rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer transition-shadow hover:shadow-md"
+                  onClick={() => {
+                    setLightboxShowGrid(false);
+                    setSelectedImageIndex(idx);
+                  }}
+                  title={`Photo ${idx + 1} of ${galleryImages.length} — Click to make full screen`}
+                >
+                  {isBroken ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center bg-slate-100 dark:bg-slate-900 text-slate-500">
+                      <AlertTriangle className="w-5 h-5 text-amber-500 mb-1" />
+                      <span className="text-[10px] font-semibold leading-tight">Preview unavailable</span>
+                    </div>
+                  ) : (
+                    <img 
+                      src={item.src} 
+                      alt={`Field site photo ${idx + 1}`}
+                      loading="eager"
+                      decoding="async"
+                      onError={() =>
+                        setFailedImageKeys((prev) => (prev[item.uid] ? prev : { ...prev, [item.uid]: true }))
+                      }
+                      className="w-full h-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                  )}
+
+                  {/* Photo Index Badge & Hover Full-Screen Callout */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-black/25 opacity-100 sm:opacity-90 group-hover:opacity-100 transition-opacity flex items-end justify-between p-1.5 pointer-events-none">
+                    <span className="text-[10px] font-extrabold text-white bg-black/60 px-1.5 py-0.5 rounded">
+                      #{idx + 1}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-white bg-black/60 px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity">
                       <Maximize2 className="w-3 h-3" />
                       Full Screen
                     </span>
@@ -2938,6 +3056,7 @@ export default function DashboardView({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      setLightboxShowGrid(false);
                       setSelectedImageIndex(idx);
                     }}
                     className="absolute top-1.5 left-1.5 p-1 bg-black/65 hover:bg-blue-600 text-white rounded-md opacity-90 sm:opacity-0 group-hover:opacity-100 transition z-10 cursor-pointer"
@@ -2960,9 +3079,9 @@ export default function DashboardView({
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
-                </motion.div>
-              ))}
-            </AnimatePresence>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -2990,7 +3109,9 @@ export default function DashboardView({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-blue-600/80 text-white">
-                        Photo {selectedImageIndex + 1} of {galleryImages.length}
+                        {lightboxShowGrid
+                          ? `All ${galleryImages.length} Photos`
+                          : `Photo ${selectedImageIndex + 1} of ${galleryImages.length}`}
                       </span>
                       <span className="text-xs sm:text-sm font-bold text-slate-100 truncate">
                         {project.name}
@@ -3002,39 +3123,58 @@ export default function DashboardView({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setZoomLevel((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                      className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition cursor-pointer"
-                      title="Zoom Out (-)"
-                    >
-                      <ZoomOut className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setZoomLevel(1)}
-                      className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11px] font-mono font-bold transition cursor-pointer"
-                      title="Reset Zoom to Fit Screen"
-                    >
-                      {Math.round(zoomLevel * 100)}%
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setZoomLevel((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-                      className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition cursor-pointer"
-                      title="Zoom In (+)"
-                    >
-                      <ZoomIn className="w-4 h-4" />
-                    </button>
-                    {zoomLevel !== 1 && (
+                    {galleryImages.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => setZoomLevel(1)}
-                        className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition cursor-pointer"
-                        title="Reset Fit"
+                        onClick={() => setLightboxShowGrid((g) => !g)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer ${
+                          lightboxShowGrid
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-white/10 hover:bg-white/20 text-white'
+                        }`}
+                        title={lightboxShowGrid ? 'Switch to Single Photo View' : 'View All Photos Grid'}
                       >
-                        <RotateCcw className="w-4 h-4" />
+                        <LayoutGrid className="w-4 h-4" />
+                        <span className="hidden md:inline">{lightboxShowGrid ? 'Single View' : 'All Photos'}</span>
                       </button>
+                    )}
+                    {!lightboxShowGrid && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setZoomLevel((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                          className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition cursor-pointer"
+                          title="Zoom Out (-)"
+                        >
+                          <ZoomOut className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setZoomLevel(1)}
+                          className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11px] font-mono font-bold transition cursor-pointer"
+                          title="Reset Zoom to Fit Screen"
+                        >
+                          {Math.round(zoomLevel * 100)}%
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setZoomLevel((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                          className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition cursor-pointer"
+                          title="Zoom In (+)"
+                        >
+                          <ZoomIn className="w-4 h-4" />
+                        </button>
+                        {zoomLevel !== 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setZoomLevel(1)}
+                            className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition cursor-pointer"
+                            title="Reset Fit"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        )}
+                      </>
                     )}
 
                     <button
@@ -3046,14 +3186,16 @@ export default function DashboardView({
                       {isBrowserFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                     </button>
 
-                    <a
-                      href={galleryImages[selectedImageIndex].src}
-                      download={`Field_Site_Photo_${project.id || 'ERA'}_${selectedImageIndex + 1}.jpg`}
-                      className="p-2 bg-white/10 hover:bg-emerald-600 text-white rounded-lg transition cursor-pointer"
-                      title="Download Photo"
-                    >
-                      <Download className="w-4 h-4" />
-                    </a>
+                    {!lightboxShowGrid && (
+                      <a
+                        href={galleryImages[selectedImageIndex].src}
+                        download={`Field_Site_Photo_${project.id || 'ERA'}_${selectedImageIndex + 1}.jpg`}
+                        className="p-2 bg-white/10 hover:bg-emerald-600 text-white rounded-lg transition cursor-pointer"
+                        title="Download Photo"
+                      >
+                        <Download className="w-4 h-4" />
+                      </a>
+                    )}
 
                     <button
                       type="button"
@@ -3067,101 +3209,134 @@ export default function DashboardView({
                   </div>
                 </div>
 
-                {/* Main Center Image Stage (Never overlapped by header or thumbnails) */}
-                <div
-                  className="flex-1 min-h-0 w-full relative flex items-center justify-center p-3 sm:p-6 overflow-auto"
-                  onClick={(e) => {
-                    if (e.target === e.currentTarget) {
-                      closeLightbox();
-                    }
-                  }}
-                >
-                  {/* Navigation Left */}
-                  {selectedImageIndex > 0 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedImageIndex(selectedImageIndex - 1);
-                      }}
-                      className="fixed left-3 sm:left-5 top-1/2 -translate-y-1/2 p-3 bg-black/55 hover:bg-black/80 text-white rounded-full border border-white/15 transition cursor-pointer z-20 shadow-lg"
-                      title="Previous Image (←)"
-                      aria-label="Previous Image"
-                    >
-                      <ChevronLeft className="w-6 h-6" />
-                    </button>
-                  )}
-
-                  {/* Navigation Right */}
-                  {selectedImageIndex < galleryImages.length - 1 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedImageIndex(selectedImageIndex + 1);
-                      }}
-                      className="fixed right-3 sm:right-5 top-1/2 -translate-y-1/2 p-3 bg-black/55 hover:bg-black/80 text-white rounded-full border border-white/15 transition cursor-pointer z-20 shadow-lg"
-                      title="Next Image (→)"
-                      aria-label="Next Image"
-                    >
-                      <ChevronRight className="w-6 h-6" />
-                    </button>
-                  )}
-
-                  {imageLoadError ? (
-                    <div className="flex flex-col items-center justify-center gap-3 p-8 rounded-2xl bg-slate-900/90 border border-white/15 text-slate-200 max-w-md text-center">
-                      <AlertTriangle className="w-10 h-10 text-amber-400" />
-                      <p className="text-sm font-bold">Unable to display this image preview</p>
-                      <p className="text-xs text-slate-400">
-                        The photo format may be unsupported or the file data was incomplete. Try re-uploading the image as PNG, JPG, or WebP.
-                      </p>
+                {/* Main Center Stage: Either Multi-Photo Contact Sheet Grid or Single Full-Screen Photo */}
+                {lightboxShowGrid ? (
+                  <div className="flex-1 min-h-0 w-full overflow-y-auto p-4 sm:p-6">
+                    <div className="max-w-7xl mx-auto grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                      {galleryImages.map((imgItem, idx) => (
+                        <button
+                          key={`lightbox-grid-${imgItem.uid}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedImageIndex(idx);
+                            setLightboxShowGrid(false);
+                          }}
+                          className={`group relative aspect-[4/3] rounded-xl overflow-hidden border-2 bg-black/40 transition cursor-pointer ${
+                            idx === selectedImageIndex
+                              ? 'border-blue-500 ring-2 ring-blue-400/50'
+                              : 'border-white/15 hover:border-white/40'
+                          }`}
+                        >
+                          <img
+                            src={imgItem.src}
+                            alt={`Field site photo ${idx + 1}`}
+                            className="w-full h-full object-contain bg-black/60 group-hover:scale-[1.02] transition-transform duration-200"
+                          />
+                          <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none">
+                            <span className="text-xs font-bold text-white bg-black/75 px-2 py-0.5 rounded-md">
+                              Photo #{idx + 1}
+                            </span>
+                            <span className="text-[11px] font-semibold text-white bg-blue-600/85 px-2 py-0.5 rounded-md opacity-0 group-hover:opacity-100 transition-opacity">
+                              Focus
+                            </span>
+                          </div>
+                        </button>
+                      ))}
                     </div>
-                  ) : (
-                    <motion.img
-                      key={`${selectedImageIndex}-${galleryImages[selectedImageIndex].src.slice(0, 48)}`}
-                      initial={{ scale: 0.96, opacity: 0 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      exit={{ scale: 0.96, opacity: 0 }}
-                      transition={{ duration: 0.18 }}
-                      src={galleryImages[selectedImageIndex].src}
-                      alt={`Field site photo ${selectedImageIndex + 1}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setZoomLevel((z) => (z === 1 ? 1.75 : 1));
-                      }}
-                      onError={() => setImageLoadError(true)}
-                      style={
-                        zoomLevel === 1
-                          ? undefined
-                          : {
-                              height: `${Math.round(zoomLevel * 78)}vh`,
-                              maxWidth: 'none',
-                              maxHeight: 'none',
-                              width: 'auto'
-                            }
+                  </div>
+                ) : (
+                  <div
+                    className="flex-1 min-h-0 w-full relative flex items-center justify-center p-3 sm:p-6 overflow-auto"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) {
+                        closeLightbox();
                       }
-                      className={`rounded-xl shadow-2xl border border-white/15 bg-black/30 object-contain transition-all duration-150 ${
-                        zoomLevel === 1
-                          ? 'max-w-full max-h-full w-auto h-auto cursor-zoom-in'
-                          : 'cursor-zoom-out'
-                      }`}
-                    />
-                  )}
-                </div>
+                    }}
+                  >
+                    {/* Navigation Left */}
+                    {selectedImageIndex > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedImageIndex(selectedImageIndex - 1);
+                        }}
+                        className="fixed left-3 sm:left-5 top-1/2 -translate-y-1/2 p-3 bg-black/55 hover:bg-black/80 text-white rounded-full border border-white/15 transition cursor-pointer z-20 shadow-lg"
+                        title="Previous Image (←)"
+                        aria-label="Previous Image"
+                      >
+                        <ChevronLeft className="w-6 h-6" />
+                      </button>
+                    )}
+
+                    {/* Navigation Right */}
+                    {selectedImageIndex < galleryImages.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedImageIndex(selectedImageIndex + 1);
+                        }}
+                        className="fixed right-3 sm:right-5 top-1/2 -translate-y-1/2 p-3 bg-black/55 hover:bg-black/80 text-white rounded-full border border-white/15 transition cursor-pointer z-20 shadow-lg"
+                        title="Next Image (→)"
+                        aria-label="Next Image"
+                      >
+                        <ChevronRight className="w-6 h-6" />
+                      </button>
+                    )}
+
+                    {imageLoadError ? (
+                      <div className="flex flex-col items-center justify-center gap-3 p-8 rounded-2xl bg-slate-900/90 border border-white/15 text-slate-200 max-w-md text-center">
+                        <AlertTriangle className="w-10 h-10 text-amber-400" />
+                        <p className="text-sm font-bold">Unable to display this image preview</p>
+                        <p className="text-xs text-slate-400">
+                          The photo format may be unsupported or the file data was incomplete. Try re-uploading the image as PNG, JPG, or WebP.
+                        </p>
+                      </div>
+                    ) : (
+                      <img
+                        key={galleryImages[selectedImageIndex].uid}
+                        src={galleryImages[selectedImageIndex].src}
+                        alt={`Field site photo ${selectedImageIndex + 1}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setZoomLevel((z) => (z === 1 ? 1.75 : 1));
+                        }}
+                        onError={() => setImageLoadError(true)}
+                        style={
+                          zoomLevel === 1
+                            ? undefined
+                            : {
+                                height: `${Math.round(zoomLevel * 78)}vh`,
+                                maxWidth: 'none',
+                                maxHeight: 'none',
+                                width: 'auto'
+                              }
+                        }
+                        className={`rounded-xl shadow-2xl border border-white/15 bg-black/30 object-contain transition-all duration-150 ${
+                          zoomLevel === 1
+                            ? 'max-w-full max-h-full w-auto h-auto cursor-zoom-in'
+                            : 'cursor-zoom-out'
+                        }`}
+                      />
+                    )}
+                  </div>
+                )}
 
                 {/* Non-overlapping Bottom Thumbnail Navigation Strip */}
-                {galleryImages.length > 1 && (
+                {galleryImages.length > 1 && !lightboxShowGrid && (
                   <div className="shrink-0 px-4 py-2.5 border-t border-white/10 bg-black/50 flex items-center justify-center">
                     <div className="flex items-center gap-2 overflow-x-auto max-w-full px-2 py-1">
                       {galleryImages.map((imgItem, idx) => (
                         <button
                           type="button"
-                          key={`thumb-${imgItem.originalIndex}`}
+                          ref={idx === selectedImageIndex ? activeThumbRef : undefined}
+                          key={`thumb-${imgItem.uid}`}
                           onClick={() => setSelectedImageIndex(idx)}
-                          className={`relative w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 transition cursor-pointer ${
+                          className={`relative w-14 h-12 rounded-lg overflow-hidden border-2 shrink-0 transition cursor-pointer ${
                             idx === selectedImageIndex
                               ? 'border-blue-500 scale-105 shadow-md ring-2 ring-blue-400/50'
-                              : 'border-white/15 opacity-55 hover:opacity-100'
+                              : 'border-white/15 opacity-60 hover:opacity-100'
                           }`}
                           title={`View Photo ${idx + 1}`}
                         >
@@ -3170,6 +3345,9 @@ export default function DashboardView({
                             alt={`Thumbnail ${idx + 1}`}
                             className="w-full h-full object-cover"
                           />
+                          <span className="absolute bottom-0.5 right-0.5 text-[9px] font-bold text-white bg-black/70 px-1 rounded">
+                            {idx + 1}
+                          </span>
                         </button>
                       ))}
                     </div>

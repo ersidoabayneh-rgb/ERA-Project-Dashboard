@@ -186,14 +186,30 @@ export function pruneReconstructibleStorage(aggressive = false): number {
 function stripHeavyMediaForCache(obj: any): any {
   if (!obj || typeof obj !== 'object') return obj;
   const clone: any = { ...obj };
+  let mediaStripped = false;
   if (Array.isArray(clone.images)) {
-    clone.images = clone.images.map((img: any) =>
-      typeof img === 'string' && img.startsWith('data:')
-        ? ''
-        : img && typeof img === 'object'
-          ? { ...img, url: typeof img.url === 'string' && img.url.startsWith('data:') ? '' : img.url, dataUrl: '' }
-          : img
-    );
+    clone.images = clone.images
+      .map((img: any) => {
+        if (typeof img === 'string') {
+          if (img.startsWith('data:')) {
+            mediaStripped = true;
+            return null;
+          }
+          return img.trim().length > 0 ? img : null;
+        }
+        if (img && typeof img === 'object') {
+          const urlIsData = typeof img.url === 'string' && img.url.startsWith('data:');
+          const dataUrlPresent = typeof img.dataUrl === 'string' && img.dataUrl.length > 0;
+          if (urlIsData || dataUrlPresent) {
+            mediaStripped = true;
+            const nextUrl = urlIsData ? '' : img.url;
+            return nextUrl ? { ...img, url: nextUrl, dataUrl: '' } : null;
+          }
+          return img;
+        }
+        return null;
+      })
+      .filter(Boolean);
   }
   if (Array.isArray(clone.bonds)) {
     clone.bonds = clone.bonds.map((b: any) =>
@@ -201,6 +217,9 @@ function stripHeavyMediaForCache(obj: any): any {
         ? { ...b, attachments: b.attachments.map((att: any) => ({ ...att, dataUrl: undefined })) }
         : b
     );
+  }
+  if (mediaStripped) {
+    clone.__mediaCompactedInIdb = true;
   }
   return clone;
 }
