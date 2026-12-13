@@ -55,7 +55,9 @@ import {
   clampTodateToProjectLength,
   computeLinkedEfyMetrics,
   mergeLinkedEfyIntoProgressPlan,
-  buildEfyPlansFromProgressPlan
+  buildEfyPlansFromProgressPlan,
+  resolvePreviousMonthTodate,
+  cascadeUnlockedHistoryTodates
 } from '../lib/efyPlanSync';
 import { generateProgressComparisonPdf } from '../lib/progressComparisonPdfGenerator';
 import { getCredentialSignatures } from '../lib/pdfReportEngine';
@@ -376,49 +378,92 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   const isActiveMonthLocked = Boolean(activeRecordMatch?.isLocked);
 
-  // Sync EFY Physical Plan values into activePlan when active period changes or external EFY edits arrive
+  const manualTodateOverrideRef = useRef<{ contractor: boolean; era: boolean; actual: boolean }>({
+    contractor: false,
+    era: false,
+    actual: false
+  });
+
+  useEffect(() => {
+    manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
+  }, [project.id, monthLabel, efyLabel]);
+
+  const prevMonthTodates = useMemo(
+    () =>
+      resolvePreviousMonthTodate(historyList, monthLabel, efyLabel, {
+        excludeId: activeRecordMatch?.id,
+        maxLengthKm: totalLength,
+        efyPlans: autoSyncEfy ? project.efyPlans : undefined
+      }),
+    [historyList, monthLabel, efyLabel, activeRecordMatch?.id, totalLength, autoSyncEfy, project.efyPlans]
+  );
+
+  // Sync EFY Physical Plan values and Previous Month Cumulative + Current Month into activePlan
   useEffect(() => {
     const efySig = JSON.stringify(project.efyPlans || {});
     const periodKey = `${project.id}::${monthLabel}::${efyLabel}`;
 
-    if (!autoSyncEfy || isActiveMonthLocked) {
+    if (isActiveMonthLocked) {
       prevPeriodLinkedRef.current = { key: periodKey, linked: linkedEfy };
       return;
     }
 
-    // If this efyPlans update originated directly from ProgressPlanView's own save/push, preserve user's quarter/efy inputs
-    if (
+    const efyFromOwnPush =
       lastPushedEfySigRef.current === efySig &&
-      prevPeriodLinkedRef.current?.key === periodKey
-    ) {
-      prevPeriodLinkedRef.current = { key: periodKey, linked: linkedEfy };
-      return;
-    }
+      prevPeriodLinkedRef.current?.key === periodKey;
 
     const prevLinkedForPeriod =
       prevPeriodLinkedRef.current?.key === periodKey ? prevPeriodLinkedRef.current.linked : undefined;
     prevPeriodLinkedRef.current = { key: periodKey, linked: linkedEfy };
 
-    if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData) return;
+    const shouldMergeEfy =
+      autoSyncEfy &&
+      !efyFromOwnPush &&
+      (linkedEfy.hasContractorData || linkedEfy.hasEraData || linkedEfy.hasActualData);
 
     setActivePlan(prev => {
-      const merged = mergeLinkedEfyIntoProgressPlan(prev, linkedEfy, prevLinkedForPeriod, { maxLengthKm: totalLength });
+      const base = shouldMergeEfy
+        ? mergeLinkedEfyIntoProgressPlan(prev, linkedEfy, prevLinkedForPeriod, {
+            maxLengthKm: totalLength,
+            previousMonthTodate: prevMonthTodates
+          })
+        : prev;
+
+      const resolveTodate = (series: 'contractor' | 'era' | 'actual', planSet: PlanSet): number => {
+        const prevSeriesTodate = prevMonthTodates[series];
+        if (prevSeriesTodate !== null && !manualTodateOverrideRef.current[series]) {
+          return clampTodate(prevSeriesTodate + (planSet.month || 0));
+        }
+        return clampTodate(planSet.todate || 0);
+      };
+
+      const nextContractorTodate = resolveTodate('contractor', base.contractor);
+      const nextEraTodate = resolveTodate('era', base.era);
+      const nextActualTodate = resolveTodate('actual', base.actual);
+
+      const candidate: ProgressPlan = {
+        contractor: { ...base.contractor, todate: nextContractorTodate },
+        era: { ...base.era, todate: nextEraTodate },
+        actual: { ...base.actual, todate: nextActualTodate }
+      };
+
       const changed =
-        merged.contractor.month !== prev.contractor.month ||
-        merged.contractor.quarter !== prev.contractor.quarter ||
-        merged.contractor.efy !== prev.contractor.efy ||
-        merged.contractor.todate !== prev.contractor.todate ||
-        merged.era.month !== prev.era.month ||
-        merged.era.quarter !== prev.era.quarter ||
-        merged.era.efy !== prev.era.efy ||
-        merged.era.todate !== prev.era.todate ||
-        merged.actual.month !== prev.actual.month ||
-        merged.actual.quarter !== prev.actual.quarter ||
-        merged.actual.efy !== prev.actual.efy ||
-        merged.actual.todate !== prev.actual.todate;
-      return changed ? merged : prev;
+        candidate.contractor.month !== prev.contractor.month ||
+        candidate.contractor.quarter !== prev.contractor.quarter ||
+        candidate.contractor.efy !== prev.contractor.efy ||
+        candidate.contractor.todate !== prev.contractor.todate ||
+        candidate.era.month !== prev.era.month ||
+        candidate.era.quarter !== prev.era.quarter ||
+        candidate.era.efy !== prev.era.efy ||
+        candidate.era.todate !== prev.era.todate ||
+        candidate.actual.month !== prev.actual.month ||
+        candidate.actual.quarter !== prev.actual.quarter ||
+        candidate.actual.efy !== prev.actual.efy ||
+        candidate.actual.todate !== prev.actual.todate;
+
+      return changed ? candidate : prev;
     });
-  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength]);
+  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength, prevMonthTodates]);
 
   // Modal State for Editing / Adding Previous Milestone Record
   const [editingItem, setEditingItem] = useState<ProgressPlanHistoryItem | null>(null);
@@ -491,10 +536,133 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     }
   };
 
-  // Helper: update current month input and auto-recompute Quarter (up to current month) & EFY (Jul to current month) when EFY Plan has prior months
-  const handleActiveMonthInputChange = (series: 'contractor' | 'era' | 'actual', val: number) => {
+  // Helper: synchronize activePlan when user selects/switches to another month/EFY period
+  const applyActivePeriodSelection = (nextMonth: string, nextEfy: string) => {
+    manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
+    const nextKey = getCanonicalProgressPlanMonthKey(nextMonth, nextEfy);
+    const matchedHistory = historyList.find(
+      h =>
+        h.monthLabel.trim().toLowerCase() === nextMonth.trim().toLowerCase() ||
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === nextKey
+    );
+
+    if (matchedHistory) {
+      setSelectedArchivedKey(matchedHistory.id);
+    }
+
+    if (matchedHistory?.isLocked) {
+      setActivePlan({
+        contractor: {
+          month: matchedHistory.contractorMonth,
+          quarter: matchedHistory.contractorQuarter || 0,
+          efy: matchedHistory.contractorEfy,
+          todate: clampTodate(matchedHistory.contractorTodate || 0)
+        },
+        era: {
+          month: matchedHistory.eraMonth,
+          quarter: matchedHistory.eraQuarter || 0,
+          efy: matchedHistory.eraEfy,
+          todate: clampTodate(matchedHistory.eraTodate || 0)
+        },
+        actual: {
+          month: matchedHistory.actualMonth,
+          quarter: matchedHistory.actualQuarter || 0,
+          efy: matchedHistory.actualEfy,
+          todate: clampTodate(matchedHistory.actualTodate || 0)
+        }
+      });
+      return;
+    }
+
+    const nextPrevTodates = resolvePreviousMonthTodate(historyList, nextMonth, nextEfy, {
+      excludeId: matchedHistory?.id,
+      maxLengthKm: totalLength,
+      efyPlans: autoSyncEfy ? project.efyPlans : undefined
+    });
+    const nextLinked = autoSyncEfy
+      ? computeLinkedEfyMetrics(project.efyPlans, nextMonth, nextEfy, totalLength)
+      : null;
+
     setActivePlan(prev => {
-      const nextSeries = { ...prev[series], month: val };
+      const computeSeries = (
+        series: 'contractor' | 'era' | 'actual',
+        histMonth?: number,
+        histQuarter?: number,
+        histEfy?: number,
+        histTodate?: number
+      ): PlanSet => {
+        const baseSeries = matchedHistory
+          ? {
+              month: histMonth ?? 0,
+              quarter: histQuarter ?? 0,
+              efy: histEfy ?? 0,
+              todate: histTodate ?? 0
+            }
+          : prev[series];
+
+        const linkedSeries = nextLinked?.[series];
+        const nextMonthVal = linkedSeries && linkedSeries.month !== null ? linkedSeries.month : baseSeries.month;
+        const nextQuarterVal = linkedSeries && linkedSeries.quarter !== null ? linkedSeries.quarter : baseSeries.quarter;
+        const nextEfyVal = linkedSeries && linkedSeries.efy !== null ? linkedSeries.efy : baseSeries.efy;
+
+        const prevTodate = nextPrevTodates[series];
+        const nextTodateVal =
+          prevTodate !== null
+            ? clampTodate(prevTodate + nextMonthVal)
+            : linkedSeries && linkedSeries.todate !== null
+            ? clampTodate(linkedSeries.todate)
+            : clampTodate(baseSeries.todate);
+
+        return {
+          month: nextMonthVal,
+          quarter: nextQuarterVal,
+          efy: nextEfyVal,
+          todate: nextTodateVal
+        };
+      };
+
+      return {
+        contractor: computeSeries(
+          'contractor',
+          matchedHistory?.contractorMonth,
+          matchedHistory?.contractorQuarter,
+          matchedHistory?.contractorEfy,
+          matchedHistory?.contractorTodate
+        ),
+        era: computeSeries(
+          'era',
+          matchedHistory?.eraMonth,
+          matchedHistory?.eraQuarter,
+          matchedHistory?.eraEfy,
+          matchedHistory?.eraTodate
+        ),
+        actual: computeSeries(
+          'actual',
+          matchedHistory?.actualMonth,
+          matchedHistory?.actualQuarter,
+          matchedHistory?.actualEfy,
+          matchedHistory?.actualTodate
+        )
+      };
+    });
+  };
+
+  // Helper: update current month input and auto-recompute Quarter, EFY, and Cumulative To Date (prevMonth.todate + thisMonth, <= project length)
+  const handleActiveMonthInputChange = (series: 'contractor' | 'era' | 'actual', val: number) => {
+    manualTodateOverrideRef.current[series] = false;
+    setActivePlan(prev => {
+      const prevTodateForMonth = prevMonthTodates[series];
+      const computedTodate =
+        prevTodateForMonth !== null
+          ? clampTodate(prevTodateForMonth + val)
+          : clampTodate(Math.max(0, (prev[series].todate || 0) - (prev[series].month || 0)) + val);
+
+      const nextSeries = {
+        ...prev[series],
+        month: val,
+        todate: computedTodate
+      };
+
       if (autoSyncEfy) {
         const yearPlan = project.efyPlans?.[linkedEfy.slot.efyYear];
         const field =
@@ -574,10 +742,18 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   // Save current active plan snapshot to history
   const handleSaveActiveToSnapshot = () => {
+    const resolveSaveTodate = (series: 'contractor' | 'era' | 'actual', val: PlanSet): number => {
+      const prevTodate = prevMonthTodates[series];
+      if (prevTodate !== null && !manualTodateOverrideRef.current[series]) {
+        return clampTodate(prevTodate + (val.month || 0));
+      }
+      return clampTodate(val.todate);
+    };
+
     const cappedPlan: ProgressPlan = {
-      contractor: { ...activePlan.contractor, todate: clampTodate(activePlan.contractor.todate) },
-      era: { ...activePlan.era, todate: clampTodate(activePlan.era.todate) },
-      actual: { ...activePlan.actual, todate: clampTodate(activePlan.actual.todate) }
+      contractor: { ...activePlan.contractor, todate: resolveSaveTodate('contractor', activePlan.contractor) },
+      era: { ...activePlan.era, todate: resolveSaveTodate('era', activePlan.era) },
+      actual: { ...activePlan.actual, todate: resolveSaveTodate('actual', activePlan.actual) }
     };
 
     const calculatedPhysicalProgress = totalLength > 0 
@@ -633,7 +809,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         h.monthLabel.trim().toLowerCase() !== monthLabel.trim().toLowerCase() &&
         getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) !== targetMonthKey
     );
-    const updatedHistory = sortProgressPlanHistoryDescending([newSnapshot, ...filtered]);
+    const savedRank = parseProgressPlanMonthRank(monthLabel, efyLabel);
+    const updatedHistory = cascadeUnlockedHistoryTodates([newSnapshot, ...filtered], savedRank, totalLength);
 
     try {
       localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(updatedHistory));
@@ -680,9 +857,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       return;
     }
 
+    manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
     const mergedPlan = mergeLinkedEfyIntoProgressPlan(activePlan, linkedEfy, undefined, {
       includeTodate,
-      maxLengthKm: totalLength
+      maxLengthKm: totalLength,
+      previousMonthTodate: prevMonthTodates
     });
     setActivePlan(mergedPlan);
 
@@ -725,7 +904,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             }
           : h
       );
-      const sorted = sortProgressPlanHistoryDescending(updatedHistory);
+      const sorted = cascadeUnlockedHistoryTodates(
+        updatedHistory,
+        parseProgressPlanMonthRank(monthLabel, efyLabel),
+        totalLength
+      );
       try {
         localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sorted));
       } catch {}
@@ -892,10 +1075,38 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   // Open Edit Modal
   const handleOpenEditModal = (item: ProgressPlanHistoryItem, e: React.MouseEvent) => {
     e.stopPropagation();
-    setEditingItem({
-      ...item,
-      quarterLabel: canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)
-    });
+    if (item.isLocked) {
+      setEditingItem({
+        ...item,
+        quarterLabel: canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel),
+        contractorTodate: clampTodate(item.contractorTodate || 0),
+        eraTodate: clampTodate(item.eraTodate || 0),
+        actualTodate: clampTodate(item.actualTodate || 0)
+      });
+    } else {
+      const prevTodates = resolvePreviousMonthTodate(historyList, item.monthLabel, item.efyLabel, {
+        excludeId: item.id,
+        maxLengthKm: totalLength,
+        efyPlans: autoSyncEfy ? project.efyPlans : undefined
+      });
+      const cTodate = prevTodates.contractor !== null
+        ? clampTodate(prevTodates.contractor + (item.contractorMonth || 0))
+        : clampTodate(item.contractorTodate || 0);
+      const eTodate = prevTodates.era !== null
+        ? clampTodate(prevTodates.era + (item.eraMonth || 0))
+        : clampTodate(item.eraTodate || 0);
+      const aTodate = prevTodates.actual !== null
+        ? clampTodate(prevTodates.actual + (item.actualMonth || 0))
+        : clampTodate(item.actualTodate || 0);
+      setEditingItem({
+        ...item,
+        quarterLabel: canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel),
+        contractorTodate: cTodate,
+        eraTodate: eTodate,
+        actualTodate: aTodate,
+        physicalProgress: totalLength > 0 ? Number(((aTodate / totalLength) * 100).toFixed(2)) : item.physicalProgress
+      });
+    }
     setModalMode('edit');
     setIsModalOpen(true);
   };
@@ -1006,41 +1217,79 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     );
     const updatedHistory = [updatedItem, ...remaining];
 
-    const sortedHistory = sortProgressPlanHistoryDescending(updatedHistory);
+    const updatedItemRank = parseProgressPlanMonthRank(updatedItem.monthLabel, updatedItem.efyLabel);
+    const sortedHistory = cascadeUnlockedHistoryTodates(updatedHistory, updatedItemRank, totalLength);
     try {
       localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
     } catch {}
-    const isCurrentlyActive =
-      updatedItem.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase() ||
-      getCanonicalProgressPlanMonthKey(updatedItem.monthLabel, updatedItem.efyLabel, updatedItem.id) ===
-        getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+
+    const activeCanonicalKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+    const activeMatchedAfterCascade = sortedHistory.find(
+      h =>
+        (h.monthLabel && h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()) ||
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeCanonicalKey
+    );
+
     const projectUpdates: Partial<Project> = {
       progressPlanHistory: sortedHistory
     };
 
-    if (isCurrentlyActive) {
-      projectUpdates.progressPlan = {
+    if (activeMatchedAfterCascade && !activeMatchedAfterCascade.isLocked) {
+      const nextActivePlan: ProgressPlan = {
         contractor: {
-          month: updatedItem.contractorMonth,
-          quarter: updatedItem.contractorQuarter || 0,
-          efy: updatedItem.contractorEfy,
-          todate: cappedContractorTodate
+          month: activeMatchedAfterCascade.contractorMonth,
+          quarter: activeMatchedAfterCascade.contractorQuarter || 0,
+          efy: activeMatchedAfterCascade.contractorEfy,
+          todate: clampTodate(activeMatchedAfterCascade.contractorTodate || 0)
         },
         era: {
-          month: updatedItem.eraMonth,
-          quarter: updatedItem.eraQuarter || 0,
-          efy: updatedItem.eraEfy,
-          todate: cappedEraTodate
+          month: activeMatchedAfterCascade.eraMonth,
+          quarter: activeMatchedAfterCascade.eraQuarter || 0,
+          efy: activeMatchedAfterCascade.eraEfy,
+          todate: clampTodate(activeMatchedAfterCascade.eraTodate || 0)
         },
         actual: {
-          month: updatedItem.actualMonth,
-          quarter: updatedItem.actualQuarter || 0,
-          efy: updatedItem.actualEfy,
-          todate: cappedActualTodate
+          month: activeMatchedAfterCascade.actualMonth,
+          quarter: activeMatchedAfterCascade.actualQuarter || 0,
+          efy: activeMatchedAfterCascade.actualEfy,
+          todate: clampTodate(activeMatchedAfterCascade.actualTodate || 0)
         }
       };
-      projectUpdates.physicalProgress = calculatedProgress;
-      setActivePlan(projectUpdates.progressPlan);
+      projectUpdates.progressPlan = nextActivePlan;
+      projectUpdates.physicalProgress = totalLength > 0
+        ? Number(((nextActivePlan.actual.todate / totalLength) * 100).toFixed(2))
+        : (activeMatchedAfterCascade.physicalProgress || 0);
+      setActivePlan(nextActivePlan);
+    } else if (!activeMatchedAfterCascade && !isActiveMonthLocked) {
+      const activePrevAfterCascade = resolvePreviousMonthTodate(sortedHistory, monthLabel, efyLabel, {
+        maxLengthKm: totalLength,
+        efyPlans: autoSyncEfy ? project.efyPlans : undefined
+      });
+      const updatedActive: ProgressPlan = {
+        contractor: {
+          ...activePlan.contractor,
+          todate: activePrevAfterCascade.contractor !== null
+            ? clampTodate(activePrevAfterCascade.contractor + activePlan.contractor.month)
+            : clampTodate(activePlan.contractor.todate)
+        },
+        era: {
+          ...activePlan.era,
+          todate: activePrevAfterCascade.era !== null
+            ? clampTodate(activePrevAfterCascade.era + activePlan.era.month)
+            : clampTodate(activePlan.era.todate)
+        },
+        actual: {
+          ...activePlan.actual,
+          todate: activePrevAfterCascade.actual !== null
+            ? clampTodate(activePrevAfterCascade.actual + activePlan.actual.month)
+            : clampTodate(activePlan.actual.todate)
+        }
+      };
+      projectUpdates.progressPlan = updatedActive;
+      projectUpdates.physicalProgress = totalLength > 0
+        ? Number(((updatedActive.actual.todate / totalLength) * 100).toFixed(2))
+        : project.physicalProgress;
+      setActivePlan(updatedActive);
     }
 
     if (autoSyncEfy && !updatedItem.isLocked) {
@@ -1264,15 +1513,20 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               onTextChange={(nextMonth) => {
                 setMonthLabel(nextMonth);
                 const resolved = resolvePeriodOnMonthInput(nextMonth, efyLabel);
+                const nextEfy = resolved ? resolved.efyLabel : efyLabel;
                 if (resolved) {
                   setQuarterLabel(resolved.quarterLabel);
                   setEfyLabel(resolved.efyLabel);
+                }
+                if (parseProgressPlanMonthRank(nextMonth, nextEfy) > 0) {
+                  applyActivePeriodSelection(nextMonth, nextEfy);
                 }
               }}
               onPickCalendarMonth={({ monthLabel: pickedMonth, quarterLabel: pickedQuarter, efyLabel: pickedEfy }) => {
                 setMonthLabel(pickedMonth);
                 setQuarterLabel(pickedQuarter);
                 setEfyLabel(pickedEfy);
+                applyActivePeriodSelection(pickedMonth, pickedEfy);
               }}
             />
           </div>
@@ -1303,6 +1557,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, displayQuarterLabel);
                 if (shiftedQuarter) {
                   setQuarterLabel(shiftedQuarter);
+                }
+                if (/\b(?:19|20)\d{2}\b/.test(nextEfy)) {
+                  applyActivePeriodSelection(monthLabel, nextEfy);
                 }
               }}
               className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
@@ -1502,10 +1759,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       max={totalLength}
                       value={activePlan.contractor.todate}
                       disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                      })}
+                      onChange={(e) => {
+                        manualTodateOverrideRef.current.contractor = true;
+                        setActivePlan({
+                          ...activePlan,
+                          contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                        });
+                      }}
                       className={`w-24 text-center px-2 py-1 bg-blue-100/50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 rounded-lg font-black text-sm text-blue-900 dark:text-blue-100 ${
                         isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
@@ -1514,6 +1774,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       {toPct(activePlan.contractor.todate)}
                       {activePlan.contractor.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
+                    {prevMonthTodates.contractor !== null && (
+                      <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
+                        {prevMonthTodates.prevItem
+                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.contractor.toFixed(2)}) + ${activePlan.contractor.month.toFixed(2)}`
+                          : `Prev (${prevMonthTodates.contractor.toFixed(2)}) + ${activePlan.contractor.month.toFixed(2)}`}
+                        {prevMonthTodates.contractor + activePlan.contractor.month > totalLength ? ` → ≤ ${totalLength}` : ''}
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
@@ -1585,10 +1853,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       max={totalLength}
                       value={activePlan.era.todate}
                       disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                      })}
+                      onChange={(e) => {
+                        manualTodateOverrideRef.current.era = true;
+                        setActivePlan({
+                          ...activePlan,
+                          era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                        });
+                      }}
                       className={`w-24 text-center px-2 py-1 bg-emerald-100/50 dark:bg-emerald-900/30 border border-emerald-300 dark:border-emerald-700 rounded-lg font-black text-sm text-emerald-900 dark:text-emerald-100 ${
                         isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
@@ -1597,6 +1868,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       {toPct(activePlan.era.todate)}
                       {activePlan.era.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
+                    {prevMonthTodates.era !== null && (
+                      <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
+                        {prevMonthTodates.prevItem
+                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.era.toFixed(2)}) + ${activePlan.era.month.toFixed(2)}`
+                          : `Prev (${prevMonthTodates.era.toFixed(2)}) + ${activePlan.era.month.toFixed(2)}`}
+                        {prevMonthTodates.era + activePlan.era.month > totalLength ? ` → ≤ ${totalLength}` : ''}
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
@@ -1668,10 +1947,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       max={totalLength}
                       value={activePlan.actual.todate}
                       disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                      })}
+                      onChange={(e) => {
+                        manualTodateOverrideRef.current.actual = true;
+                        setActivePlan({
+                          ...activePlan,
+                          actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                        });
+                      }}
                       className={`w-24 text-center px-2 py-1 bg-indigo-600 text-white border-2 border-indigo-700 rounded-lg font-black text-sm shadow-xs ${
                         isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
                       }`}
@@ -1680,6 +1962,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       {toPct(activePlan.actual.todate)}
                       {activePlan.actual.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
+                    {prevMonthTodates.actual !== null && (
+                      <div className="text-[9px] text-indigo-500/80 dark:text-indigo-300/80 mt-0.5 font-medium">
+                        {prevMonthTodates.prevItem
+                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.actual.toFixed(2)}) + ${activePlan.actual.month.toFixed(2)}`
+                          : `Prev (${prevMonthTodates.actual.toFixed(2)}) + ${activePlan.actual.month.toFixed(2)}`}
+                        {prevMonthTodates.actual + activePlan.actual.month > totalLength ? ` → ≤ ${totalLength}` : ''}
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
@@ -1971,6 +2261,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     return;
                   }
                   const snapshotId = existingMatch?.id || `hist_${monthLabel.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`;
+                  const cTodate = prevMonthTodates.contractor !== null && !manualTodateOverrideRef.current.contractor
+                    ? clampTodate(prevMonthTodates.contractor + activePlan.contractor.month)
+                    : clampTodate(activePlan.contractor.todate);
+                  const eTodate = prevMonthTodates.era !== null && !manualTodateOverrideRef.current.era
+                    ? clampTodate(prevMonthTodates.era + activePlan.era.month)
+                    : clampTodate(activePlan.era.todate);
+                  const aTodate = prevMonthTodates.actual !== null && !manualTodateOverrideRef.current.actual
+                    ? clampTodate(prevMonthTodates.actual + activePlan.actual.month)
+                    : clampTodate(activePlan.actual.todate);
                   const newItem: ProgressPlanHistoryItem = {
                     id: snapshotId,
                     monthLabel: monthLabel,
@@ -1979,16 +2278,16 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     contractorMonth: activePlan.contractor.month,
                     contractorQuarter: activePlan.contractor.quarter,
                     contractorEfy: activePlan.contractor.efy,
-                    contractorTodate: activePlan.contractor.todate,
+                    contractorTodate: cTodate,
                     eraMonth: activePlan.era.month,
                     eraQuarter: activePlan.era.quarter,
                     eraEfy: activePlan.era.efy,
-                    eraTodate: activePlan.era.todate,
+                    eraTodate: eTodate,
                     actualMonth: activePlan.actual.month,
                     actualQuarter: activePlan.actual.quarter,
                     actualEfy: activePlan.actual.efy,
-                    actualTodate: activePlan.actual.todate,
-                    physicalProgress: Number(((activePlan.actual.todate / totalLength) * 100).toFixed(2))
+                    actualTodate: aTodate,
+                    physicalProgress: totalLength > 0 ? Number(((aTodate / totalLength) * 100).toFixed(2)) : 0
                   };
                   setEditingItem(newItem);
                   setModalMode('edit');
@@ -2096,28 +2395,42 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     <div
                       key={item.id}
                       onClick={() => {
+                        manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
                         setSelectedArchivedKey(item.id);
                         setMonthLabel(item.monthLabel);
                         setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
                         if (item.efyLabel) setEfyLabel(item.efyLabel);
+                        const itemPrevTodates = item.isLocked
+                          ? null
+                          : resolvePreviousMonthTodate(historyList, item.monthLabel, item.efyLabel, {
+                              excludeId: item.id,
+                              maxLengthKm: totalLength,
+                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                            });
                         setActivePlan({
                           contractor: {
                             month: item.contractorMonth,
                             quarter: item.contractorQuarter || 0,
                             efy: item.contractorEfy,
-                            todate: clampTodate(item.contractorTodate || 0)
+                            todate: itemPrevTodates && itemPrevTodates.contractor !== null
+                              ? clampTodate(itemPrevTodates.contractor + item.contractorMonth)
+                              : clampTodate(item.contractorTodate || 0)
                           },
                           era: {
                             month: item.eraMonth,
                             quarter: item.eraQuarter || 0,
                             efy: item.eraEfy,
-                            todate: clampTodate(item.eraTodate || 0)
+                            todate: itemPrevTodates && itemPrevTodates.era !== null
+                              ? clampTodate(itemPrevTodates.era + item.eraMonth)
+                              : clampTodate(item.eraTodate || 0)
                           },
                           actual: {
                             month: item.actualMonth,
                             quarter: item.actualQuarter || 0,
                             efy: item.actualEfy,
-                            todate: clampTodate(item.actualTodate || 0)
+                            todate: itemPrevTodates && itemPrevTodates.actual !== null
+                              ? clampTodate(itemPrevTodates.actual + item.actualMonth)
+                              : clampTodate(item.actualTodate || 0)
                           }
                         });
                       }}
@@ -2266,28 +2579,42 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     <div
                       key={item.id}
                       onClick={() => {
+                        manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
                         setSelectedArchivedKey(item.id);
                         setMonthLabel(item.monthLabel);
                         setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
                         if (item.efyLabel) setEfyLabel(item.efyLabel);
+                        const itemPrevTodates = item.isLocked
+                          ? null
+                          : resolvePreviousMonthTodate(historyList, item.monthLabel, item.efyLabel, {
+                              excludeId: item.id,
+                              maxLengthKm: totalLength,
+                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                            });
                         setActivePlan({
                           contractor: {
                             month: item.contractorMonth,
                             quarter: item.contractorQuarter || 0,
                             efy: item.contractorEfy,
-                            todate: clampTodate(item.contractorTodate || 0)
+                            todate: itemPrevTodates && itemPrevTodates.contractor !== null
+                              ? clampTodate(itemPrevTodates.contractor + item.contractorMonth)
+                              : clampTodate(item.contractorTodate || 0)
                           },
                           era: {
                             month: item.eraMonth,
                             quarter: item.eraQuarter || 0,
                             efy: item.eraEfy,
-                            todate: clampTodate(item.eraTodate || 0)
+                            todate: itemPrevTodates && itemPrevTodates.era !== null
+                              ? clampTodate(itemPrevTodates.era + item.eraMonth)
+                              : clampTodate(item.eraTodate || 0)
                           },
                           actual: {
                             month: item.actualMonth,
                             quarter: item.actualQuarter || 0,
                             efy: item.actualEfy,
-                            todate: clampTodate(item.actualTodate || 0)
+                            todate: itemPrevTodates && itemPrevTodates.actual !== null
+                              ? clampTodate(itemPrevTodates.actual + item.actualMonth)
+                              : clampTodate(item.actualTodate || 0)
                           }
                         });
                       }}
@@ -2624,18 +2951,61 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     }`}
                     onTextChange={(nextMonth) => {
                       const resolved = resolvePeriodOnMonthInput(nextMonth, editingItem.efyLabel);
+                      const nextEfy = resolved ? resolved.efyLabel : editingItem.efyLabel;
+                      const nextPrev = parseProgressPlanMonthRank(nextMonth, nextEfy) > 0
+                        ? resolvePreviousMonthTodate(historyList, nextMonth, nextEfy, {
+                            excludeId: editingItem.id,
+                            maxLengthKm: totalLength,
+                            efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                          })
+                        : null;
+                      const cTodate = nextPrev && nextPrev.contractor !== null
+                        ? clampTodate(nextPrev.contractor + (editingItem.contractorMonth || 0))
+                        : editingItem.contractorTodate;
+                      const eTodate = nextPrev && nextPrev.era !== null
+                        ? clampTodate(nextPrev.era + (editingItem.eraMonth || 0))
+                        : editingItem.eraTodate;
+                      const aTodate = nextPrev && nextPrev.actual !== null
+                        ? clampTodate(nextPrev.actual + (editingItem.actualMonth || 0))
+                        : editingItem.actualTodate;
                       setEditingItem({
                         ...editingItem,
                         monthLabel: nextMonth,
-                        ...(resolved ? { quarterLabel: resolved.quarterLabel, efyLabel: resolved.efyLabel } : {})
+                        ...(resolved ? { quarterLabel: resolved.quarterLabel, efyLabel: resolved.efyLabel } : {}),
+                        contractorTodate: cTodate,
+                        eraTodate: eTodate,
+                        actualTodate: aTodate,
+                        ...(aTodate !== undefined && totalLength > 0
+                          ? { physicalProgress: Number(((aTodate / totalLength) * 100).toFixed(2)) }
+                          : {})
                       });
                     }}
                     onPickCalendarMonth={({ monthLabel: pickedMonth, quarterLabel: pickedQuarter, efyLabel: pickedEfy }) => {
+                      const nextPrev = resolvePreviousMonthTodate(historyList, pickedMonth, pickedEfy, {
+                        excludeId: editingItem.id,
+                        maxLengthKm: totalLength,
+                        efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                      });
+                      const cTodate = nextPrev.contractor !== null
+                        ? clampTodate(nextPrev.contractor + (editingItem.contractorMonth || 0))
+                        : editingItem.contractorTodate;
+                      const eTodate = nextPrev.era !== null
+                        ? clampTodate(nextPrev.era + (editingItem.eraMonth || 0))
+                        : editingItem.eraTodate;
+                      const aTodate = nextPrev.actual !== null
+                        ? clampTodate(nextPrev.actual + (editingItem.actualMonth || 0))
+                        : editingItem.actualTodate;
                       setEditingItem({
                         ...editingItem,
                         monthLabel: pickedMonth,
                         quarterLabel: pickedQuarter,
-                        efyLabel: pickedEfy
+                        efyLabel: pickedEfy,
+                        contractorTodate: cTodate,
+                        eraTodate: eTodate,
+                        actualTodate: aTodate,
+                        ...(aTodate !== undefined && totalLength > 0
+                          ? { physicalProgress: Number(((aTodate / totalLength) * 100).toFixed(2)) }
+                          : {})
                       });
                     }}
                   />
@@ -2688,10 +3058,32 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         editingItem.efyLabel
                       );
                       const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, currentModalQ);
+                      const nextPrev = /\b(?:19|20)\d{2}\b/.test(nextEfy)
+                        ? resolvePreviousMonthTodate(historyList, editingItem.monthLabel, nextEfy, {
+                            excludeId: editingItem.id,
+                            maxLengthKm: totalLength,
+                            efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                          })
+                        : null;
+                      const cTodate = nextPrev && nextPrev.contractor !== null
+                        ? clampTodate(nextPrev.contractor + (editingItem.contractorMonth || 0))
+                        : editingItem.contractorTodate;
+                      const eTodate = nextPrev && nextPrev.era !== null
+                        ? clampTodate(nextPrev.era + (editingItem.eraMonth || 0))
+                        : editingItem.eraTodate;
+                      const aTodate = nextPrev && nextPrev.actual !== null
+                        ? clampTodate(nextPrev.actual + (editingItem.actualMonth || 0))
+                        : editingItem.actualTodate;
                       setEditingItem({
                         ...editingItem,
                         efyLabel: nextEfy,
-                        ...(shiftedQuarter ? { quarterLabel: shiftedQuarter } : {})
+                        ...(shiftedQuarter ? { quarterLabel: shiftedQuarter } : {}),
+                        contractorTodate: cTodate,
+                        eraTodate: eTodate,
+                        actualTodate: aTodate,
+                        ...(aTodate !== undefined && totalLength > 0
+                          ? { physicalProgress: Number(((aTodate / totalLength) * 100).toFixed(2)) }
+                          : {})
                       });
                     }}
                     placeholder="e.g. EFY 2017"
@@ -2756,7 +3148,21 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         step="0.01"
                         value={editingItem.contractorMonth}
                         disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, contractorMonth: parseFloat(e.target.value) || 0 })}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value) || 0;
+                          setEditingItem(prev => {
+                            if (!prev) return prev;
+                            const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
+                              excludeId: prev.id,
+                              maxLengthKm: totalLength,
+                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                            });
+                            const nextTodate = prevTodates.contractor !== null
+                              ? clampTodate(prevTodates.contractor + val)
+                              : clampTodate(Math.max(0, (prev.contractorTodate || 0) - (prev.contractorMonth || 0)) + val);
+                            return { ...prev, contractorMonth: val, contractorTodate: nextTodate };
+                          });
+                        }}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
                           editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
@@ -2822,7 +3228,21 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         step="0.01"
                         value={editingItem.eraMonth}
                         disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, eraMonth: parseFloat(e.target.value) || 0 })}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value) || 0;
+                          setEditingItem(prev => {
+                            if (!prev) return prev;
+                            const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
+                              excludeId: prev.id,
+                              maxLengthKm: totalLength,
+                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                            });
+                            const nextTodate = prevTodates.era !== null
+                              ? clampTodate(prevTodates.era + val)
+                              : clampTodate(Math.max(0, (prev.eraTodate || 0) - (prev.eraMonth || 0)) + val);
+                            return { ...prev, eraMonth: val, eraTodate: nextTodate };
+                          });
+                        }}
                         className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
                           editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
                         }`}
@@ -2888,7 +3308,26 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         step="0.01"
                         value={editingItem.actualMonth}
                         disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, actualMonth: parseFloat(e.target.value) || 0 })}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value) || 0;
+                          setEditingItem(prev => {
+                            if (!prev) return prev;
+                            const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
+                              excludeId: prev.id,
+                              maxLengthKm: totalLength,
+                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                            });
+                            const nextTodate = prevTodates.actual !== null
+                              ? clampTodate(prevTodates.actual + val)
+                              : clampTodate(Math.max(0, (prev.actualTodate || 0) - (prev.actualMonth || 0)) + val);
+                            return {
+                              ...prev,
+                              actualMonth: val,
+                              actualTodate: nextTodate,
+                              physicalProgress: totalLength > 0 ? Number(((nextTodate / totalLength) * 100).toFixed(2)) : 0
+                            };
+                          });
+                        }}
                         className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
                           editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
                         }`}
