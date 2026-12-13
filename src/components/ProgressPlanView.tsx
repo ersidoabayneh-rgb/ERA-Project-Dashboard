@@ -57,7 +57,13 @@ import {
   mergeLinkedEfyIntoProgressPlan,
   buildEfyPlansFromProgressPlan,
   resolvePreviousMonthTodate,
-  cascadeUnlockedHistoryTodates
+  cascadeUnlockedHistoryTodates,
+  computeProgressPlanContractorLinkPct,
+  findMonthlyProgressRowForPeriod,
+  isMonthKeyAfterLive,
+  syncMonthlyActualFromProgressPlan,
+  resolveCurrentMonthForProject,
+  resolveMonthlyProgressTargetKey
 } from '../lib/efyPlanSync';
 import { generateProgressComparisonPdf } from '../lib/progressComparisonPdfGenerator';
 import { getCredentialSignatures } from '../lib/pdfReportEngine';
@@ -397,6 +403,52 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       }),
     [historyList, monthLabel, efyLabel, activeRecordMatch?.id, totalLength, autoSyncEfy, project.efyPlans]
   );
+
+  const currentMonthKey = useMemo(
+    () => resolveCurrentMonthForProject(project),
+    [project.id, project.status, project.baselineEndDate, project.monthly]
+  );
+
+  const matchedMonthly = useMemo(
+    () => findMonthlyProgressRowForPeriod(project.monthly, monthLabel, efyLabel),
+    [project.monthly, monthLabel, efyLabel]
+  );
+
+  const contractorLinkPct = useMemo(
+    () => computeProgressPlanContractorLinkPct(activePlan),
+    [activePlan]
+  );
+
+  const isTargetMonthAfterLive = useMemo(
+    () =>
+      isMonthKeyAfterLive(
+        matchedMonthly.key || resolveMonthlyProgressTargetKey(monthLabel, efyLabel),
+        currentMonthKey,
+        project.status
+      ),
+    [matchedMonthly.key, monthLabel, efyLabel, currentMonthKey, project.status]
+  );
+
+  const isMonthlyCumulativeLocked = Boolean(project.isMonthlyPlansLocked);
+
+  const buildSyncedMonthlyPatch = (
+    targetMonthLabel: string,
+    targetEfyLabel: string,
+    planObj: ProgressPlan
+  ): Partial<Project> => {
+    if (isMonthlyCumulativeLocked) return {};
+    if (planObj.contractor.todate <= 0 && planObj.contractor.month <= 0) return {};
+    const pct = computeProgressPlanContractorLinkPct(planObj);
+    const synced = syncMonthlyActualFromProgressPlan(
+      project.monthly,
+      targetMonthLabel,
+      targetEfyLabel,
+      pct,
+      { currentMonthKey, projectStatus: project.status }
+    );
+    if (synced.skippedFuture || !synced.monthKey) return {};
+    return { monthly: synced.updatedMonthly };
+  };
 
   // Sync EFY Physical Plan values and Previous Month Cumulative + Current Month into activePlan
   useEffect(() => {
@@ -836,6 +888,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       );
       lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
       updates.efyPlans = nextEfyPlans;
+      Object.assign(updates, buildSyncedMonthlyPatch(monthLabel, efyLabel, cappedPlan));
     }
 
     onUpdateProject(updates, `Progress snapshot saved & updated to ${monthLabel}`);
@@ -915,6 +968,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       updates.progressPlanHistory = sorted;
     }
 
+    if (autoSyncEfy) {
+      Object.assign(updates, buildSyncedMonthlyPatch(monthLabel, efyLabel, mergedPlan));
+    }
+
     onUpdateProject(
       updates,
       `Synced Contractor, ERA & Actual schedules for ${monthLabel} from ${linkedEfy.slot.efyYear} EFY Physical Plan`
@@ -942,11 +999,178 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       activePlan.actual.month
     );
     lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
+    const pushUpdates: Partial<Project> = {
+      efyPlans: nextEfyPlans,
+      ...(autoSyncEfy ? buildSyncedMonthlyPatch(monthLabel, efyLabel, activePlan) : {})
+    };
     onUpdateProject(
-      { efyPlans: nextEfyPlans },
+      pushUpdates,
       `Pushed ${monthLabel} Contractor (${activePlan.contractor.month.toFixed(2)} Km), ERA (${activePlan.era.month.toFixed(2)} Km) & Actual (${activePlan.actual.month.toFixed(2)} Km) to ${slot.efyYear} EFY Physical Plan`
     );
     setSaveSuccessMsg(`Pushed ${slot.gregorianMonthLabel} values to ${slot.efyYear} EFY Physical Plan!`);
+    setTimeout(() => setSaveSuccessMsg(null), 3000);
+  };
+
+  // Explicit push of % of Actual / Contractor Plan into Monthly Cumulative Actual % for the matching month
+  const handlePushContractorRatioToMonthly = () => {
+    if (isMonthlyCumulativeLocked) {
+      alert('Locked Plans: Monthly Cumulative Plans are approved and locked by Directorate Admin. Master Admin must unlock them first.');
+      return;
+    }
+    if (isTargetMonthAfterLive) {
+      alert(`Future Period: Monthly Cumulative Actual % can only be recorded up to the live tracking month (${currentMonthKey}).`);
+      return;
+    }
+    if (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0) {
+      alert('Enter Contractor Program Schedule values (> 0 Km) first so % of Actual Divided by Contractor Plan can be computed.');
+      return;
+    }
+    const synced = syncMonthlyActualFromProgressPlan(
+      project.monthly,
+      monthLabel,
+      efyLabel,
+      contractorLinkPct,
+      { currentMonthKey, projectStatus: project.status }
+    );
+    if (!synced.monthKey) {
+      alert(`Unable to map "${monthLabel}" to a Monthly Cumulative calendar row.`);
+      return;
+    }
+    onUpdateProject(
+      { monthly: synced.updatedMonthly },
+      `Synced Monthly Cumulative Actual % (${synced.monthKey}: ${synced.appliedPct.toFixed(2)}%) from Progress Comparisons (${monthLabel})`
+    );
+    setSaveSuccessMsg(`Synced ${synced.monthKey} Actual % (${synced.appliedPct.toFixed(2)}%) to Monthly Cumulative!`);
+    setTimeout(() => setSaveSuccessMsg(null), 3000);
+  };
+
+  // Explicit pull of Monthly Cumulative Actual % into activePlan Actual (derived from Contractor Plan)
+  const handlePullActualFromMonthlyCumulative = () => {
+    if (isActiveMonthLocked) {
+      alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
+      return;
+    }
+    if (matchedMonthly.actualPct === null) {
+      setSaveSuccessMsg(`No Actual % recorded in Monthly Cumulative for ${matchedMonthly.key || monthLabel} yet.`);
+      setTimeout(() => setSaveSuccessMsg(null), 3500);
+      return;
+    }
+    if (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0) {
+      alert('Enter Contractor Program Schedule values (> 0 Km) first so Actual Km can be calculated from Monthly Cumulative Actual %.');
+      return;
+    }
+
+    const pct = Math.min(100, Math.max(0, matchedMonthly.actualPct));
+    const nextTodate =
+      activePlan.contractor.todate > 0
+        ? clampTodate((activePlan.contractor.todate * pct) / 100)
+        : clampTodate((prevMonthTodates.actual ?? 0) + (activePlan.contractor.month * pct) / 100);
+    const nextMonth =
+      prevMonthTodates.actual !== null
+        ? Number(Math.max(0, nextTodate - prevMonthTodates.actual).toFixed(2))
+        : activePlan.contractor.todate > 0
+          ? Number(Math.max(0, activePlan.actual.month + (nextTodate - activePlan.actual.todate)).toFixed(2))
+          : Number(Math.max(0, (activePlan.contractor.month * pct) / 100).toFixed(2));
+
+    const deltaMonth = nextMonth - activePlan.actual.month;
+    let nextQuarter = Number(Math.max(0, activePlan.actual.quarter + deltaMonth).toFixed(2));
+    let nextEfy = Number(Math.max(0, activePlan.actual.efy + deltaMonth).toFixed(2));
+
+    if (autoSyncEfy) {
+      const arr = project.efyPlans?.[linkedEfy.slot.efyYear]?.physicalActual;
+      if (Array.isArray(arr)) {
+        let hasPriorQ = false;
+        let priorQ = 0;
+        for (const idx of linkedEfy.slot.quarterMonthIndices) {
+          if (idx < linkedEfy.slot.monthIndex && typeof arr[idx] === 'number') {
+            hasPriorQ = true;
+            priorQ += arr[idx] as number;
+          }
+        }
+        if (hasPriorQ) nextQuarter = Number((priorQ + nextMonth).toFixed(2));
+
+        let hasPriorE = false;
+        let priorE = 0;
+        for (let i = 0; i < linkedEfy.slot.monthIndex; i++) {
+          if (typeof arr[i] === 'number') {
+            hasPriorE = true;
+            priorE += arr[i] as number;
+          }
+        }
+        if (hasPriorE) nextEfy = Number((priorE + nextMonth).toFixed(2));
+      }
+    }
+
+    manualTodateOverrideRef.current.actual = false;
+    const nextPlan: ProgressPlan = {
+      contractor: { ...activePlan.contractor },
+      era: { ...activePlan.era },
+      actual: {
+        month: nextMonth,
+        quarter: nextQuarter,
+        efy: nextEfy,
+        todate: nextTodate
+      }
+    };
+    setActivePlan(nextPlan);
+
+    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+    const matchIdx = existing.findIndex(
+      h =>
+        (h.monthLabel && h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()) ||
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeKey
+    );
+
+    const updates: Partial<Project> = {
+      progressPlan: nextPlan,
+      progressPlanLabels: { monthLabel, quarterLabel: displayQuarterLabel, efyLabel },
+      ...(totalLength > 0 ? { physicalProgress: Number(((nextTodate / totalLength) * 100).toFixed(2)) } : {})
+    };
+
+    if (matchIdx >= 0 && !existing[matchIdx].isLocked) {
+      const updatedHistory = existing.map((h, i) =>
+        i === matchIdx
+          ? {
+              ...h,
+              actualMonth: nextMonth,
+              actualQuarter: nextQuarter,
+              actualEfy: nextEfy,
+              actualTodate: nextTodate,
+              physicalProgress:
+                totalLength > 0 ? Number(((nextTodate / totalLength) * 100).toFixed(2)) : h.physicalProgress
+            }
+          : h
+      );
+      const cascaded = cascadeUnlockedHistoryTodates(
+        updatedHistory,
+        parseProgressPlanMonthRank(monthLabel, efyLabel),
+        totalLength
+      );
+      try {
+        localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(cascaded));
+      } catch {}
+      updates.progressPlanHistory = cascaded;
+    }
+
+    if (autoSyncEfy && !project.efyPlans?.[linkedEfy.slot.efyYear]?.isLocked) {
+      const { nextEfyPlans } = buildEfyPlansFromProgressPlan(
+        project.efyPlans,
+        monthLabel,
+        efyLabel,
+        nextPlan.contractor.month,
+        nextPlan.era.month,
+        nextPlan.actual.month
+      );
+      lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
+      updates.efyPlans = nextEfyPlans;
+    }
+
+    onUpdateProject(
+      updates,
+      `Pulled Monthly Cumulative Actual % (${matchedMonthly.key || monthLabel}: ${pct.toFixed(2)}%) into ${monthLabel}`
+    );
+    setSaveSuccessMsg(`Pulled ${pct.toFixed(2)}% Actual from Monthly Cumulative into ${monthLabel}!`);
     setTimeout(() => setSaveSuccessMsg(null), 3000);
   };
 
@@ -1303,6 +1527,30 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       );
       lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
       projectUpdates.efyPlans = nextEfyPlans;
+      const modalPlanForMonthly: ProgressPlan = {
+        contractor: {
+          month: updatedItem.contractorMonth,
+          quarter: updatedItem.contractorQuarter || 0,
+          efy: updatedItem.contractorEfy,
+          todate: cappedContractorTodate
+        },
+        era: {
+          month: updatedItem.eraMonth,
+          quarter: updatedItem.eraQuarter || 0,
+          efy: updatedItem.eraEfy,
+          todate: cappedEraTodate
+        },
+        actual: {
+          month: updatedItem.actualMonth,
+          quarter: updatedItem.actualQuarter || 0,
+          efy: updatedItem.actualEfy,
+          todate: cappedActualTodate
+        }
+      };
+      Object.assign(
+        projectUpdates,
+        buildSyncedMonthlyPatch(updatedItem.monthLabel, updatedItem.efyLabel, modalPlanForMonthly)
+      );
     }
 
     onUpdateProject(projectUpdates, modalMode === 'add_previous' ? `Added previous milestone record for ${updatedItem.monthLabel}` : `Milestone record ${updatedItem.monthLabel} updated`);
@@ -1348,6 +1596,14 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         activePlan.actual.efy.toFixed(2),
         activePlan.actual.todate.toFixed(2),
         toPct(activePlan.actual.todate)
+      ],
+      [
+        '% of Actual Divided by Contractor Plan',
+        activePlan.contractor.month > 0 ? `${((activePlan.actual.month / activePlan.contractor.month) * 100).toFixed(2)}%` : '0.00%',
+        activePlan.contractor.quarter > 0 ? `${((activePlan.actual.quarter / activePlan.contractor.quarter) * 100).toFixed(2)}%` : '0.00%',
+        activePlan.contractor.efy > 0 ? `${((activePlan.actual.efy / activePlan.contractor.efy) * 100).toFixed(2)}%` : '0.00%',
+        activePlan.contractor.todate > 0 ? `${((activePlan.actual.todate / activePlan.contractor.todate) * 100).toFixed(2)}%` : '0.00%',
+        matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '-'
       ],
       [
         '% of Actual Divided by ERA Plan',
@@ -1617,6 +1873,24 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   </span>
                 )}
               </div>
+              <div className={`text-[11px] mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ${isActiveMonthLocked ? 'font-bold text-indigo-900 dark:text-indigo-200' : 'text-indigo-700 dark:text-indigo-300'}`}>
+                <span className="font-semibold">
+                  Monthly Cumulative ({matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel}) Actual %:
+                </span>
+                <strong className="font-black text-indigo-900 dark:text-white">
+                  {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : 'Not Set'}
+                </strong>
+                <span className="text-slate-400">·</span>
+                <span className="font-semibold">% of Actual / Contractor Plan:</span>
+                <strong className="font-black text-blue-800 dark:text-blue-200">
+                  {contractorLinkPct.toFixed(2)}%
+                </strong>
+                {isTargetMonthAfterLive && (
+                  <span className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
+                    (Future month after {currentMonthKey})
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1629,7 +1903,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   ? 'bg-emerald-600/10 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
                   : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
               }`}
-              title="Toggle automatic two-way synchronization between EFY Physical Plan and Monthly Status Report"
+              title="Toggle automatic synchronization across EFY Physical Plan, Monthly Status Report, and Monthly Cumulative Actual %"
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
               <span>Auto-Sync: {autoSyncEfy ? 'ON' : 'OFF'}</span>
@@ -1655,6 +1929,34 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             >
               <Save className="w-3 h-3" />
               <span>Push Month to EFY Plan</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePullActualFromMonthlyCumulative}
+              disabled={isActiveMonthLocked || matchedMonthly.actualPct === null || (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0)}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-indigo-600 hover:text-white border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+              title={`Pull Monthly Cumulative Actual % (${matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}) into Actual Road Completed via Contractor Plan`}
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Pull Actual %</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePushContractorRatioToMonthly}
+              disabled={isMonthlyCumulativeLocked || isTargetMonthAfterLive || (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0)}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-2xs"
+              title={
+                isMonthlyCumulativeLocked
+                  ? 'Monthly Cumulative Plans are locked by Directorate Admin'
+                  : isTargetMonthAfterLive
+                  ? `Cannot write Actual % to a future month after ${currentMonthKey}`
+                  : `Push % of Actual Divided by Contractor Plan (${contractorLinkPct.toFixed(2)}%) to Monthly Cumulative (${matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel})`
+              }
+            >
+              <Link2 className="w-3 h-3" />
+              <span>Push to Monthly %</span>
             </button>
 
             {onSwitchTab && (
@@ -2008,8 +2310,52 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </tr>
               )}
 
+              {/* % of Actual Divided by Contractor Plan (Linked with Monthly Cumulative Actual %) */}
+              <tr className={`bg-blue-50/70 dark:bg-blue-950/30 text-xs ${isActiveMonthLocked ? 'font-black' : 'font-bold'} border-t border-slate-200 dark:border-slate-800`}>
+                <td className="p-3.5 pl-6 font-black text-blue-800 dark:text-blue-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>
+                    <span>% of Actual Divided by Contractor Plan</span>
+                  </div>
+                  <div className={`ml-4.5 mt-1 text-[10px] flex flex-wrap items-center gap-1.5 ${isActiveMonthLocked ? 'font-black text-indigo-800 dark:text-indigo-200' : 'font-semibold text-indigo-700 dark:text-indigo-300'}`}>
+                    <Link2 className="w-2.5 h-2.5 shrink-0" />
+                    <span>
+                      Linked to Monthly Cumulative ({matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel}) Actual %
+                      {matchedMonthly.actualPct !== null
+                        ? Math.abs(matchedMonthly.actualPct - Math.min(100, contractorLinkPct)) <= 0.05
+                          ? ` · In Sync (${matchedMonthly.actualPct.toFixed(2)}%)`
+                          : ` · Monthly: ${matchedMonthly.actualPct.toFixed(2)}%`
+                        : ' · Not recorded yet'}
+                    </span>
+                  </div>
+                </td>
+                <td className="p-3.5 text-center">
+                  <span className="text-sm font-black text-blue-700 dark:text-blue-300">
+                    {ratioVsContractor.month.toFixed(2)}%
+                  </span>
+                </td>
+                <td className="p-3.5 text-center">
+                  <span className="text-sm font-black text-blue-700 dark:text-blue-300">
+                    {ratioVsContractor.quarter.toFixed(2)}%
+                  </span>
+                </td>
+                <td className="p-3.5 text-center">
+                  <span className="text-sm font-black text-blue-700 dark:text-blue-300">
+                    {ratioVsContractor.efy.toFixed(2)}%
+                  </span>
+                </td>
+                <td className="p-3.5 text-center bg-blue-100/60 dark:bg-blue-900/40">
+                  <span className="text-sm font-black text-blue-900 dark:text-blue-100">
+                    {ratioVsContractor.todate.toFixed(2)}%
+                  </span>
+                  <div className={`text-[10px] mt-0.5 ${isActiveMonthLocked ? 'font-black text-indigo-900 dark:text-indigo-200' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>
+                    Monthly Cumulative: {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}
+                  </div>
+                </td>
+              </tr>
+
               {/* % of Actual Divided by ERA Plan */}
-              <tr className="bg-emerald-50/60 dark:bg-emerald-950/30 text-xs font-bold border-t border-slate-200 dark:border-slate-800">
+              <tr className={`bg-emerald-50/60 dark:bg-emerald-950/30 text-xs ${isActiveMonthLocked ? 'font-black' : 'font-bold'} border-t border-slate-200 dark:border-slate-800`}>
                 <td className="p-3.5 pl-6 font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-600"></span>
                   % of Actual Divided by ERA Plan
@@ -2153,6 +2499,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 <span className={`text-indigo-700 dark:text-indigo-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Actual Road Completed:</span>
                 <span className="font-black text-indigo-800 dark:text-indigo-200">
                   {activePlan.actual.month.toFixed(2)} Km ({toPct(activePlan.actual.month)})
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 dark:border-slate-800">
+                <span className={`text-blue-700 dark:text-blue-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>% Actual / Contractor Plan:</span>
+                <span className="font-black text-blue-800 dark:text-blue-200">
+                  {contractorLinkPct.toFixed(2)}%
                 </span>
               </div>
             </div>

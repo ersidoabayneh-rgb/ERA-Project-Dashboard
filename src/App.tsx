@@ -3534,7 +3534,18 @@ let isBatchSyncRunning = false;
     }
 
     // 1. S-Curve & Overall Physical Progress automatic bidirectional integration
-    if (fields.physicalProgress !== undefined) {
+    if (fields.monthly !== undefined) {
+      // Keep overall physicalProgress synchronized with the exact live Actual value in the monthly table
+      const currentMonthKey = resolveCurrentMonthKey(currentProject);
+      const ensuredMonthly = ensureLiveRowForActual(fields.monthly, currentMonthKey, undefined, currentProject.status);
+      updatedProject.monthly = ensuredMonthly;
+      const liveActual = getLiveActualValue(ensuredMonthly, currentMonthKey);
+      if (liveActual !== null) {
+        updatedProject.physicalProgress = liveActual;
+      } else if (fields.physicalProgress !== undefined) {
+        updatedProject.physicalProgress = fields.physicalProgress;
+      }
+    } else if (fields.physicalProgress !== undefined) {
       if (!currentProject.isMonthlyPlansLocked) {
         const syncResult = updateMonthlyWithProgress(currentProject, fields.physicalProgress);
         if (syncResult.error) {
@@ -3544,15 +3555,6 @@ let isBatchSyncRunning = false;
         updatedProject.monthly = syncResult.updatedMonthly;
       }
       updatedProject.physicalProgress = fields.physicalProgress;
-    } else if (fields.monthly !== undefined) {
-      // Keep overall physicalProgress synchronized with the exact live Actual value in the monthly table
-      const currentMonthKey = resolveCurrentMonthKey(currentProject);
-      const ensuredMonthly = ensureLiveRowForActual(fields.monthly, currentMonthKey, undefined, currentProject.status);
-      updatedProject.monthly = ensuredMonthly;
-      const liveActual = getLiveActualValue(ensuredMonthly, currentMonthKey);
-      if (liveActual !== null) {
-        updatedProject.physicalProgress = liveActual;
-      }
     }
 
     // 2. Linear Diagram vs Quantities bidirectional dynamic alignment (Subgrade, Capping, Sub-base, Base-Course, and Asphalt Concrete)

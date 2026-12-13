@@ -143,6 +143,13 @@ export function generateProgressComparisonPdf(options: ProgressComparisonPdfOpti
       todate: fmtVal(actualTodate)
     },
     {
+      category: "% of Actual Divided by Contractor Plan",
+      month: activePlan.contractor.month > 0 ? `${((activePlan.actual.month / activePlan.contractor.month) * 100).toFixed(2)}%` : '0.00%',
+      quarter: activePlan.contractor.quarter > 0 ? `${((activePlan.actual.quarter / activePlan.contractor.quarter) * 100).toFixed(2)}%` : '0.00%',
+      efy: activePlan.contractor.efy > 0 ? `${((activePlan.actual.efy / activePlan.contractor.efy) * 100).toFixed(2)}%` : '0.00%',
+      todate: contractorTodate > 0 ? `${((actualTodate / contractorTodate) * 100).toFixed(2)}%` : '0.00%'
+    },
+    {
       category: "% of Actual Divided by ERA Plan",
       month: activePlan.era.month > 0 ? `${((activePlan.actual.month / activePlan.era.month) * 100).toFixed(2)}%` : '0.00%',
       quarter: activePlan.era.quarter > 0 ? `${((activePlan.actual.quarter / activePlan.era.quarter) * 100).toFixed(2)}%` : '0.00%',

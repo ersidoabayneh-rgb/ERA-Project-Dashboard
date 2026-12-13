@@ -1,8 +1,20 @@
-import { EfyAnnualLayerPlan, ProgressPlan, ProgressPlanHistoryItem, Project } from '../types';
 import {
+  EfyAnnualLayerPlan,
+  MonthlyProgress,
+  ProgressPlan,
+  ProgressPlanHistoryItem,
+  Project,
+  ProjectLifecycleStatus
+} from '../types';
+import {
+  deduplicateAndSortMonthly,
+  ensureLiveRowForActual,
   getCanonicalProgressPlanMonthKey,
+  isProjectActiveLifecycle,
+  isSameMonth,
   parseMonthKey,
   parseProgressPlanMonthRank,
+  resolveCurrentMonthKey,
   sortProgressPlanHistoryDescending
 } from './monthlySync';
 
@@ -594,6 +606,7 @@ export function buildProjectUpdatesFromEfyPlans(
   let hasAnyChange = false;
 
   let effectiveHistory = history;
+  const changedMonthlySyncPeriods: Array<{ monthLabel: string; efyLabel: string; pct: number }> = [];
 
   if (history.length > 0) {
     let historyChanged = false;
@@ -657,6 +670,13 @@ export function buildProjectUpdatesFromEfyPlans(
       if (!itemDiff) continue;
       historyChanged = true;
       changedIds.add(item.id);
+      if (mergedItemPlan.contractor.todate > 0 || mergedItemPlan.contractor.month > 0) {
+        changedMonthlySyncPeriods.push({
+          monthLabel: item.monthLabel,
+          efyLabel: item.efyLabel,
+          pct: computeProgressPlanContractorLinkPct(mergedItemPlan)
+        });
+      }
       const nextPhysProgress =
         mergedItemPlan.actual.todate !== (item.actualTodate || 0) && maxLengthKm > 0
           ? round2((mergedItemPlan.actual.todate / maxLengthKm) * 100)
@@ -724,7 +744,36 @@ export function buildProjectUpdatesFromEfyPlans(
       if (mergedPlan.actual.todate !== project.progressPlan.actual.todate && maxLengthKm > 0) {
         updates.physicalProgress = round2((mergedPlan.actual.todate / maxLengthKm) * 100);
       }
+      if (mergedPlan.contractor.todate > 0 || mergedPlan.contractor.month > 0) {
+        changedMonthlySyncPeriods.push({
+          monthLabel: activeMonth,
+          efyLabel: activeEfy,
+          pct: computeProgressPlanContractorLinkPct(mergedPlan)
+        });
+      }
       hasAnyChange = true;
+    }
+  }
+
+  if (!project.isMonthlyPlansLocked && changedMonthlySyncPeriods.length > 0) {
+    const currentMonthKey = resolveCurrentMonthKey(project);
+    let workingMonthly = Array.isArray(project.monthly) ? [...project.monthly] : [];
+    let monthlyChanged = false;
+    for (const periodSync of changedMonthlySyncPeriods) {
+      const synced = syncMonthlyActualFromProgressPlan(
+        workingMonthly,
+        periodSync.monthLabel,
+        periodSync.efyLabel,
+        periodSync.pct,
+        { currentMonthKey, projectStatus: project.status }
+      );
+      if (!synced.skippedFuture && synced.monthKey) {
+        workingMonthly = synced.updatedMonthly;
+        monthlyChanged = true;
+      }
+    }
+    if (monthlyChanged) {
+      updates.monthly = workingMonthly;
     }
   }
 
@@ -809,4 +858,390 @@ export function buildEfyPlansFromProgressPlan(
   };
 
   return { nextEfyPlans, slot };
+}
+
+export function computeContractorRatioPct(contractorKm: number, actualKm: number): number {
+  if (!Number.isFinite(contractorKm) || contractorKm <= 0) return 0;
+  const safeActual = Number.isFinite(actualKm) ? Math.max(0, actualKm) : 0;
+  return round2((safeActual / contractorKm) * 100);
+}
+
+export function computeProgressPlanContractorLinkPct(
+  plan: Pick<ProgressPlan, 'contractor' | 'actual'>
+): number {
+  if (plan.contractor.todate > 0) {
+    return computeContractorRatioPct(plan.contractor.todate, plan.actual.todate);
+  }
+  if (plan.contractor.month > 0) {
+    return computeContractorRatioPct(plan.contractor.month, plan.actual.month);
+  }
+  return 0;
+}
+
+export function resolveMonthlyProgressTargetKey(
+  monthLabel?: string | null,
+  efyLabel?: string | null
+): string | null {
+  if (!monthLabel || typeof monthLabel !== 'string') return null;
+  const trimmed = monthLabel.trim();
+  if (!trimmed || /baseline plan/i.test(trimmed)) return null;
+  const parsed = parseMonthKey(trimmed);
+  if (parsed) return parsed.key;
+  const rank = parseProgressPlanMonthRank(trimmed, efyLabel);
+  if (rank > 0) {
+    return resolveEfySlot(trimmed, efyLabel).gregorianMonthLabel;
+  }
+  return null;
+}
+
+export function isMonthKeyAfterLive(
+  targetKey: string | null,
+  currentMonthKey: string,
+  projectStatus?: ProjectLifecycleStatus | string
+): boolean {
+  if (!targetKey || !isProjectActiveLifecycle(projectStatus)) return false;
+  const pTarget = parseMonthKey(targetKey);
+  const pLive = parseMonthKey(currentMonthKey);
+  if (!pTarget || !pLive) return false;
+  return pTarget.year * 12 + pTarget.monthIndex > pLive.year * 12 + pLive.monthIndex;
+}
+
+export function findMonthlyProgressRowForPeriod(
+  monthlyList: MonthlyProgress[] | undefined,
+  monthLabel?: string | null,
+  efyLabel?: string | null
+): {
+  row: MonthlyProgress | null;
+  index: number;
+  key: string | null;
+  actualPct: number | null;
+} {
+  const key = resolveMonthlyProgressTargetKey(monthLabel, efyLabel);
+  if (!key || !Array.isArray(monthlyList) || monthlyList.length === 0) {
+    return { row: null, index: -1, key, actualPct: null };
+  }
+  const index = monthlyList.findIndex(m => isSameMonth(m.month, key));
+  if (index === -1) {
+    return { row: null, index: -1, key, actualPct: null };
+  }
+  const row = monthlyList[index];
+  const raw = row?.actual;
+  const num = raw !== '' && raw !== null && raw !== undefined ? Number(raw) : NaN;
+  return {
+    row,
+    index,
+    key,
+    actualPct: Number.isFinite(num) ? round2(num) : null
+  };
+}
+
+export function syncMonthlyActualFromProgressPlan(
+  monthlyList: MonthlyProgress[] | undefined,
+  monthLabel: string,
+  efyLabel: string | undefined,
+  contractorPct: number,
+  options?: {
+    currentMonthKey?: string;
+    projectStatus?: ProjectLifecycleStatus | string;
+  }
+): {
+  updatedMonthly: MonthlyProgress[];
+  appliedPct: number;
+  skippedFuture: boolean;
+  monthKey: string | null;
+} {
+  const targetKey = resolveMonthlyProgressTargetKey(monthLabel, efyLabel);
+  const baseList = Array.isArray(monthlyList) ? [...monthlyList] : [];
+  if (!targetKey) {
+    return { updatedMonthly: baseList, appliedPct: 0, skippedFuture: false, monthKey: null };
+  }
+
+  const clampedPct = round2(Math.min(100, Math.max(0, Number.isFinite(contractorPct) ? contractorPct : 0)));
+  const liveKey = options?.currentMonthKey || '';
+  if (liveKey && isMonthKeyAfterLive(targetKey, liveKey, options?.projectStatus)) {
+    return { updatedMonthly: baseList, appliedPct: clampedPct, skippedFuture: true, monthKey: targetKey };
+  }
+
+  const existingIdx = baseList.findIndex(m => isSameMonth(m.month, targetKey));
+  if (existingIdx !== -1) {
+    baseList[existingIdx] = {
+      ...baseList[existingIdx],
+      month: targetKey,
+      actual: clampedPct
+    };
+  } else {
+    baseList.push({
+      month: targetKey,
+      originalPlan: '',
+      revisedPlan: '',
+      actual: clampedPct
+    });
+  }
+
+  const sorted = deduplicateAndSortMonthly(baseList);
+  const isTargetLive = Boolean(liveKey && isSameMonth(targetKey, liveKey));
+  const ensured = liveKey
+    ? ensureLiveRowForActual(sorted, liveKey, isTargetLive ? clampedPct : undefined, options?.projectStatus)
+    : sorted;
+
+  const finalMatch = ensured.find(m => isSameMonth(m.month, targetKey));
+  const finalVal =
+    finalMatch && finalMatch.actual !== '' && finalMatch.actual !== null && finalMatch.actual !== undefined
+      ? Number(finalMatch.actual)
+      : clampedPct;
+
+  return {
+    updatedMonthly: ensured,
+    appliedPct: Number.isFinite(finalVal) ? round2(finalVal) : clampedPct,
+    skippedFuture: false,
+    monthKey: targetKey
+  };
+}
+
+export function buildProjectUpdatesFromMonthlyActual(
+  project: Project,
+  nextMonthly: MonthlyProgress[],
+  editedMonthKeys?: string[]
+): Partial<Project> | null {
+  if (!Array.isArray(nextMonthly) || nextMonthly.length === 0) return null;
+
+  const maxLengthKm = project.lengthKm && project.lengthKm > 0 ? project.lengthKm : 65.0;
+  const targets = nextMonthly.filter(m => {
+    if (!m.month) return false;
+    if (m.actual === '' || m.actual === null || m.actual === undefined || isNaN(Number(m.actual))) return false;
+    if (Array.isArray(editedMonthKeys) && editedMonthKeys.length > 0) {
+      return editedMonthKeys.some(k => isSameMonth(k, m.month));
+    }
+    return true;
+  });
+
+  if (targets.length === 0) return null;
+
+  const findTargetPctForPeriod = (monthLabel?: string, efyLabel?: string): number | null => {
+    const key = resolveMonthlyProgressTargetKey(monthLabel, efyLabel);
+    if (!key) return null;
+    const match = targets.find(t => isSameMonth(t.month, key));
+    if (!match) return null;
+    const num = Number(match.actual);
+    return Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : null;
+  };
+
+  const updates: Partial<Project> = {};
+  let hasChange = false;
+  let workingHistory = Array.isArray(project.progressPlanHistory) ? [...project.progressPlanHistory] : [];
+  let workingEfyPlans = project.efyPlans ? { ...project.efyPlans } : undefined;
+
+  if (workingHistory.length > 0) {
+    const sortedAsc = [...sortProgressPlanHistoryDescending(workingHistory)].reverse();
+    let historyChanged = false;
+
+    for (let i = 0; i < sortedAsc.length; i++) {
+      const item = sortedAsc[i];
+      if (!item || item.isLocked) continue;
+      const pct = findTargetPctForPeriod(item.monthLabel, item.efyLabel);
+      if (pct === null) continue;
+
+      const contractorTodate = Number(item.contractorTodate || 0);
+      const contractorMonth = Number(item.contractorMonth || 0);
+      if (contractorTodate <= 0 && contractorMonth <= 0) continue;
+
+      const prevTodate = resolvePreviousMonthTodate(sortedAsc.slice(0, i), item.monthLabel, item.efyLabel, {
+        excludeId: item.id,
+        maxLengthKm,
+        efyPlans: workingEfyPlans
+      });
+
+      const nextActualTodate =
+        contractorTodate > 0
+          ? clampTodateToProjectLength((contractorTodate * pct) / 100, maxLengthKm)
+          : clampTodateToProjectLength(
+              (prevTodate.actual ?? 0) + (contractorMonth * pct) / 100,
+              maxLengthKm
+            );
+
+      const nextActualMonth =
+        prevTodate.actual !== null
+          ? round2(Math.max(0, nextActualTodate - prevTodate.actual))
+          : contractorTodate > 0
+            ? round2(Math.max(0, (item.actualMonth || 0) + (nextActualTodate - (item.actualTodate || 0))))
+            : round2(Math.max(0, (contractorMonth * pct) / 100));
+
+      const deltaMonth = nextActualMonth - (item.actualMonth || 0);
+      const nextActualQuarter = round2(Math.max(0, (item.actualQuarter || 0) + deltaMonth));
+      const nextActualEfy = round2(Math.max(0, (item.actualEfy || 0) + deltaMonth));
+      const nextPhysProgress =
+        maxLengthKm > 0 ? round2((nextActualTodate / maxLengthKm) * 100) : item.physicalProgress;
+
+      if (
+        nextActualTodate === (item.actualTodate || 0) &&
+        nextActualMonth === (item.actualMonth || 0)
+      ) {
+        continue;
+      }
+
+      historyChanged = true;
+      sortedAsc[i] = {
+        ...item,
+        actualMonth: nextActualMonth,
+        actualQuarter: nextActualQuarter,
+        actualEfy: nextActualEfy,
+        actualTodate: nextActualTodate,
+        physicalProgress: nextPhysProgress
+      };
+
+      const itemRank = parseProgressPlanMonthRank(item.monthLabel, item.efyLabel);
+      if (itemRank > 0) {
+        const cascaded = cascadeUnlockedHistoryTodates(sortedAsc, itemRank, maxLengthKm);
+        const cascadedAsc = [...sortProgressPlanHistoryDescending(cascaded)].reverse();
+        for (let j = i + 1; j < sortedAsc.length; j++) {
+          const updatedFollow = cascadedAsc.find(c => c.id === sortedAsc[j].id);
+          if (updatedFollow && !sortedAsc[j].isLocked) {
+            sortedAsc[j] = updatedFollow;
+          }
+        }
+      }
+
+      if (workingEfyPlans) {
+        const slot = resolveEfySlot(item.monthLabel, item.efyLabel);
+        if (!workingEfyPlans[slot.efyYear]?.isLocked) {
+          const yearPlan = normalizeEfyYearPlan(slot.efyYear, workingEfyPlans[slot.efyYear]);
+          const nextActArr = [...normalize12(yearPlan.physicalActual)];
+          nextActArr[slot.monthIndex] = round3(nextActualMonth);
+          workingEfyPlans = {
+            ...workingEfyPlans,
+            [slot.efyYear]: {
+              ...yearPlan,
+              physicalActual: nextActArr,
+              updatedAt: new Date().toISOString()
+            }
+          };
+        }
+      }
+    }
+
+    if (historyChanged) {
+      workingHistory = sortProgressPlanHistoryDescending(sortedAsc);
+      updates.progressPlanHistory = workingHistory;
+      hasChange = true;
+    }
+  }
+
+  const activeMonth = project.progressPlanLabels?.monthLabel || "Sep '24";
+  const activeEfy = project.progressPlanLabels?.efyLabel || 'EFY 2017';
+  const activeCanonicalKey = getCanonicalProgressPlanMonthKey(activeMonth, activeEfy);
+  const activeHistoryMatch = workingHistory.find(
+    h =>
+      (h.monthLabel && h.monthLabel.trim().toLowerCase() === activeMonth.trim().toLowerCase()) ||
+      getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeCanonicalKey
+  );
+
+  if (!activeHistoryMatch?.isLocked && project.progressPlan) {
+    const activePct = findTargetPctForPeriod(activeMonth, activeEfy);
+    if (activePct !== null) {
+      const cTodate = Number(project.progressPlan.contractor?.todate || 0);
+      const cMonth = Number(project.progressPlan.contractor?.month || 0);
+      if (cTodate > 0 || cMonth > 0) {
+        const prevTodate = resolvePreviousMonthTodate(workingHistory, activeMonth, activeEfy, {
+          excludeId: activeHistoryMatch?.id,
+          maxLengthKm,
+          efyPlans: workingEfyPlans
+        });
+
+        const nextActualTodate =
+          cTodate > 0
+            ? clampTodateToProjectLength((cTodate * activePct) / 100, maxLengthKm)
+            : clampTodateToProjectLength(
+                (prevTodate.actual ?? 0) + (cMonth * activePct) / 100,
+                maxLengthKm
+              );
+
+        const nextActualMonth =
+          prevTodate.actual !== null
+            ? round2(Math.max(0, nextActualTodate - prevTodate.actual))
+            : cTodate > 0
+              ? round2(
+                  Math.max(
+                    0,
+                    (project.progressPlan.actual?.month || 0) +
+                      (nextActualTodate - (project.progressPlan.actual?.todate || 0))
+                  )
+                )
+              : round2(Math.max(0, (cMonth * activePct) / 100));
+
+        const deltaMonth = nextActualMonth - (project.progressPlan.actual?.month || 0);
+        const slot = resolveEfySlot(activeMonth, activeEfy);
+        let nextQuarter = round2(Math.max(0, (project.progressPlan.actual?.quarter || 0) + deltaMonth));
+        let nextEfy = round2(Math.max(0, (project.progressPlan.actual?.efy || 0) + deltaMonth));
+
+        if (workingEfyPlans?.[slot.efyYear]) {
+          const yearAct = normalize12(workingEfyPlans[slot.efyYear].physicalActual);
+          let hasPriorQ = false;
+          let priorQ = 0;
+          for (const qIdx of slot.quarterMonthIndices) {
+            if (qIdx < slot.monthIndex && typeof yearAct[qIdx] === 'number') {
+              hasPriorQ = true;
+              priorQ += yearAct[qIdx] as number;
+            }
+          }
+          if (hasPriorQ) nextQuarter = round2(priorQ + nextActualMonth);
+
+          let hasPriorE = false;
+          let priorE = 0;
+          for (let eIdx = 0; eIdx < slot.monthIndex; eIdx++) {
+            if (typeof yearAct[eIdx] === 'number') {
+              hasPriorE = true;
+              priorE += yearAct[eIdx] as number;
+            }
+          }
+          if (hasPriorE) nextEfy = round2(priorE + nextActualMonth);
+        }
+
+        const nextPlan: ProgressPlan = {
+          contractor: { ...project.progressPlan.contractor },
+          era: { ...project.progressPlan.era },
+          actual: {
+            month: nextActualMonth,
+            quarter: nextQuarter,
+            efy: nextEfy,
+            todate: nextActualTodate
+          }
+        };
+
+        if (
+          nextPlan.actual.todate !== project.progressPlan.actual.todate ||
+          nextPlan.actual.month !== project.progressPlan.actual.month
+        ) {
+          updates.progressPlan = nextPlan;
+          hasChange = true;
+        }
+
+        if (workingEfyPlans && !workingEfyPlans[slot.efyYear]?.isLocked) {
+          const yearPlan = normalizeEfyYearPlan(slot.efyYear, workingEfyPlans[slot.efyYear]);
+          const nextActArr = [...normalize12(yearPlan.physicalActual)];
+          if (nextActArr[slot.monthIndex] !== round3(nextActualMonth)) {
+            nextActArr[slot.monthIndex] = round3(nextActualMonth);
+            workingEfyPlans = {
+              ...workingEfyPlans,
+              [slot.efyYear]: {
+                ...yearPlan,
+                physicalActual: nextActArr,
+                updatedAt: new Date().toISOString()
+              }
+            };
+          }
+        }
+      }
+    }
+  }
+
+  if (workingEfyPlans && workingEfyPlans !== project.efyPlans) {
+    updates.efyPlans = workingEfyPlans;
+    hasChange = true;
+  }
+
+  return hasChange ? updates : null;
+}
+
+export function resolveCurrentMonthForProject(project: Partial<Project> | undefined): string {
+  return resolveCurrentMonthKey(project);
 }

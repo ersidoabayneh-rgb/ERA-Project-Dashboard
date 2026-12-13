@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { motion } from 'motion/react';
 import {
   CalendarRange, Plus, Trash2, Activity, ArrowUpToLine, AlertCircle, AlertTriangle, X,
-  ClipboardList, MessageSquare, CheckCircle2, Lock, Unlock, ShieldCheck
+  ClipboardList, MessageSquare, CheckCircle2, Lock, Unlock, ShieldCheck, Link2
 } from 'lucide-react';
 import { Project, MonthlyProgress, EfyAnnualLayerPlan, User } from '../types';
 import { 
@@ -19,6 +19,11 @@ import {
 } from '../lib/monthlySync';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 import { aggregateDailyDataByMonth, MonthlyDailySyncSummary } from '../lib/dailyActivitiesSync';
+import {
+  buildProjectUpdatesFromMonthlyActual,
+  computeProgressPlanContractorLinkPct,
+  resolveMonthlyProgressTargetKey
+} from '../lib/efyPlanSync';
 import { EfyPlanTableSection } from './EfyPlanTableSection';
 
 interface MonthlyScurveViewProps {
@@ -186,6 +191,57 @@ export default function MonthlyScurveView({
     () => dailyByMonth.allDays.reduce((s, d) => s + d.totalLabor, 0),
     [dailyByMonth.allDays]
   );
+
+  const statusReportContractorRatioMap = useMemo(() => {
+    const map: Record<string, { ratioPct: number; isLocked: boolean; sourceLabel: string }> = {};
+    const history = Array.isArray(project.progressPlanHistory) ? project.progressPlanHistory : [];
+    for (let i = history.length - 1; i >= 0; i--) {
+      const h = history[i];
+      if (!h) continue;
+      if ((h.contractorTodate || 0) <= 0 && (h.contractorMonth || 0) <= 0) continue;
+      const key = resolveMonthlyProgressTargetKey(h.monthLabel, h.efyLabel);
+      if (!key) continue;
+      const ratioPct = computeProgressPlanContractorLinkPct({
+        contractor: {
+          month: h.contractorMonth || 0,
+          quarter: h.contractorQuarter || 0,
+          efy: h.contractorEfy || 0,
+          todate: h.contractorTodate || 0
+        },
+        actual: {
+          month: h.actualMonth || 0,
+          quarter: h.actualQuarter || 0,
+          efy: h.actualEfy || 0,
+          todate: h.actualTodate || 0
+        }
+      });
+      map[key] = {
+        ratioPct,
+        isLocked: Boolean(h.isLocked),
+        sourceLabel: h.monthLabel || key
+      };
+    }
+
+    if (project.progressPlanLabels?.monthLabel && project.progressPlan) {
+      const c = project.progressPlan.contractor;
+      if ((c?.todate || 0) > 0 || (c?.month || 0) > 0) {
+        const key = resolveMonthlyProgressTargetKey(
+          project.progressPlanLabels.monthLabel,
+          project.progressPlanLabels.efyLabel
+        );
+        if (key) {
+          const histLock = map[key]?.isLocked || false;
+          map[key] = {
+            ratioPct: computeProgressPlanContractorLinkPct(project.progressPlan),
+            isLocked: histLock,
+            sourceLabel: project.progressPlanLabels.monthLabel
+          };
+        }
+      }
+    }
+
+    return map;
+  }, [project.progressPlanHistory, project.progressPlanLabels, project.progressPlan]);
 
   React.useEffect(() => {
     const ensured = ensureLiveRowForActual(project.monthly || [], currentMonthKey, project.physicalProgress, project.status);
@@ -379,6 +435,21 @@ export default function MonthlyScurveView({
     );
 
     setMonths(updated);
+    if (field === 'actual' && onProjectUpdate) {
+      const targetMonth = months[idx]?.month;
+      const linkedUpdates = buildProjectUpdatesFromMonthlyActual(
+        project,
+        updated,
+        targetMonth ? [targetMonth] : undefined
+      );
+      if (linkedUpdates) {
+        onProjectUpdate(
+          { monthly: updated, ...linkedUpdates },
+          `Updated Monthly Cumulative Actual % (${targetMonth || 'row'}) & synced Progress Comparisons`
+        );
+        return;
+      }
+    }
     onUpdateMonthly(updated);
   };
 
@@ -720,7 +791,12 @@ export default function MonthlyScurveView({
                 <th className="p-3 md:w-80">Month-Year (Text & Calendar Picker)</th>
                 <th className="p-3 w-32 text-center">Original Plan %</th>
                 <th className="p-3 w-32 text-center">Revised Plan %</th>
-                <th className="p-3 w-32 text-center">Actual %</th>
+                <th className="p-3 w-36 text-center">
+                  <div>Actual %</div>
+                  <div className="text-[9px] font-semibold text-indigo-600 dark:text-indigo-400 normal-case mt-0.5">
+                    Linked: Actual / Contractor %
+                  </div>
+                </th>
                 <th className="p-3 min-w-[190px] text-left">Daily Activities &amp; Notes</th>
                 <th className="p-3 w-24 text-center">Actions</th>
               </tr>
@@ -753,6 +829,10 @@ export default function MonthlyScurveView({
                 const monthDailyStats: MonthlyDailySyncSummary | undefined =
                   dailyByMonth.byMonth[m.month] ||
                   Object.values(dailyByMonth.byMonth).find((b: MonthlyDailySyncSummary) => isSameMonth(b.monthKey, m.month));
+                const parsedRowMonthKey = parseMonthKey(m.month || '')?.key || m.month;
+                const linkedStatusRatio =
+                  statusReportContractorRatioMap[parsedRowMonthKey] ||
+                  Object.entries(statusReportContractorRatioMap).find(([k]) => isSameMonth(k, m.month || ''))?.[1];
 
                 return (
                   <tr 
@@ -953,6 +1033,44 @@ export default function MonthlyScurveView({
                               <span>Exceeds Live ({exceedingItem.liveActualValue}%)</span>
                             </button>
                           )}
+                          {linkedStatusRatio && (() => {
+                            const clampedTarget = Math.min(100, Math.max(0, Number(linkedStatusRatio.ratioPct.toFixed(2))));
+                            const curNum = m.actual !== '' && m.actual !== null && m.actual !== undefined ? Number(m.actual) : NaN;
+                            const inSync = Number.isFinite(curNum) && Math.abs(curNum - clampedTarget) <= 0.05;
+                            if (inSync) {
+                              return (
+                                <span
+                                  className="mt-1 inline-flex items-center gap-1 text-[9px] font-semibold text-indigo-700 dark:text-indigo-300 whitespace-nowrap"
+                                  title={`In sync with Progress Comparisons (${linkedStatusRatio.sourceLabel}) % Actual / Contractor Plan: ${linkedStatusRatio.ratioPct.toFixed(2)}%`}
+                                >
+                                  <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Status Rpt: {linkedStatusRatio.ratioPct.toFixed(2)}%</span>
+                                </span>
+                              );
+                            }
+                            if (!isActDisabled) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleFieldChange(idx, 'actual', clampedTarget)}
+                                  className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap"
+                                  title={`Sync Actual % from Progress Comparisons (${linkedStatusRatio.sourceLabel}) % Actual / Contractor Plan (${linkedStatusRatio.ratioPct.toFixed(2)}%)`}
+                                >
+                                  <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Sync ({clampedTarget.toFixed(2)}%)</span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <span
+                                className="mt-1 inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
+                                title={`Progress Comparisons (${linkedStatusRatio.sourceLabel}) % Actual / Contractor Plan: ${linkedStatusRatio.ratioPct.toFixed(2)}%`}
+                              >
+                                <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                <span>Status Rpt: {linkedStatusRatio.ratioPct.toFixed(2)}%</span>
+                              </span>
+                            );
+                          })()}
                         </div>
                       )}
                     </td>
