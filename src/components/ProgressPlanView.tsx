@@ -1433,7 +1433,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
         {/* Active Period Lock Status Alert / Administrative Action Banner */}
         {isActiveMonthLocked && (
-          <div className="p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200">
+          <div className="p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100">
             <div className="flex items-start sm:items-center gap-3">
               <div className="p-2.5 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100">
                 <Lock className="w-5 h-5" />
@@ -1441,16 +1441,16 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               <div>
                 <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2 flex-wrap">
                   <span>Monthly Record Approved &amp; Locked ({monthLabel})</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-black">
                     Directorate Admin Approved &amp; Locked
                   </span>
                 </div>
-                <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                <p className="text-[11px] font-bold text-rose-950 dark:text-rose-100 opacity-100 mt-0.5 leading-relaxed">
                   {isMasterAdmin 
                     ? 'This monthly record is approved and locked by Directorate Admin (Read-Only). As Master Admin, you may click Unlock Record to reopen it for modifications.' 
                     : 'This monthly record has been approved and locked by Directorate Admin. All fields and historical snapshots are read-only for all roles until unlocked by Master Admin.'}
                   {activeRecordMatch?.approvedAt && (
-                    <span className="ml-1 text-[10px] font-semibold opacity-75">
+                    <span className="ml-1 text-[10px] font-black text-rose-900 dark:text-rose-200 opacity-100">
                       • Locked on {new Date(activeRecordMatch.approvedAt).toLocaleDateString()} {activeRecordMatch.approvedBy ? `by ${activeRecordMatch.approvedBy}` : ''}
                     </span>
                   )}
@@ -1499,16 +1499,22 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         </div>
 
         {/* Dynamic Period Headers Config */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+        <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl border text-xs ${
+          isActiveMonthLocked
+            ? 'bg-slate-100 dark:bg-slate-900/70 border-slate-300 dark:border-slate-700'
+            : 'bg-slate-50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800'
+        }`}>
           <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-500 uppercase text-[11px] whitespace-nowrap">Month:</span>
+            <span className={`uppercase text-[11px] whitespace-nowrap ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500'}`}>Month:</span>
             <CalendarMonthPickerField
               value={monthLabel}
               efyHint={efyLabel}
               disabled={isActiveMonthLocked}
               placeholder="e.g. Sep '24"
-              inputClassName={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+              inputClassName={`w-full px-2.5 py-1 rounded-lg border ${
+                isActiveMonthLocked
+                  ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100'
               }`}
               onTextChange={(nextMonth) => {
                 setMonthLabel(nextMonth);
@@ -1531,13 +1537,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             />
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-500 uppercase text-[11px] whitespace-nowrap">Quarter:</span>
+            <span className={`uppercase text-[11px] whitespace-nowrap ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500'}`}>Quarter:</span>
             <select
               value={displayQuarterLabel}
               disabled={isActiveMonthLocked}
               onChange={(e) => setQuarterLabel(canonicalizeMilestoneQuarter(e.target.value, undefined, efyLabel))}
-              className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800 cursor-pointer'
+              className={`w-full px-2.5 py-1 rounded-lg border ${
+                isActiveMonthLocked
+                  ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100 cursor-pointer'
               }`}
             >
               {activeQuarterOptions.map(qOpt => (
@@ -1546,7 +1554,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             </select>
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-500 uppercase text-[11px] whitespace-nowrap">EFY:</span>
+            <span className={`uppercase text-[11px] whitespace-nowrap ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500'}`}>EFY:</span>
             <input
               type="text"
               value={efyLabel}
@@ -1562,8 +1570,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   applyActivePeriodSelection(monthLabel, nextEfy);
                 }
               }}
-              className={`w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-slate-850 dark:text-slate-100 ${
-                isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+              className={`w-full px-2.5 py-1 rounded-lg border ${
+                isActiveMonthLocked
+                  ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100'
               }`}
               placeholder="e.g. EFY 2017"
             />
@@ -1583,20 +1593,20 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   ({linkedEfy.slot.gregorianMonthLabel} · Q{linkedEfy.slot.quarterIndex + 1})
                 </span>
               </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <div className={`text-[11px] mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 ${isActiveMonthLocked ? 'font-bold text-slate-800 dark:text-slate-200' : 'text-slate-600 dark:text-slate-400'}`}>
                 {linkedEfy.hasContractorData || linkedEfy.hasEraData || linkedEfy.hasActualData ? (
                   <>
                     <span>
-                      Contractor: <strong className="text-slate-800 dark:text-slate-200">{linkedEfy.contractor.month !== null ? `${linkedEfy.contractor.month.toFixed(2)} Km` : '—'}</strong>
+                      Contractor: <strong className="text-slate-900 dark:text-white font-black">{linkedEfy.contractor.month !== null ? `${linkedEfy.contractor.month.toFixed(2)} Km` : '—'}</strong>
                       {linkedEfy.contractor.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.contractor.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.contractor.efy?.toFixed(2)})</>}
                     </span>
                     <span>
-                      ERA: <strong className="text-slate-800 dark:text-slate-200">{linkedEfy.era.month !== null ? `${linkedEfy.era.month.toFixed(2)} Km` : '—'}</strong>
+                      ERA: <strong className="text-slate-900 dark:text-white font-black">{linkedEfy.era.month !== null ? `${linkedEfy.era.month.toFixed(2)} Km` : '—'}</strong>
                       {linkedEfy.era.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.era.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.era.efy?.toFixed(2)})</>}
                     </span>
                     {linkedEfy.hasActualData && (
                       <span>
-                        Actual: <strong className="text-indigo-700 dark:text-indigo-300">{linkedEfy.actual.month !== null ? `${linkedEfy.actual.month.toFixed(2)} Km` : '—'}</strong>
+                        Actual: <strong className="text-indigo-700 dark:text-indigo-300 font-black">{linkedEfy.actual.month !== null ? `${linkedEfy.actual.month.toFixed(2)} Km` : '—'}</strong>
                         {linkedEfy.actual.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.actual.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.actual.efy?.toFixed(2)})</>}
                       </span>
                     )}
@@ -1691,17 +1701,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+            <tbody className={`divide-y divide-slate-100 dark:divide-slate-800 ${isActiveMonthLocked ? 'font-bold' : 'font-medium'}`}>
               {/* Row 1: Contractor Program Schedule */}
               {(selectedCategory === 'all' || selectedCategory === 'contractor') && (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="p-4 font-black text-slate-800 dark:text-slate-200">
+                  <td className="p-4 font-black text-slate-900 dark:text-slate-100">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-red-500 shadow-xs shrink-0"></span>
                       <span>Contractor Program Schedule</span>
                     </div>
                     {linkedEfy.contractor.month !== null && (
-                      <div className="ml-4.5 mt-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
+                      <div className={`ml-4.5 mt-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 ${isActiveMonthLocked ? 'font-bold' : 'font-semibold'}`}>
                         <Link2 className="w-2.5 h-2.5 shrink-0" />
                         <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.contractor.month.toFixed(2)} Km</span>
                       </div>
@@ -1714,11 +1724,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       value={activePlan.contractor.month}
                       disabled={isActiveMonthLocked}
                       onChange={(e) => handleActiveMonthInputChange('contractor', parseFloat(e.target.value) || 0)}
-                      className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                       }`}
                     />
-                    <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.contractor.month)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.contractor.month)}</div>
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1730,11 +1742,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...activePlan,
                         contractor: { ...activePlan.contractor, quarter: parseFloat(e.target.value) || 0 }
                       })}
-                      className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                       }`}
                     />
-                    <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.contractor.quarter)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.contractor.quarter)}</div>
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1746,11 +1760,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...activePlan,
                         contractor: { ...activePlan.contractor, efy: parseFloat(e.target.value) || 0 }
                       })}
-                      className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                       }`}
                     />
-                    <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.contractor.efy)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.contractor.efy)}</div>
                   </td>
                   <td className="p-4 text-center bg-blue-50/30 dark:bg-blue-950/10">
                     <input
@@ -1766,16 +1782,18 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
                         });
                       }}
-                      className={`w-24 text-center px-2 py-1 bg-blue-100/50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 rounded-lg font-black text-sm text-blue-900 dark:text-blue-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 text-blue-950 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-blue-100/50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-100'
                       }`}
                     />
-                    <div className="text-[10px] text-blue-600 dark:text-blue-400 mt-1 font-bold">
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-blue-800 dark:text-blue-200 font-black' : 'text-blue-600 dark:text-blue-400 font-bold'}`}>
                       {toPct(activePlan.contractor.todate)}
                       {activePlan.contractor.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
                     {prevMonthTodates.contractor !== null && (
-                      <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
+                      <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}>
                         {prevMonthTodates.prevItem
                           ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.contractor.toFixed(2)}) + ${activePlan.contractor.month.toFixed(2)}`
                           : `Prev (${prevMonthTodates.contractor.toFixed(2)}) + ${activePlan.contractor.month.toFixed(2)}`}
@@ -1789,13 +1807,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               {/* Row 2: ERA Approved Milestone Plan */}
               {(selectedCategory === 'all' || selectedCategory === 'era') && (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="p-4 font-black text-slate-800 dark:text-slate-200">
+                  <td className="p-4 font-black text-slate-900 dark:text-slate-100">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"></span>
                       <span>ERA Approved Milestone Plan</span>
                     </div>
                     {linkedEfy.era.month !== null && (
-                      <div className="ml-4.5 mt-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
+                      <div className={`ml-4.5 mt-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 ${isActiveMonthLocked ? 'font-bold' : 'font-semibold'}`}>
                         <Link2 className="w-2.5 h-2.5 shrink-0" />
                         <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.era.month.toFixed(2)} Km</span>
                       </div>
@@ -1808,11 +1826,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       value={activePlan.era.month}
                       disabled={isActiveMonthLocked}
                       onChange={(e) => handleActiveMonthInputChange('era', parseFloat(e.target.value) || 0)}
-                      className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                       }`}
                     />
-                    <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.era.month)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.era.month)}</div>
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1824,11 +1844,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...activePlan,
                         era: { ...activePlan.era, quarter: parseFloat(e.target.value) || 0 }
                       })}
-                      className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                       }`}
                     />
-                    <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.era.quarter)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.era.quarter)}</div>
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1840,11 +1862,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...activePlan,
                         era: { ...activePlan.era, efy: parseFloat(e.target.value) || 0 }
                       })}
-                      className={`w-24 text-center px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-black text-sm text-slate-850 dark:text-slate-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                       }`}
                     />
-                    <div className="text-[10px] text-slate-400 mt-1 font-bold">{toPct(activePlan.era.efy)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.era.efy)}</div>
                   </td>
                   <td className="p-4 text-center bg-blue-50/30 dark:bg-blue-950/10">
                     <input
@@ -1860,16 +1884,18 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
                         });
                       }}
-                      className={`w-24 text-center px-2 py-1 bg-emerald-100/50 dark:bg-emerald-900/30 border border-emerald-300 dark:border-emerald-700 rounded-lg font-black text-sm text-emerald-900 dark:text-emerald-100 ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-emerald-100/50 dark:bg-emerald-900/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
                       }`}
                     />
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 font-bold">
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-emerald-800 dark:text-emerald-200 font-black' : 'text-emerald-600 dark:text-emerald-400 font-bold'}`}>
                       {toPct(activePlan.era.todate)}
                       {activePlan.era.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
                     {prevMonthTodates.era !== null && (
-                      <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
+                      <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}>
                         {prevMonthTodates.prevItem
                           ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.era.toFixed(2)}) + ${activePlan.era.month.toFixed(2)}`
                           : `Prev (${prevMonthTodates.era.toFixed(2)}) + ${activePlan.era.month.toFixed(2)}`}
@@ -1883,13 +1909,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               {/* Row 3: Actual Road Completed (Km) */}
               {(selectedCategory === 'all' || selectedCategory === 'actual') && (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition bg-blue-50/20 dark:bg-blue-950/10">
-                  <td className="p-4 font-black text-blue-700 dark:text-blue-300">
+                  <td className="p-4 font-black text-blue-800 dark:text-blue-200">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 animate-pulse shrink-0"></span>
                       <span>Actual Road Completed (Km)</span>
                     </div>
                     {linkedEfy.actual.month !== null && (
-                      <div className="ml-4.5 mt-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
+                      <div className={`ml-4.5 mt-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 ${isActiveMonthLocked ? 'font-bold' : 'font-semibold'}`}>
                         <Link2 className="w-2.5 h-2.5 shrink-0" />
                         <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.actual.month.toFixed(2)} Km</span>
                       </div>
@@ -1902,11 +1928,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       value={activePlan.actual.month}
                       disabled={isActiveMonthLocked}
                       onChange={(e) => handleActiveMonthInputChange('actual', parseFloat(e.target.value) || 0)}
-                      className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
                       }`}
                     />
-                    <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-bold">{toPct(activePlan.actual.month)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>{toPct(activePlan.actual.month)}</div>
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1918,11 +1946,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...activePlan,
                         actual: { ...activePlan.actual, quarter: parseFloat(e.target.value) || 0 }
                       })}
-                      className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
                       }`}
                     />
-                    <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-bold">{toPct(activePlan.actual.quarter)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>{toPct(activePlan.actual.quarter)}</div>
                   </td>
                   <td className="p-4 text-center">
                     <input
@@ -1934,11 +1964,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         ...activePlan,
                         actual: { ...activePlan.actual, efy: parseFloat(e.target.value) || 0 }
                       })}
-                      className={`w-24 text-center px-2 py-1 bg-white dark:bg-slate-800 border-2 border-indigo-400 dark:border-indigo-600 rounded-lg font-black text-sm text-indigo-700 dark:text-indigo-300 shadow-xs ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                          : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
                       }`}
                     />
-                    <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-bold">{toPct(activePlan.actual.efy)}</div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>{toPct(activePlan.actual.efy)}</div>
                   </td>
                   <td className="p-4 text-center bg-indigo-50/50 dark:bg-indigo-950/30">
                     <input
@@ -1954,16 +1986,18 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
                         });
                       }}
-                      className={`w-24 text-center px-2 py-1 bg-indigo-600 text-white border-2 border-indigo-700 rounded-lg font-black text-sm shadow-xs ${
-                        isActiveMonthLocked ? 'cursor-not-allowed opacity-70' : ''
+                      className={`w-24 text-center px-2 py-1 text-white border-2 rounded-lg font-black text-sm shadow-xs ${
+                        isActiveMonthLocked
+                          ? 'locked-bold-field-accent bg-indigo-700 border-indigo-800 cursor-not-allowed opacity-100'
+                          : 'bg-indigo-600 border-indigo-700'
                       }`}
                     />
-                    <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 font-black">
+                    <div className={`text-[10px] mt-1 font-black ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200' : 'text-indigo-600 dark:text-indigo-400'}`}>
                       {toPct(activePlan.actual.todate)}
                       {activePlan.actual.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
                     {prevMonthTodates.actual !== null && (
-                      <div className="text-[9px] text-indigo-500/80 dark:text-indigo-300/80 mt-0.5 font-medium">
+                      <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-bold' : 'text-indigo-500/80 dark:text-indigo-300/80 font-medium'}`}>
                         {prevMonthTodates.prevItem
                           ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.actual.toFixed(2)}) + ${activePlan.actual.month.toFixed(2)}`
                           : `Prev (${prevMonthTodates.actual.toFixed(2)}) + ${activePlan.actual.month.toFixed(2)}`}
@@ -2057,10 +2091,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
           </div>
 
           <div className="space-y-3 text-xs">
-            <div className="bg-slate-50 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-100 dark:border-slate-800">
-              <div className="text-[10px] font-bold text-slate-400 uppercase">Selected Period</div>
-              <div className="text-sm font-black text-slate-850 dark:text-slate-100 mt-0.5">{monthLabel}</div>
-              <div className="text-[11px] text-slate-500 font-medium">{displayQuarterLabel} | {efyLabel}</div>
+            <div className={`p-3 rounded-xl border ${isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-900/80 border-slate-300 dark:border-slate-700' : 'bg-slate-50 dark:bg-slate-900/60 border-slate-100 dark:border-slate-800'}`}>
+              <div className={`text-[10px] uppercase ${isActiveMonthLocked ? 'font-black text-slate-800 dark:text-slate-200' : 'font-bold text-slate-400'}`}>Selected Period</div>
+              <div className="text-sm font-black text-slate-900 dark:text-white mt-0.5">{monthLabel}</div>
+              <div className={`text-[11px] ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 font-medium'}`}>{displayQuarterLabel} | {efyLabel}</div>
             </div>
 
             {/* Lock Status & Quick Action in Left Panel */}
@@ -2068,8 +2102,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               isActiveMonthLocked ? (
                 <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
                   isMasterAdmin 
-                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200' 
-                    : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-200'
+                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100' 
+                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
                 }`}>
                   <div className="flex items-center gap-2 text-xs font-black">
                     <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
@@ -2102,22 +2136,22 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               )
             )}
 
-            <div className="p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800 space-y-2">
+            <div className={`p-3 rounded-xl border space-y-2 ${isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-900/70 border-slate-300 dark:border-slate-700' : 'bg-slate-50 dark:bg-slate-900/40 border-slate-100 dark:border-slate-800'}`}>
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-500 font-medium">Contractor Plan:</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">
+                <span className={isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 font-medium'}>Contractor Plan:</span>
+                <span className={isActiveMonthLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
                   {activePlan.contractor.month.toFixed(2)} Km ({toPct(activePlan.contractor.month)})
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-500 font-medium">ERA Approved Plan:</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">
+                <span className={isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 font-medium'}>ERA Approved Plan:</span>
+                <span className={isActiveMonthLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
                   {activePlan.era.month.toFixed(2)} Km ({toPct(activePlan.era.month)})
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 dark:border-slate-800">
-                <span className="text-indigo-600 dark:text-indigo-400 font-bold">Actual Road Completed:</span>
-                <span className="font-black text-indigo-700 dark:text-indigo-300">
+                <span className={`text-indigo-700 dark:text-indigo-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Actual Road Completed:</span>
+                <span className="font-black text-indigo-800 dark:text-indigo-200">
                   {activePlan.actual.month.toFixed(2)} Km ({toPct(activePlan.actual.month)})
                 </span>
               </div>
@@ -2125,13 +2159,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
             <div className="p-3 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-indigo-100 dark:border-indigo-900/40 flex items-center justify-between">
               <div>
-                <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 uppercase">Cumulative Actual</div>
+                <div className={`text-[10px] text-indigo-700 dark:text-indigo-300 uppercase ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Cumulative Actual</div>
                 <div className="text-base font-black text-indigo-900 dark:text-indigo-100">
                   {activePlan.actual.todate.toFixed(2)} Km
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 uppercase">Physical Progress</div>
+                <div className={`text-[10px] text-indigo-700 dark:text-indigo-300 uppercase ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Physical Progress</div>
                 <div className="text-base font-black text-emerald-600 dark:text-emerald-400">
                   {toPct(activePlan.actual.todate)}
                 </div>
@@ -2144,12 +2178,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             disabled={isActiveMonthLocked}
             className={`w-full py-3 px-4 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm transition ${
               isActiveMonthLocked
-                ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed border border-slate-300 dark:border-slate-700'
+                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-100 cursor-not-allowed border border-rose-300 dark:border-rose-700'
                 : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white cursor-pointer'
             }`}
             title={isActiveMonthLocked ? 'Locked by Directorate Admin - Only Master Admin can modify or revert' : undefined}
           >
-            {isActiveMonthLocked ? <Lock className="w-4 h-4 text-slate-400" /> : <Save className="w-4 h-4" />}
+            {isActiveMonthLocked ? <Lock className="w-4 h-4 text-rose-700 dark:text-rose-300" /> : <Save className="w-4 h-4" />}
             <span>{isActiveMonthLocked ? `Locked Against Modification (${monthLabel})` : `Save & Update to ${monthLabel}`}</span>
           </button>
         </section>
@@ -2466,24 +2500,24 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">
+                        <div className={`text-[10px] mt-0.5 truncate ${item.isLocked ? 'text-slate-700 dark:text-slate-200 font-bold' : 'text-slate-400 font-medium'}`}>
                           {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)} | {item.efyLabel}
                         </div>
 
                         <div className="mt-3 space-y-1 text-[11px]">
-                          <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                          <div className={`flex justify-between ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-600 dark:text-slate-400'}`}>
                             <span>Contractor:</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-200">
+                            <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
                               {item.contractorMonth.toFixed(2)} Km (Tot: {(item.contractorTodate || 0).toFixed(1)})
                             </span>
                           </div>
-                          <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                          <div className={`flex justify-between ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-600 dark:text-slate-400'}`}>
                             <span>ERA:</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-200">
+                            <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
                               {item.eraMonth.toFixed(2)} Km (Tot: {(item.eraTodate || 0).toFixed(1)})
                             </span>
                           </div>
-                          <div className="flex justify-between text-indigo-600 dark:text-indigo-400 font-bold">
+                          <div className={`flex justify-between ${item.isLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>
                             <span>Actual:</span>
                             <span className="font-black">
                               {item.actualMonth.toFixed(2)} Km (Tot: {(item.actualTodate || 0).toFixed(1)})
@@ -2493,7 +2527,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       </div>
 
                       <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
-                        <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md">
+                        <span className={`text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md ${item.isLocked ? 'font-black' : 'font-bold'}`}>
                           {item.physicalProgress !== undefined ? `${item.physicalProgress.toFixed(2)}%` : toPct(item.actualTodate || 0)}
                         </span>
 
@@ -2516,7 +2550,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                                   e.stopPropagation();
                                   alert(`Unauthorized: Monthly record for "${item.monthLabel}" has been validated and locked by Directorate Admin. Only Master Admin is authorized to revert changes.`);
                                 }}
-                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 cursor-not-allowed opacity-80"
+                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-not-allowed opacity-100 font-bold"
                                 title="Validated & Locked by Directorate Admin. Only Master Admin can revert changes."
                               >
                                 <Lock className="w-3.5 h-3.5" />
@@ -2645,33 +2679,33 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                               <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-400 font-medium">
+                          <div className={`text-[10px] ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-400 font-medium'}`}>
                             {item.efyLabel}
                           </div>
                         </div>
 
-                        <div className="hidden sm:block text-[11px] text-slate-500 max-w-52 truncate">
+                        <div className={`hidden sm:block text-[11px] max-w-52 truncate ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-500'}`}>
                           {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)}
                         </div>
                       </div>
 
                       {/* Numbers Strip */}
-                      <div className="flex items-center gap-4 text-xs font-medium">
+                      <div className={`flex items-center gap-4 text-xs ${item.isLocked ? 'font-bold' : 'font-medium'}`}>
                         <div>
-                          <span className="text-[9px] uppercase text-slate-400 font-bold block">Contractor</span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">{item.contractorMonth.toFixed(2)} Km</span>
+                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-slate-700 dark:text-slate-200 font-black' : 'text-slate-400 font-bold'}`}>Contractor</span>
+                          <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>{item.contractorMonth.toFixed(2)} Km</span>
                         </div>
                         <div>
-                          <span className="text-[9px] uppercase text-slate-400 font-bold block">ERA</span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">{item.eraMonth.toFixed(2)} Km</span>
+                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-slate-700 dark:text-slate-200 font-black' : 'text-slate-400 font-bold'}`}>ERA</span>
+                          <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>{item.eraMonth.toFixed(2)} Km</span>
                         </div>
                         <div>
-                          <span className="text-[9px] uppercase text-indigo-500 font-bold block">Actual</span>
-                          <span className="font-black text-indigo-700 dark:text-indigo-300">{item.actualMonth.toFixed(2)} Km</span>
+                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-indigo-700 dark:text-indigo-300 font-black' : 'text-indigo-500 font-bold'}`}>Actual</span>
+                          <span className="font-black text-indigo-800 dark:text-indigo-200">{item.actualMonth.toFixed(2)} Km</span>
                         </div>
                         <div>
-                          <span className="text-[9px] uppercase text-emerald-500 font-bold block">Progress</span>
-                          <span className="font-black text-emerald-600 dark:text-emerald-400">
+                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-emerald-700 dark:text-emerald-300 font-black' : 'text-emerald-500 font-bold'}`}>Progress</span>
+                          <span className="font-black text-emerald-700 dark:text-emerald-300">
                             {item.physicalProgress !== undefined ? `${item.physicalProgress.toFixed(2)}%` : toPct(item.actualTodate || 0)}
                           </span>
                         </div>
@@ -2697,7 +2731,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                                 e.stopPropagation();
                                 alert(`Unauthorized: Monthly record for "${item.monthLabel}" has been validated and locked by Directorate Admin. Only Master Admin is authorized to revert changes.`);
                               }}
-                              className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 cursor-not-allowed opacity-80"
+                              className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-not-allowed opacity-100 font-bold"
                               title="Validated & Locked by Directorate Admin. Only Master Admin can revert changes."
                             >
                               <Lock className="w-3.5 h-3.5" />
@@ -2804,24 +2838,24 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
             {/* Locked Milestone Notification Banner */}
             {editingItem.isLocked && (
-              <div className="p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200">
+              <div className="p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100">
                 <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900">
+                  <div className="p-2 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100">
                     <Lock className="w-4 h-4" />
                   </div>
                   <div>
                     <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2 flex-wrap">
                       <span>Monthly Record Approved &amp; Locked</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-black">
                         Directorate Admin Lock
                       </span>
                     </div>
-                    <div className="text-[11px] opacity-90 mt-0.5">
+                    <div className="text-[11px] font-bold text-rose-950 dark:text-rose-100 opacity-100 mt-0.5">
                       {isMasterAdmin 
                         ? 'This record is locked (Read-Only). Click Unlock Record to reopen this month for editing.' 
                         : 'This milestone record has been approved and locked by Directorate Admin. Master Admin must unlock it before edits are permitted.'}
                       {editingItem.approvedAt && (
-                        <span className="ml-1 opacity-75">
+                        <span className="ml-1 font-black text-rose-900 dark:text-rose-200 opacity-100">
                           (Locked on {new Date(editingItem.approvedAt).toLocaleDateString()}{editingItem.approvedBy ? ` by ${editingItem.approvedBy}` : ''})
                         </span>
                       )}
@@ -2940,14 +2974,16 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <div className="space-y-2">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Month Label</label>
+                  <label className={`block text-[10px] uppercase mb-1 ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-400'}`}>Month Label</label>
                   <CalendarMonthPickerField
                     value={editingItem.monthLabel}
                     efyHint={editingItem.efyLabel}
                     disabled={editingItem.isLocked}
                     placeholder="e.g. Aug '24"
-                    inputClassName={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    inputClassName={`w-full px-3 py-1.5 rounded-xl border text-xs ${
+                      editingItem.isLocked
+                        ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white'
                     }`}
                     onTextChange={(nextMonth) => {
                       const resolved = resolvePeriodOnMonthInput(nextMonth, editingItem.efyLabel);
@@ -3011,7 +3047,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Quarter Label</label>
+                  <label className={`block text-[10px] uppercase mb-1 ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-400'}`}>Quarter Label</label>
                   {(() => {
                     const modalQuarterValue = canonicalizeMilestoneQuarter(
                       editingItem.quarterLabel,
@@ -3033,8 +3069,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                             quarterLabel: canonicalizeMilestoneQuarter(e.target.value, undefined, editingItem.efyLabel)
                           })
                         }
-                        className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800 cursor-pointer'
+                        className={`w-full px-3 py-1.5 rounded-xl border text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white cursor-pointer'
                         }`}
                       >
                         {modalQuarterOptions.map(qOpt => (
@@ -3045,7 +3083,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   })()}
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">EFY Label</label>
+                  <label className={`block text-[10px] uppercase mb-1 ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-400'}`}>EFY Label</label>
                   <input
                     type="text"
                     value={editingItem.efyLabel}
@@ -3087,8 +3125,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       });
                     }}
                     placeholder="e.g. EFY 2017"
-                    className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white ${
-                      editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                    className={`w-full px-3 py-1.5 rounded-xl border text-xs ${
+                      editingItem.isLocked
+                        ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white'
                     }`}
                   />
                 </div>
@@ -3133,10 +3173,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     <th className="p-3 text-center bg-blue-50/50 dark:bg-blue-950/20">Cumulative To Date (Km)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+                <tbody className={`divide-y divide-slate-100 dark:divide-slate-800 ${editingItem.isLocked ? 'font-bold' : 'font-medium'}`}>
                   {/* Contractor */}
                   <tr>
-                    <td className="p-3 font-bold text-slate-850 dark:text-slate-100">
+                    <td className="p-3 font-black text-slate-900 dark:text-slate-100">
                       <div className="flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-red-500 shadow-xs"></span>
                         <span>Contractor Plan</span>
@@ -3163,8 +3203,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                             return { ...prev, contractorMonth: val, contractorTodate: nextTodate };
                           });
                         }}
-                        className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
                         }`}
                       />
                     </td>
@@ -3175,8 +3217,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.contractorQuarter || 0}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorQuarter: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
                         }`}
                       />
                     </td>
@@ -3187,8 +3231,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.contractorEfy}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorEfy: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
                         }`}
                       />
                     </td>
@@ -3200,8 +3246,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.contractorTodate || 0}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, contractorTodate: clampTodate(parseFloat(e.target.value) || 0) })}
-                        className={`w-24 text-center px-2 py-1 border border-blue-300 dark:border-blue-700 rounded-lg text-xs font-bold text-blue-900 dark:text-blue-100 ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                        className={`w-24 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 font-black text-blue-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-blue-300 dark:border-blue-700 font-bold text-blue-900 dark:text-blue-100'
                         }`}
                       />
                       <div className="text-[9px] mt-1 font-bold">
@@ -3216,7 +3264,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
                   {/* ERA */}
                   <tr>
-                    <td className="p-3 font-bold text-slate-850 dark:text-slate-100">
+                    <td className="p-3 font-black text-slate-900 dark:text-slate-100">
                       <div className="flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                         <span>ERA Milestone</span>
@@ -3243,8 +3291,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                             return { ...prev, eraMonth: val, eraTodate: nextTodate };
                           });
                         }}
-                        className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
                         }`}
                       />
                     </td>
@@ -3255,8 +3305,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.eraQuarter || 0}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraQuarter: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
                         }`}
                       />
                     </td>
@@ -3267,8 +3319,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.eraEfy}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraEfy: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-slate-50 dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
                         }`}
                       />
                     </td>
@@ -3280,8 +3334,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.eraTodate || 0}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, eraTodate: clampTodate(parseFloat(e.target.value) || 0) })}
-                        className={`w-24 text-center px-2 py-1 border border-emerald-300 dark:border-emerald-700 rounded-lg text-xs font-bold text-emerald-900 dark:text-emerald-100 ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                        className={`w-24 text-center px-2 py-1 border rounded-lg text-xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 font-black text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-emerald-300 dark:border-emerald-700 font-bold text-emerald-900 dark:text-emerald-100'
                         }`}
                       />
                       <div className="text-[9px] mt-1 font-bold">
@@ -3296,7 +3352,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
                   {/* Actual Completed */}
                   <tr className="bg-indigo-50/40 dark:bg-indigo-950/20">
-                    <td className="p-3 font-black text-indigo-700 dark:text-indigo-300">
+                    <td className="p-3 font-black text-indigo-800 dark:text-indigo-200">
                       <div className="flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-indigo-600"></span>
                         <span>Actual Completed (Km)</span>
@@ -3328,8 +3384,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                             };
                           });
                         }}
-                        className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
                         }`}
                       />
                     </td>
@@ -3340,8 +3398,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.actualQuarter || 0}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, actualQuarter: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
                         }`}
                       />
                     </td>
@@ -3352,8 +3412,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                         value={editingItem.actualEfy}
                         disabled={editingItem.isLocked}
                         onChange={(e) => setEditingItem({ ...editingItem, actualEfy: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border border-indigo-400 rounded-lg text-xs font-black text-indigo-700 dark:text-indigo-300 shadow-2xs ${
-                          editingItem.isLocked ? 'bg-slate-100 dark:bg-slate-900 cursor-not-allowed opacity-75' : 'bg-white dark:bg-slate-800'
+                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
+                          editingItem.isLocked
+                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
                         }`}
                       />
                     </td>
@@ -3373,7 +3435,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                           });
                         }}
                         className={`w-24 text-center px-2 py-1 rounded-lg text-xs font-black shadow-xs ${
-                          editingItem.isLocked ? 'bg-slate-400 text-slate-200 cursor-not-allowed opacity-75' : 'bg-indigo-600 text-white'
+                          editingItem.isLocked
+                            ? 'locked-bold-field-accent bg-indigo-700 text-white border border-indigo-800 cursor-not-allowed opacity-100'
+                            : 'bg-indigo-600 text-white'
                         }`}
                       />
                       <div className="text-[9px] mt-1 font-bold">
@@ -3392,7 +3456,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             {/* Physical Progress indicator and Warning if higher */}
             <div className="space-y-2">
               <div className="flex items-center justify-between px-4 py-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-100 dark:border-slate-800">
-                <span className="text-xs font-bold text-slate-500">Calculated Physical Progress for this Milestone:</span>
+                <span className={`text-xs ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-500'}`}>Calculated Physical Progress for this Milestone:</span>
                 <span className="text-sm font-black text-emerald-600 dark:text-emerald-400">
                   {totalLength > 0 && editingItem.actualTodate !== undefined
                     ? `${((editingItem.actualTodate / totalLength) * 100).toFixed(2)}%`
@@ -3435,11 +3499,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     disabled={isBlocked}
                     className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide shadow-xs transition flex items-center gap-1.5 ${
                       isBlocked
-                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                        ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-100 border border-rose-300 dark:border-rose-700 cursor-not-allowed'
                         : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white cursor-pointer'
                     }`}
                   >
-                    <Check className="w-4 h-4" />
+                    {isBlocked ? <Lock className="w-4 h-4 text-rose-700 dark:text-rose-300" /> : <Check className="w-4 h-4" />}
                     <span>{isBlocked ? 'Locked Record (Master Admin Only)' : (modalMode === 'add_previous' ? 'Save Previous Milestone Record' : 'Save Updates')}</span>
                   </button>
                 );

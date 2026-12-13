@@ -104,6 +104,26 @@ input:disabled, select:disabled {
   color: #94a3b8 !important;
   opacity: 0.8;
 }
+input.locked-bold-field:disabled,
+select.locked-bold-field:disabled {
+  color: #0f172a !important;
+  -webkit-text-fill-color: #0f172a !important;
+  opacity: 1 !important;
+  font-weight: 900 !important;
+}
+.dark input.locked-bold-field:disabled,
+.dark select.locked-bold-field:disabled {
+  color: #ffffff !important;
+  -webkit-text-fill-color: #ffffff !important;
+  opacity: 1 !important;
+  font-weight: 900 !important;
+}
+input.locked-bold-field-accent:disabled {
+  color: #ffffff !important;
+  -webkit-text-fill-color: #ffffff !important;
+  opacity: 1 !important;
+  font-weight: 900 !important;
+}
 
 /* Printable Document Layout & PDF Export Standards */
 @page {

@@ -166,7 +166,7 @@ export const CalendarMonthPickerField: React.FC<CalendarMonthPickerFieldProps> =
           buttonClassName ||
           `shrink-0 p-1.5 rounded-lg border transition flex items-center justify-center ${
             disabled
-              ? 'bg-slate-100 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+              ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 cursor-not-allowed'
               : isOpen
               ? 'bg-blue-600 border-blue-600 text-white shadow-xs cursor-pointer'
               : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer'
