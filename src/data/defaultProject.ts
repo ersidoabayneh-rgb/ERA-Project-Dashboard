@@ -431,6 +431,69 @@ export function defaultWorkProgram(): WorkProgramActivity[] {
   ];
 }
 
+export const DEFAULT_RISK_EVALUATION_WEIGHTS: Record<string, number> = {
+  'SC8.1': 25,
+  'SC8.2': 25,
+  'SC8.3': 25,
+  'SC8.4': 25
+};
+
+export const RISK_EVALUATION_WEIGHTS_STORAGE_KEY = 'era_risk_evaluation_weights_v1';
+
+export function normalizeRiskEvaluationWeights(raw?: Record<string, number> | null): Record<string, number> {
+  const result: Record<string, number> = { ...DEFAULT_RISK_EVALUATION_WEIGHTS };
+  if (!raw || typeof raw !== 'object') return result;
+
+  const candidateKeys = Array.from(new Set([...Object.keys(DEFAULT_RISK_EVALUATION_WEIGHTS), ...Object.keys(raw)]));
+  let hasValidPositive = false;
+  const parsed: Record<string, number> = {};
+
+  candidateKeys.forEach(key => {
+    const val = raw[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      parsed[key] = Number(val.toFixed(2));
+      if (val > 0) hasValidPositive = true;
+    } else if (DEFAULT_RISK_EVALUATION_WEIGHTS[key] !== undefined) {
+      parsed[key] = DEFAULT_RISK_EVALUATION_WEIGHTS[key];
+    }
+  });
+
+  if (!hasValidPositive) return result;
+  return parsed;
+}
+
+let activeStandardRiskEvaluationWeights: Record<string, number> = (() => {
+  try {
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      const saved = window.localStorage.getItem(RISK_EVALUATION_WEIGHTS_STORAGE_KEY);
+      if (saved) {
+        return normalizeRiskEvaluationWeights(JSON.parse(saved));
+      }
+    }
+  } catch {}
+  return { ...DEFAULT_RISK_EVALUATION_WEIGHTS };
+})();
+
+export function getStandardRiskEvaluationWeights(): Record<string, number> {
+  return { ...activeStandardRiskEvaluationWeights };
+}
+
+export function setStandardRiskEvaluationWeights(
+  weights?: Record<string, number> | null,
+  persistToStorage: boolean = true
+): Record<string, number> {
+  const normalized = normalizeRiskEvaluationWeights(weights);
+  activeStandardRiskEvaluationWeights = normalized;
+  if (persistToStorage) {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        window.localStorage.setItem(RISK_EVALUATION_WEIGHTS_STORAGE_KEY, JSON.stringify(normalized));
+      }
+    } catch {}
+  }
+  return { ...normalized };
+}
+
 export function buildKpiHierarchy(ct: 'DB' | 'DBB', project?: Project) {
   const goals = [
     { id: 'G1', name: 'Physical Progress', wt: 100, sscs: [
@@ -822,16 +885,20 @@ export function buildKpiHierarchy(ct: 'DB' | 'DBB', project?: Project) {
     });
   }
 
-  if (project && project.riskEvaluationWeights && typeof project.riskEvaluationWeights === 'object') {
-    const g8Goal = goals.find(g => g.id === 'G8');
-    if (g8Goal) {
-      g8Goal.sscs.forEach(ssc => {
-        const customWt = project.riskEvaluationWeights?.[ssc.id];
-        if (typeof customWt === 'number' && Number.isFinite(customWt) && customWt >= 0) {
-          ssc.wt = customWt;
-        }
-      });
-    }
+  const standardRiskWeights = getStandardRiskEvaluationWeights();
+  const g8Goal = goals.find(g => g.id === 'G8');
+  if (g8Goal) {
+    g8Goal.sscs.forEach(ssc => {
+      const stdWt = standardRiskWeights[ssc.id];
+      const projectWt = project?.riskEvaluationWeights?.[ssc.id];
+      const resolvedWt =
+        typeof stdWt === 'number' && Number.isFinite(stdWt) && stdWt >= 0
+          ? stdWt
+          : projectWt;
+      if (typeof resolvedWt === 'number' && Number.isFinite(resolvedWt) && resolvedWt >= 0) {
+        ssc.wt = resolvedWt;
+      }
+    });
   }
 
   return goals;
@@ -1084,16 +1151,20 @@ export function getIntegratedKpiAllocated(project: Project): KpiAllocatedItem[] 
     });
   }
 
-  if (project.riskEvaluationWeights && typeof project.riskEvaluationWeights === 'object') {
-    Object.values(mergedMap).forEach(item => {
-      if (item.goalId === 'G8') {
-        const customWt = project.riskEvaluationWeights?.[item.sscId];
-        if (typeof customWt === 'number' && Number.isFinite(customWt) && customWt >= 0) {
-          item.sscWt = customWt;
-        }
+  const standardRiskWeights = getStandardRiskEvaluationWeights();
+  Object.values(mergedMap).forEach(item => {
+    if (item.goalId === 'G8') {
+      const stdWt = standardRiskWeights[item.sscId];
+      const projectWt = project.riskEvaluationWeights?.[item.sscId];
+      const resolvedWt =
+        typeof stdWt === 'number' && Number.isFinite(stdWt) && stdWt >= 0
+          ? stdWt
+          : projectWt;
+      if (typeof resolvedWt === 'number' && Number.isFinite(resolvedWt) && resolvedWt >= 0) {
+        item.sscWt = resolvedWt;
       }
-    });
-  }
+    }
+  });
 
   let allKpis = Object.values(mergedMap);
 

@@ -1076,3 +1076,61 @@ export async function safeFetchScoringWeights(): Promise<{
   return null;
 }
 
+/**
+ * Synchronizes global standard risk evaluation weights (G8) across all projects with Firestore config database.
+ */
+export async function safeSyncRiskEvaluationWeights(
+  riskEvaluationWeights: Record<string, number>,
+  updatedBy?: string
+): Promise<void> {
+  if (!isSyncSuspended()) {
+    try {
+      await setDoc(doc(db, 'config', 'risk_evaluation_weights'), {
+        riskEvaluationWeights,
+        updatedAt: new Date().toISOString(),
+        updatedBy: updatedBy || 'master_admin'
+      }, { merge: true }).catch(err => handleFsError(err));
+
+      if (!isSyncSuspended()) {
+        recordSyncLog({
+          recordType: 'config',
+          recordId: 'risk_evaluation_weights',
+          status: 'firestore_synced',
+          details: `Updated global standard Risk Evaluation Parameter Weightages across all projects`
+        });
+      }
+    } catch (e) {
+      handleFsError(e);
+      recordSyncLog({
+        recordType: 'config',
+        recordId: 'risk_evaluation_weights',
+        status: 'server_error',
+        errorMessage: e instanceof Error ? e.message : String(e)
+      });
+    }
+  }
+}
+
+/**
+ * Fetches global standard risk evaluation weights (G8) from Firestore config database.
+ */
+export async function safeFetchRiskEvaluationWeights(): Promise<Record<string, number> | null> {
+  if (!isSyncSuspended()) {
+    try {
+      const docSnap = await getDoc(doc(db, 'config', 'risk_evaluation_weights')).catch((err) => {
+        handleFsError(err);
+        return null;
+      });
+      if (docSnap && docSnap.exists()) {
+        const data = docSnap.data();
+        if (data && data.riskEvaluationWeights && typeof data.riskEvaluationWeights === 'object') {
+          return data.riskEvaluationWeights as Record<string, number>;
+        }
+      }
+    } catch (e) {
+      handleFsError(e);
+    }
+  }
+  return null;
+}
+

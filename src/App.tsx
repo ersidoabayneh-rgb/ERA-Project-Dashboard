@@ -394,7 +394,13 @@ import DeleteProjectModal from './components/DeleteProjectModal';
 import ApprovalWorkflowManager from './components/ApprovalWorkflowManager';
 import eraLogo from './assets/logo.png';
 
-import { defaultProjectTemplate, blankProjectTemplate } from './data/defaultProject';
+import {
+  defaultProjectTemplate,
+  blankProjectTemplate,
+  RISK_EVALUATION_WEIGHTS_STORAGE_KEY,
+  getStandardRiskEvaluationWeights,
+  setStandardRiskEvaluationWeights
+} from './data/defaultProject';
 import { 
   safeSyncProject, 
   safeDeleteProject, 
@@ -407,7 +413,8 @@ import {
   safeSyncApprovals, 
   safeFetchApprovals, 
   safeSyncConfig, 
-  safeFetchConfig, 
+  safeFetchConfig,
+  safeSyncRiskEvaluationWeights,
   reactivateSync, 
   isSyncSuspended, 
   handleFsError, 
@@ -1218,6 +1225,10 @@ export default function App() {
     }
     return DEFAULT_CONSULTANT_SCORING_WEIGHTS;
   });
+
+  const [standardRiskWeights, setStandardRiskWeights] = useState<Record<string, number>>(() =>
+    getStandardRiskEvaluationWeights()
+  );
 
   const saveUsers = (u: User[]) => {
     const deduped = deduplicateUsers(u);
@@ -2136,6 +2147,7 @@ let isBatchSyncRunning = false;
     let unsubscribeApprovalsListener: (() => void) | null = null;
     let unsubscribeConfigListener: (() => void) | null = null;
     let unsubscribeScoringWeightsListener: (() => void) | null = null;
+    let unsubscribeRiskWeightsListener: (() => void) | null = null;
 
     // Helper to immediately purge any deleted projects from memory, local storage, queues, and active view across all clients
     const applyGlobalProjectDeletions = (deletedIds: string[]) => {
@@ -2189,6 +2201,7 @@ let isBatchSyncRunning = false;
       if (unsubscribeApprovalsListener) { try { unsubscribeApprovalsListener(); } catch {} unsubscribeApprovalsListener = null; }
       if (unsubscribeConfigListener) { try { unsubscribeConfigListener(); } catch {} unsubscribeConfigListener = null; }
       if (unsubscribeScoringWeightsListener) { try { unsubscribeScoringWeightsListener(); } catch {} unsubscribeScoringWeightsListener = null; }
+      if (unsubscribeRiskWeightsListener) { try { unsubscribeRiskWeightsListener(); } catch {} unsubscribeRiskWeightsListener = null; }
     };
 
     const handleListenerError = (err: any) => {
@@ -2346,6 +2359,17 @@ let isBatchSyncRunning = false;
             }
           }
         }, handleListenerError);
+
+        // 7. Listen for global standard risk evaluation weights (G8) across all projects
+        unsubscribeRiskWeightsListener = onSnapshot(doc(db, 'config', 'risk_evaluation_weights'), (docSnap) => {
+          if (docSnap && docSnap.exists()) {
+            const data = docSnap.data();
+            if (data && data.riskEvaluationWeights && typeof data.riskEvaluationWeights === 'object') {
+              const normalized = setStandardRiskEvaluationWeights(data.riskEvaluationWeights, true);
+              setStandardRiskWeights(normalized);
+            }
+          }
+        }, handleListenerError);
       }
     } catch (e) {
       handleListenerError(e);
@@ -2408,6 +2432,13 @@ let isBatchSyncRunning = false;
           const parsedAppr = JSON.parse(localApprStr);
           if (Array.isArray(parsedAppr)) {
             setPendingApprovals(parsedAppr);
+          }
+        }
+        const localRiskWeightsStr = localStorage.getItem(RISK_EVALUATION_WEIGHTS_STORAGE_KEY);
+        if (localRiskWeightsStr) {
+          const parsedRiskWeights = JSON.parse(localRiskWeightsStr);
+          if (parsedRiskWeights && typeof parsedRiskWeights === 'object') {
+            setStandardRiskWeights(setStandardRiskEvaluationWeights(parsedRiskWeights, false));
           }
         }
       } catch (e) {
@@ -3941,6 +3972,75 @@ let isBatchSyncRunning = false;
     safeSyncProject(syncedUpdatedProject).catch(err => {
       console.warn('Project update cloud sync fell back to local storage:', err);
     });
+  };
+
+  const handleUpdateStandardRiskWeights = async (cleanWeights: Record<string, number>, summaryText?: string) => {
+    if (!isStrictMasterAdmin(currentUserObj)) return;
+    const normalized = setStandardRiskEvaluationWeights(cleanWeights, true);
+    setStandardRiskWeights(normalized);
+
+    const applyWeightsToProject = (p: Project): Project => {
+      const nextAllocated = Array.isArray(p.kpiAllocated)
+        ? p.kpiAllocated.map(item =>
+            item.goalId === 'G8' && normalized[item.sscId] !== undefined
+              ? { ...item, sscWt: normalized[item.sscId] }
+              : item
+          )
+        : p.kpiAllocated;
+      let nextMonthlyRecords = p.kpiMonthlyRecords;
+      if (p.kpiMonthlyRecords && typeof p.kpiMonthlyRecords === 'object') {
+        let changed = false;
+        const copy = { ...p.kpiMonthlyRecords };
+        Object.entries(copy).forEach(([mk, rec]) => {
+          if (rec && !rec.isLocked && Array.isArray(rec.items)) {
+            copy[mk] = {
+              ...rec,
+              items: rec.items.map(item =>
+                item.goalId === 'G8' && normalized[item.sscId] !== undefined
+                  ? { ...item, sscWt: normalized[item.sscId] }
+                  : item
+              )
+            };
+            changed = true;
+          }
+        });
+        if (changed) nextMonthlyRecords = copy;
+      }
+      return {
+        ...p,
+        ...(nextAllocated !== undefined ? { kpiAllocated: nextAllocated } : {}),
+        ...(nextMonthlyRecords !== undefined ? { kpiMonthlyRecords: nextMonthlyRecords } : {})
+      };
+    };
+
+    setProjects(prev => {
+      const nextList = prev.map(applyWeightsToProject);
+      safeSetItem('era_proj_v28', JSON.stringify(nextList));
+      return nextList;
+    });
+    setCurrentProject(prev => (prev ? applyWeightsToProject(prev) : prev));
+
+    const nowIso = new Date().toISOString();
+    const summary = summaryText || Object.entries(normalized).map(([k, v]) => `${k}: ${v}%`).join(', ');
+    const logEntry: WorkflowAuditLogEntry = {
+      id: `audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      timestamp: nowIso,
+      action: 'COMMITTED_TO_MAIN_DB',
+      draftId: 'global_risk_weights',
+      projectId: currentProject?.id || 'global',
+      projectName: 'All Projects (Global Standard)',
+      section: 'Project Risk Evaluation (G8)',
+      actor: currentUserObj?.username || 'master_admin',
+      actorRole: currentUserObj?.role || 'master_admin',
+      details: `Master Admin updated standard risk evaluation parameter weightages across all projects (${summary}).`
+    };
+    setWorkflowAuditLogs(prev => {
+      const next = [logEntry, ...prev];
+      safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(next));
+      return next;
+    });
+
+    await safeSyncRiskEvaluationWeights(normalized, currentUserObj?.username || 'master_admin');
   };
 
   const handleAddDirectorate = (name: string) => {
@@ -6605,6 +6705,8 @@ let isBatchSyncRunning = false;
                   currentUserObj={currentUserObj}
                   onUpdateKpi={(updatedKpi) => handleProjectUpdate({ kpiAllocated: updatedKpi }, 'KPI Audit scorecard modified')}
                   onProjectUpdate={handleProjectUpdate}
+                  standardRiskWeights={standardRiskWeights}
+                  onUpdateStandardRiskWeights={handleUpdateStandardRiskWeights}
                 />
               )}
 
@@ -6742,6 +6844,8 @@ let isBatchSyncRunning = false;
                   isReadonly={!canUserEditPage(currentUserObj, 'risks')}
                   onProjectUpdate={handleProjectUpdate}
                   currentUser={currentUserObj}
+                  standardRiskWeights={standardRiskWeights}
+                  onUpdateStandardRiskWeights={handleUpdateStandardRiskWeights}
                 />
               )}
 

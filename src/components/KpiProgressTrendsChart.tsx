@@ -30,7 +30,7 @@ import {
   ReferenceLine
 } from 'recharts';
 import { Project, MonthlyProgress, ProgressPlanHistoryItem } from '../types';
-import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
+import { buildKpiHierarchy, getIntegratedKpiAllocated, getStandardRiskEvaluationWeights } from '../data/defaultProject';
 import { getCanonicalProgressPlanMonthKey, sortProgressPlanHistoryDescending } from '../lib/monthlySync';
 
 interface KpiProgressTrendsChartProps {
@@ -211,11 +211,12 @@ export default function KpiProgressTrendsChart({
     }
   };
 
+  const standardRiskWeightsKey = JSON.stringify(getStandardRiskEvaluationWeights());
   // Resolved hierarchy list
   const hierarchy = useMemo(() => {
     if (externalHierarchy && externalHierarchy.length > 0) return externalHierarchy;
     return buildKpiHierarchy(project.contractType || 'DBB', project);
-  }, [externalHierarchy, project.contractType, project.id, project.kpiAllocated?.length]);
+  }, [externalHierarchy, project.contractType, project.id, project.kpiAllocated?.length, standardRiskWeightsKey]);
 
   // Integrated KPI scores evaluator
   const computeGoalScore = useMemo(() => {

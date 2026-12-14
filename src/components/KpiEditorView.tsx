@@ -2,7 +2,7 @@ import React from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle, Info, HelpCircle, Plus, Trash2, Edit, Save, X, Sliders, FolderPlus, Lock, Unlock, Target, Calendar, Clock, Bell, Award, ShieldCheck, TrendingUp, RefreshCw, BarChart2, Zap, Check, Activity, Scale, HardHat, DollarSign, Users, FileText, Truck } from 'lucide-react';
 import { Project, KpiAllocatedItem, User, KpiMonthlyRecord } from '../types';
-import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
+import { buildKpiHierarchy, getIntegratedKpiAllocated, getStandardRiskEvaluationWeights } from '../data/defaultProject';
 import { isKpiAuthorizedRole } from '../App';
 import { calculateProgressKpiScores, ProgressKpiCalculationResult } from '../lib/kpiProgressCalculator';
 import { calculateProjectEvm } from '../lib/evmCalculations';
@@ -110,9 +110,18 @@ interface KpiEditorViewProps {
   currentUserObj?: User | null;
   onUpdateKpi: (updatedKpi: KpiAllocatedItem[]) => void;
   onProjectUpdate?: (part: Partial<Project>, logReason?: string) => void;
+  standardRiskWeights?: Record<string, number>;
+  onUpdateStandardRiskWeights?: (weights: Record<string, number>, summaryText?: string) => Promise<void> | void;
 }
 
-export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, onProjectUpdate }: KpiEditorViewProps) {
+export default function KpiEditorView({
+  project,
+  currentUserObj,
+  onUpdateKpi,
+  onProjectUpdate,
+  standardRiskWeights,
+  onUpdateStandardRiskWeights
+}: KpiEditorViewProps) {
   // Access control guard: Only ERA approver, ERA editor, PMO admin, Directorate admin, CPM admin, and Master Admin
   const isAuthorized = isKpiAuthorizedRole(currentUserObj ?? null);
 
@@ -215,14 +224,14 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
           naActive: saved.naActive,
           isOverridden: true,
           sscName: saved.sscName ?? liveItem.sscName,
-          sscWt: saved.sscWt ?? liveItem.sscWt
+          sscWt: liveItem.goalId === 'G8' ? liveItem.sscWt : (saved.sscWt ?? liveItem.sscWt)
         };
       }
       // For non-overridden items, always reflect live integrated values (including Bonds, Risks, Progress, EVM, etc.)
       return {
         ...liveItem,
         sscName: saved.sscName ?? liveItem.sscName,
-        sscWt: saved.sscWt ?? liveItem.sscWt
+        sscWt: liveItem.goalId === 'G8' ? liveItem.sscWt : (saved.sscWt ?? liveItem.sscWt)
       };
     }).concat(
       savedItems.filter(s => !liveMap.has(s.itemId))
@@ -260,17 +269,25 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   );
   const prevLiveProgressSignatureRef = React.useRef(liveProgressSignature);
 
+  const standardRiskWeightsSignature = React.useMemo(
+    () => JSON.stringify(standardRiskWeights || getStandardRiskEvaluationWeights()),
+    [standardRiskWeights]
+  );
+  const prevStandardRiskWeightsSignatureRef = React.useRef(standardRiskWeightsSignature);
+
   React.useEffect(() => {
     const projectChanged = prevProjectKpiIdRef.current !== project.id;
     const lenChanged = prevKpiAllocatedLengthRef.current !== (project.kpiAllocated?.length || 0);
     const bondsChanged = prevBondsSyncSignatureRef.current !== bondsSyncSignature;
     const progressChanged = prevLiveProgressSignatureRef.current !== liveProgressSignature;
+    const riskWeightsChanged = prevStandardRiskWeightsSignatureRef.current !== standardRiskWeightsSignature;
 
-    if (projectChanged || lenChanged || bondsChanged || progressChanged) {
+    if (projectChanged || lenChanged || bondsChanged || progressChanged || riskWeightsChanged) {
       prevProjectKpiIdRef.current = project.id;
       prevKpiAllocatedLengthRef.current = project.kpiAllocated?.length || 0;
       prevBondsSyncSignatureRef.current = bondsSyncSignature;
       prevLiveProgressSignatureRef.current = liveProgressSignature;
+      prevStandardRiskWeightsSignatureRef.current = standardRiskWeightsSignature;
       if (!isMonthLocked) {
         const scopedProject = { ...project, kpiActiveMonth: selectedMonth };
         setDraftKpis(prev => {
@@ -293,6 +310,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
     project.kpiAllocated,
     bondsSyncSignature,
     liveProgressSignature,
+    standardRiskWeightsSignature,
     selectedMonth,
     isMonthLocked,
     mergeLiveAutoKpis,
@@ -419,7 +437,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
 
   const hierarchy = React.useMemo(() => {
     return buildKpiHierarchy(project.contractType || 'DBB', project);
-  }, [project.contractType, project.id, project.kpiAllocated?.length]);
+  }, [project.contractType, project.id, project.kpiAllocated?.length, standardRiskWeightsSignature]);
 
   const roleStr = String(currentUserObj?.role || '').toLowerCase();
   const usernameStr = String(currentUserObj?.username || '').toLowerCase();
@@ -566,6 +584,10 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
   // Handle edit of subgroup weights in a Goal
   const handleStartEditingWeights = (goalId: string, sscs: Array<{id: string, wt: number}>) => {
     if (!isAdmin || isMonthLocked) return;
+    if (goalId === 'G8' && !isMasterAdmin) {
+      alert("Risk evaluation parameter weights (G8) are a global standard across all projects and can only be adjusted by Master Admin.");
+      return;
+    }
     const initialTemp: Record<string, number> = {};
     sscs.forEach(s => {
       initialTemp[s.id] = s.wt;
@@ -574,11 +596,35 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
     setEditingGoalWeightsId(goalId);
   };
 
-  const handleSaveGoalWeights = (goalId: string) => {
+  const handleSaveGoalWeights = async (goalId: string) => {
     if (!isAdmin || isMonthLocked) {
       alert(isMonthLocked ? "This month's KPI record is locked. Only Master Admin can unlock it before modifying weights." : "Only an Admin can modify subgroup weights.");
       return;
     }
+    if (goalId === 'G8') {
+      if (!isMasterAdmin) {
+        alert("Risk evaluation parameter weights (G8) are a global standard across all projects and can only be adjusted by Master Admin.");
+        return;
+      }
+      const total = Object.values(tempWeights).reduce<number>((acc, v) => acc + (Number(v) || 0), 0);
+      if (Math.abs(total - 100) > 0.05) {
+        alert(`Global standard Risk Management (G8) parameter weights must total 100% (currently ${total.toFixed(1)}%).`);
+        return;
+      }
+      const cleanRiskWeights: Record<string, number> = {};
+      Object.entries(tempWeights).forEach(([sscId, wt]) => {
+        if (typeof wt === 'number' && Number.isFinite(wt) && wt >= 0) {
+          cleanRiskWeights[sscId] = Number(wt.toFixed(2));
+        }
+      });
+      setEditingGoalWeightsId(null);
+      if (onUpdateStandardRiskWeights) {
+        const summary = Object.entries(cleanRiskWeights).map(([id, wt]) => `${id}: ${wt}%`).join(', ');
+        await onUpdateStandardRiskWeights(cleanRiskWeights, summary);
+        return;
+      }
+    }
+
     // We map over all current project kpis (including defaults and overrides)
     // and apply the new sscWt for any kpi matching the edited sscId
     const baseKpis = getIntegratedKpiAllocated(project);
@@ -1828,15 +1874,19 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
                     </button>
                   </div>
                 ) : (
-                  isAdmin && !isMonthLocked && (
+                  isAdmin && !isMonthLocked && (goal.id !== 'G8' || isMasterAdmin) ? (
                     <button
                       onClick={() => handleStartEditingWeights(goal.id, goal.sscs)}
                       className="flex items-center gap-1 bg-white hover:bg-slate-100 dark:bg-slate-800 text-slate-600 hover:text-slate-800 dark:text-zinc-300 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition cursor-pointer font-bold text-[9px]"
                     >
                       <Sliders className="w-3 h-3 text-blue-500" />
-                      Manage Weights
+                      {goal.id === 'G8' ? 'Manage Standard Weights' : 'Manage Weights'}
                     </button>
-                  )
+                  ) : goal.id === 'G8' ? (
+                    <span className="text-[9px] font-bold text-slate-400 normal-case">
+                      Global Standard (Master Admin)
+                    </span>
+                  ) : null
                 )}
               </div>
 

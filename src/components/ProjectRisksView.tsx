@@ -32,6 +32,8 @@ interface ProjectRisksViewProps {
   isReadonly?: boolean;
   onProjectUpdate?: (updates: Partial<Project>, logMsg: string) => void;
   currentUser?: User | null;
+  standardRiskWeights?: Record<string, number>;
+  onUpdateStandardRiskWeights?: (weights: Record<string, number>, summaryText?: string) => Promise<void> | void;
 }
 
 export default function ProjectRisksView({ 
@@ -39,7 +41,9 @@ export default function ProjectRisksView({
   onUpdateRisks, 
   isReadonly = false,
   onProjectUpdate,
-  currentUser
+  currentUser,
+  standardRiskWeights,
+  onUpdateStandardRiskWeights
 }: ProjectRisksViewProps) {
   const isMasterAdmin = isStrictMasterAdmin(currentUser);
   const risks = project.risks || [];
@@ -219,11 +223,11 @@ export default function ProjectRisksView({
     if (!isEditingWeights) {
       const synced: Record<string, number> = {};
       g8Subgroups.forEach(ssc => {
-        synced[ssc.id] = ssc.wt;
+        synced[ssc.id] = standardRiskWeights?.[ssc.id] ?? ssc.wt;
       });
       setTempWeights(synced);
     }
-  }, [project.id, project.riskEvaluationWeights, project.kpiAllocated, isEditingWeights]);
+  }, [project.id, project.riskEvaluationWeights, project.kpiAllocated, standardRiskWeights, isEditingWeights]);
 
   const getSubgroupScore = (sscId: string, sscItems: any[]) => {
     let earned = 0;
@@ -354,8 +358,8 @@ export default function ProjectRisksView({
     setTempWeights(next);
   };
 
-  const handleSaveRiskWeights = () => {
-    if (!isMasterAdmin || !onProjectUpdate || !isDraftWeightValid) return;
+  const handleSaveRiskWeights = async () => {
+    if (!isMasterAdmin || !isDraftWeightValid) return;
 
     const cleanWeights: Record<string, number> = {};
     let running = 0;
@@ -370,53 +374,37 @@ export default function ProjectRisksView({
       }
     });
 
-    const baseKpis = getIntegratedKpiAllocated(project);
-    const updatedKpiAllocated = baseKpis.map(k => {
-      if (k.goalId === 'G8' && cleanWeights[k.sscId] !== undefined) {
-        return {
-          ...k,
-          sscWt: cleanWeights[k.sscId]
-        };
-      }
-      return k;
-    });
-
-    const updates: Partial<Project> = {
-      riskEvaluationWeights: {
-        ...(project.riskEvaluationWeights || {}),
-        ...cleanWeights
-      },
-      kpiAllocated: updatedKpiAllocated
-    };
-
-    if (project.kpiMonthlyRecords && typeof project.kpiMonthlyRecords === 'object') {
-      const nextMonthlyRecords = { ...project.kpiMonthlyRecords };
-      let monthlyChanged = false;
-      Object.entries(nextMonthlyRecords).forEach(([monthKey, rec]) => {
-        if (rec && !rec.isLocked && Array.isArray(rec.items)) {
-          nextMonthlyRecords[monthKey] = {
-            ...rec,
-            items: rec.items.map(item =>
-              item.goalId === 'G8' && cleanWeights[item.sscId] !== undefined
-                ? { ...item, sscWt: cleanWeights[item.sscId] }
-                : item
-            )
-          };
-          monthlyChanged = true;
-        }
-      });
-      if (monthlyChanged) {
-        updates.kpiMonthlyRecords = nextMonthlyRecords;
-      }
-    }
-
     const summaryText = g8Subgroups
       .map(ssc => `${ssc.name}: ${cleanWeights[ssc.id]}%`)
       .join(', ');
 
-    onProjectUpdate(updates, `Master Admin updated risk evaluation weightages (${summaryText})`);
+    if (onUpdateStandardRiskWeights) {
+      await onUpdateStandardRiskWeights(cleanWeights, summaryText);
+    } else if (onProjectUpdate) {
+      const baseKpis = getIntegratedKpiAllocated(project);
+      const updatedKpiAllocated = baseKpis.map(k => {
+        if (k.goalId === 'G8' && cleanWeights[k.sscId] !== undefined) {
+          return {
+            ...k,
+            sscWt: cleanWeights[k.sscId]
+          };
+        }
+        return k;
+      });
+      onProjectUpdate(
+        {
+          riskEvaluationWeights: {
+            ...(project.riskEvaluationWeights || {}),
+            ...cleanWeights
+          },
+          kpiAllocated: updatedKpiAllocated
+        },
+        `Master Admin updated standard risk evaluation weightages (${summaryText})`
+      );
+    }
+
     setIsEditingWeights(false);
-    setWeightToast('Risk evaluation parameter weightages saved and synced to G8 KPIs.');
+    setWeightToast('Standard risk evaluation parameter weightages saved and applied across all projects.');
     setTimeout(() => setWeightToast(null), 4000);
   };
 
@@ -730,15 +718,15 @@ export default function ProjectRisksView({
                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
                     : 'bg-white dark:bg-slate-850 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700'
                 }`}
-                title="Master Admin: Adjust parameter weights for Risk Register, Risk Escalation, Mitigation, and Project Risk Index"
+                title="Master Admin: Adjust standard parameter weights across all projects for Risk Register, Risk Escalation, Mitigation, and Project Risk Index"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>{isEditingWeights ? 'Close Weightage Calibration' : 'Adjust Parameter Weightages'}</span>
+                <span>{isEditingWeights ? 'Close Weightage Calibration' : 'Adjust Standard Weightages'}</span>
               </button>
             ) : (
               <span className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5 px-2.5 py-1.5">
                 <Lock className="w-3.5 h-3.5 text-slate-400" />
-                <span>Parameter weights managed by Master Admin</span>
+                <span>Standard parameter weights managed by Master Admin for all projects</span>
               </span>
             )}
 
@@ -791,15 +779,15 @@ export default function ProjectRisksView({
                 <div className="flex items-center gap-2 flex-wrap">
                   <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
                   <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                    Master Admin — Risk Evaluation Parameter Weightages
+                    Master Admin — Standard Risk Evaluation Weightages
                   </h4>
                   <span className="text-xs text-slate-400 dark:text-slate-500">·</span>
-                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Group G8 (Risk Management)
+                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                    All Projects Standard (Group G8)
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Adjust the relative percentage weightage of Risk Register, Risk Escalation, Mitigation, and Project Risk Index. Weights must total 100% before saving.
+                  Adjust the standard percentage weightage of Risk Register, Risk Escalation, Mitigation, and Project Risk Index across all projects. Weights must total 100% before saving.
                 </p>
               </div>
 
@@ -889,7 +877,7 @@ export default function ProjectRisksView({
               <div className="text-xs font-semibold">
                 {isDraftWeightValid ? (
                   <span className="text-emerald-700 dark:text-emerald-400">
-                    Total weightage equals 100%. Ready to apply across Risk Register and KPI G8 evaluation.
+                    Total weightage equals 100%. Ready to apply as the standard across all projects.
                   </span>
                 ) : (
                   <span className="text-rose-600 dark:text-rose-400 font-bold">

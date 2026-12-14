@@ -105,7 +105,8 @@
         "pmos": { "type": "string", "maxLength": 500 },
         "directorates": { "type": "string", "maxLength": 500 },
         "contractorWeights": { "type": "string", "maxLength": 500 },
-        "consultantWeights": { "type": "string", "maxLength": 500 }
+        "consultantWeights": { "type": "string", "maxLength": 500 },
+        "riskEvaluationWeights": { "type": "object", "description": "Master Admin global standard percentage weightages for G8 project risk evaluation parameters across all projects" }
       }
     },
     "DeletedProject": {
