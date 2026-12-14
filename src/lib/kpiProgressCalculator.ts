@@ -464,7 +464,7 @@ export function calculateProgressKpiScores(
       actualTodateAccomplishment =
         typeof histItem.actualTodate === 'number'
           ? histItem.actualTodate
-          : histItem.physicalProgress || 0;
+          : round2(((histItem.physicalProgress || 0) / 100) * (maxLengthKm > 0 ? maxLengthKm : 65));
       resolvedMonthLabel = histItem.monthLabel || monthKey;
       source = `Monthly Status Report Archive (${histItem.monthLabel})`;
       isFoundInStatusReport = true;

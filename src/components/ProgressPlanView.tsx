@@ -34,7 +34,8 @@ import {
   Unlock,
   Link2,
   ArrowRightLeft,
-  ExternalLink
+  ExternalLink,
+  Download
 } from 'lucide-react';
 import {
   getCanonicalProgressPlanMonthKey,
@@ -235,6 +236,34 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   const clampTodate = (val: number) => clampTodateToProjectLength(val, totalLength);
 
+  const applyPreviousTodateToPlan = (
+    plan: ProgressPlan,
+    prevTodates: { contractor: number | null; era: number | null; actual: number | null },
+    overrides?: { contractor?: boolean; era?: boolean; actual?: boolean }
+  ): ProgressPlan => ({
+    contractor: {
+      ...plan.contractor,
+      todate:
+        prevTodates.contractor !== null && !overrides?.contractor
+          ? clampTodate(prevTodates.contractor + (plan.contractor.month || 0))
+          : clampTodate(plan.contractor.todate || 0)
+    },
+    era: {
+      ...plan.era,
+      todate:
+        prevTodates.era !== null && !overrides?.era
+          ? clampTodate(prevTodates.era + (plan.era.month || 0))
+          : clampTodate(plan.era.todate || 0)
+    },
+    actual: {
+      ...plan.actual,
+      todate:
+        prevTodates.actual !== null && !overrides?.actual
+          ? clampTodate(prevTodates.actual + (plan.actual.month || 0))
+          : clampTodate(plan.actual.todate || 0)
+    }
+  });
+
   // Active Comparison Plan Values
   const initialPlan: ProgressPlan = useMemo(() => {
     return {
@@ -310,7 +339,44 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       )
     );
     setEfyLabel(nextEfyLabel);
-    setActivePlan(initialPlan);
+
+    const nextActiveKey = getCanonicalProgressPlanMonthKey(nextMonthLabel, nextEfyLabel);
+    const nextActiveMatch = historyList.find(
+      h =>
+        h.monthLabel.trim().toLowerCase() === nextMonthLabel.trim().toLowerCase() ||
+        getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === nextActiveKey
+    );
+
+    if (nextActiveMatch?.isLocked) {
+      setActivePlan({
+        contractor: {
+          month: nextActiveMatch.contractorMonth,
+          quarter: nextActiveMatch.contractorQuarter || 0,
+          efy: nextActiveMatch.contractorEfy,
+          todate: clampTodate(nextActiveMatch.contractorTodate || 0)
+        },
+        era: {
+          month: nextActiveMatch.eraMonth,
+          quarter: nextActiveMatch.eraQuarter || 0,
+          efy: nextActiveMatch.eraEfy,
+          todate: clampTodate(nextActiveMatch.eraTodate || 0)
+        },
+        actual: {
+          month: nextActiveMatch.actualMonth,
+          quarter: nextActiveMatch.actualQuarter || 0,
+          efy: nextActiveMatch.actualEfy,
+          todate: clampTodate(nextActiveMatch.actualTodate || 0)
+        }
+      });
+      return;
+    }
+
+    const nextPrevTodates = resolvePreviousMonthTodate(historyList, nextMonthLabel, nextEfyLabel, {
+      excludeId: nextActiveMatch?.id,
+      maxLengthKm: totalLength,
+      efyPlans: autoSyncEfy ? project.efyPlans : undefined
+    });
+    setActivePlan(applyPreviousTodateToPlan(initialPlan, nextPrevTodates, manualTodateOverrideRef.current));
   }, [project.id, project.progressPlanLabels, project.progressPlan, initialPlan]);
 
   // Linked EFY Physical Plan metrics for currently viewed (monthLabel, efyLabel)
@@ -502,7 +568,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
       return changed ? candidate : prev;
     });
-  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength, prevMonthTodates]);
+  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength, prevMonthTodates, initialPlan]);
 
   // Modal State for Editing / Adding Previous Milestone Record
   const [editingItem, setEditingItem] = useState<ProgressPlanHistoryItem | null>(null);
@@ -1020,11 +1086,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     }
 
     const pct = Math.min(100, Math.max(0, matchedMonthly.actualPct));
-    const nextTodate = clampTodate((totalLength * pct) / 100);
+    const rawTargetTodate = clampTodate((totalLength * pct) / 100);
     const nextMonth =
       prevMonthTodates.actual !== null
-        ? Number(Math.max(0, nextTodate - prevMonthTodates.actual).toFixed(2))
-        : Number(Math.max(0, nextTodate).toFixed(2));
+        ? Number(Math.max(0, rawTargetTodate - prevMonthTodates.actual).toFixed(2))
+        : Number(Math.max(0, rawTargetTodate).toFixed(2));
+    const nextTodate =
+      prevMonthTodates.actual !== null
+        ? clampTodate(prevMonthTodates.actual + nextMonth)
+        : rawTargetTodate;
 
     const deltaMonth = nextMonth - activePlan.actual.month;
     let nextQuarter = Number(Math.max(0, activePlan.actual.quarter + deltaMonth).toFixed(2));
@@ -1934,25 +2004,25 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               <tr className="bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 <th className="p-4 w-1/4">Plan Category</th>
                 <th className="p-4 text-center">
-                  <div>Current Month</div>
+                  <div>Current Month (Km)</div>
                   <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{monthLabel}</div>
                 </th>
                 <th className="p-4 text-center">
-                  <div>Current Quarter</div>
+                  <div>Current Quarter (Km)</div>
                   <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{displayQuarterLabel}</div>
                   <div className="text-[9px] text-slate-500 dark:text-slate-400 font-semibold normal-case mt-0.5">
                     Up to {linkedEfy.slot.gregorianMonthLabel}
                   </div>
                 </th>
                 <th className="p-4 text-center">
-                  <div>Current EFY</div>
+                  <div>Current EFY (Km)</div>
                   <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{efyLabel}</div>
                   <div className="text-[9px] text-slate-500 dark:text-slate-400 font-semibold normal-case mt-0.5">
                     {linkedEfy.slot.efyRangeLabel}
                   </div>
                 </th>
                 <th className="p-4 text-center bg-blue-50/50 dark:bg-blue-950/20">
-                  <div>Cumulative to date</div>
+                  <div>Cumulative to date (Km)</div>
                   <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">Total: {totalLength} Km</div>
                 </th>
               </tr>
@@ -1974,86 +2044,98 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     )}
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.contractor.month}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => handleActiveMonthInputChange('contractor', parseFloat(e.target.value) || 0)}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.contractor.month)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.contractor.month}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => handleActiveMonthInputChange('contractor', parseFloat(e.target.value) || 0)}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.contractor.month)})</div>
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.contractor.quarter}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        contractor: { ...activePlan.contractor, quarter: parseFloat(e.target.value) || 0 }
-                      })}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.contractor.quarter)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.contractor.quarter}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => setActivePlan({
+                          ...activePlan,
+                          contractor: { ...activePlan.contractor, quarter: parseFloat(e.target.value) || 0 }
+                        })}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.contractor.quarter)})</div>
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.contractor.efy}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        contractor: { ...activePlan.contractor, efy: parseFloat(e.target.value) || 0 }
-                      })}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.contractor.efy)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.contractor.efy}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => setActivePlan({
+                          ...activePlan,
+                          contractor: { ...activePlan.contractor, efy: parseFloat(e.target.value) || 0 }
+                        })}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.contractor.efy)})</div>
                   </td>
                   <td className="p-4 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                    <input
-                      type="number"
-                      step="0.01"
-                      max={totalLength}
-                      value={activePlan.contractor.todate}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => {
-                        manualTodateOverrideRef.current.contractor = true;
-                        setActivePlan({
-                          ...activePlan,
-                          contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                        });
-                      }}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 text-blue-950 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-blue-100/50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-100'
-                      }`}
-                    />
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        max={totalLength}
+                        value={activePlan.contractor.todate}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => {
+                          manualTodateOverrideRef.current.contractor = true;
+                          setActivePlan({
+                            ...activePlan,
+                            contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                          });
+                        }}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 text-blue-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-blue-100/50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-blue-950 dark:text-white' : 'font-bold text-blue-800 dark:text-blue-200'}`}>Km</span>
+                    </div>
                     <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-blue-800 dark:text-blue-200 font-black' : 'text-blue-600 dark:text-blue-400 font-bold'}`}>
-                      {toPct(activePlan.contractor.todate)}
+                      ({toPct(activePlan.contractor.todate)} of {totalLength} Km)
                       {activePlan.contractor.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
                     {prevMonthTodates.contractor !== null && (
                       <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}>
                         {prevMonthTodates.prevItem
-                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.contractor.toFixed(2)}) + ${activePlan.contractor.month.toFixed(2)}`
-                          : `Prev (${prevMonthTodates.contractor.toFixed(2)}) + ${activePlan.contractor.month.toFixed(2)}`}
-                        {prevMonthTodates.contractor + activePlan.contractor.month > totalLength ? ` → ≤ ${totalLength}` : ''}
+                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.contractor.toFixed(2)} Km) + ${activePlan.contractor.month.toFixed(2)} Km`
+                          : `Prev (${prevMonthTodates.contractor.toFixed(2)} Km) + ${activePlan.contractor.month.toFixed(2)} Km`}
+                        {prevMonthTodates.contractor + activePlan.contractor.month > totalLength ? ` → ≤ ${totalLength} Km` : ''}
                       </div>
                     )}
                   </td>
@@ -2076,86 +2158,98 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     )}
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.era.month}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => handleActiveMonthInputChange('era', parseFloat(e.target.value) || 0)}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.era.month)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.era.month}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => handleActiveMonthInputChange('era', parseFloat(e.target.value) || 0)}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.era.month)})</div>
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.era.quarter}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        era: { ...activePlan.era, quarter: parseFloat(e.target.value) || 0 }
-                      })}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.era.quarter)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.era.quarter}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => setActivePlan({
+                          ...activePlan,
+                          era: { ...activePlan.era, quarter: parseFloat(e.target.value) || 0 }
+                        })}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.era.quarter)})</div>
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.era.efy}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        era: { ...activePlan.era, efy: parseFloat(e.target.value) || 0 }
-                      })}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>{toPct(activePlan.era.efy)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.era.efy}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => setActivePlan({
+                          ...activePlan,
+                          era: { ...activePlan.era, efy: parseFloat(e.target.value) || 0 }
+                        })}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.era.efy)})</div>
                   </td>
                   <td className="p-4 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                    <input
-                      type="number"
-                      step="0.01"
-                      max={totalLength}
-                      value={activePlan.era.todate}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => {
-                        manualTodateOverrideRef.current.era = true;
-                        setActivePlan({
-                          ...activePlan,
-                          era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                        });
-                      }}
-                      className={`w-24 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-emerald-100/50 dark:bg-emerald-900/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
-                      }`}
-                    />
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        max={totalLength}
+                        value={activePlan.era.todate}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => {
+                          manualTodateOverrideRef.current.era = true;
+                          setActivePlan({
+                            ...activePlan,
+                            era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                          });
+                        }}
+                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-emerald-100/50 dark:bg-emerald-900/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-emerald-950 dark:text-white' : 'font-bold text-emerald-800 dark:text-emerald-200'}`}>Km</span>
+                    </div>
                     <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-emerald-800 dark:text-emerald-200 font-black' : 'text-emerald-600 dark:text-emerald-400 font-bold'}`}>
-                      {toPct(activePlan.era.todate)}
+                      ({toPct(activePlan.era.todate)} of {totalLength} Km)
                       {activePlan.era.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
                     {prevMonthTodates.era !== null && (
                       <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}>
                         {prevMonthTodates.prevItem
-                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.era.toFixed(2)}) + ${activePlan.era.month.toFixed(2)}`
-                          : `Prev (${prevMonthTodates.era.toFixed(2)}) + ${activePlan.era.month.toFixed(2)}`}
-                        {prevMonthTodates.era + activePlan.era.month > totalLength ? ` → ≤ ${totalLength}` : ''}
+                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.era.toFixed(2)} Km) + ${activePlan.era.month.toFixed(2)} Km`
+                          : `Prev (${prevMonthTodates.era.toFixed(2)} Km) + ${activePlan.era.month.toFixed(2)} Km`}
+                        {prevMonthTodates.era + activePlan.era.month > totalLength ? ` → ≤ ${totalLength} Km` : ''}
                       </div>
                     )}
                   </td>
@@ -2178,86 +2272,98 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     )}
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.actual.month}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => handleActiveMonthInputChange('actual', parseFloat(e.target.value) || 0)}
-                      className={`w-24 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>{toPct(activePlan.actual.month)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.actual.month}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => handleActiveMonthInputChange('actual', parseFloat(e.target.value) || 0)}
+                        className={`w-22 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>({toPct(activePlan.actual.month)})</div>
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.actual.quarter}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        actual: { ...activePlan.actual, quarter: parseFloat(e.target.value) || 0 }
-                      })}
-                      className={`w-24 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>{toPct(activePlan.actual.quarter)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.actual.quarter}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => setActivePlan({
+                          ...activePlan,
+                          actual: { ...activePlan.actual, quarter: parseFloat(e.target.value) || 0 }
+                        })}
+                        className={`w-22 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>({toPct(activePlan.actual.quarter)})</div>
                   </td>
                   <td className="p-4 text-center">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activePlan.actual.efy}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => setActivePlan({
-                        ...activePlan,
-                        actual: { ...activePlan.actual, efy: parseFloat(e.target.value) || 0 }
-                      })}
-                      className={`w-24 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                          : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
-                      }`}
-                    />
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>{toPct(activePlan.actual.efy)}</div>
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={activePlan.actual.efy}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => setActivePlan({
+                          ...activePlan,
+                          actual: { ...activePlan.actual, efy: parseFloat(e.target.value) || 0 }
+                        })}
+                        className={`w-22 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                            : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>Km</span>
+                    </div>
+                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>({toPct(activePlan.actual.efy)})</div>
                   </td>
                   <td className="p-4 text-center bg-indigo-50/50 dark:bg-indigo-950/30">
-                    <input
-                      type="number"
-                      step="0.01"
-                      max={totalLength}
-                      value={activePlan.actual.todate}
-                      disabled={isActiveMonthLocked}
-                      onChange={(e) => {
-                        manualTodateOverrideRef.current.actual = true;
-                        setActivePlan({
-                          ...activePlan,
-                          actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                        });
-                      }}
-                      className={`w-24 text-center px-2 py-1 text-white border-2 rounded-lg font-black text-sm shadow-xs ${
-                        isActiveMonthLocked
-                          ? 'locked-bold-field-accent bg-indigo-700 border-indigo-800 cursor-not-allowed opacity-100'
-                          : 'bg-indigo-600 border-indigo-700'
-                      }`}
-                    />
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        max={totalLength}
+                        value={activePlan.actual.todate}
+                        disabled={isActiveMonthLocked}
+                        onChange={(e) => {
+                          manualTodateOverrideRef.current.actual = true;
+                          setActivePlan({
+                            ...activePlan,
+                            actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                          });
+                        }}
+                        className={`w-22 text-center px-2 py-1 text-white border-2 rounded-lg font-black text-sm shadow-xs ${
+                          isActiveMonthLocked
+                            ? 'locked-bold-field-accent bg-indigo-700 border-indigo-800 cursor-not-allowed opacity-100'
+                            : 'bg-indigo-600 border-indigo-700'
+                        }`}
+                      />
+                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-black text-indigo-800 dark:text-indigo-200'}`}>Km</span>
+                    </div>
                     <div className={`text-[10px] mt-1 font-black ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200' : 'text-indigo-600 dark:text-indigo-400'}`}>
-                      {toPct(activePlan.actual.todate)}
+                      ({toPct(activePlan.actual.todate)} of {totalLength} Km)
                       {activePlan.actual.todate >= totalLength ? ' · Max Reached' : ''}
                     </div>
                     {prevMonthTodates.actual !== null && (
                       <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-bold' : 'text-indigo-500/80 dark:text-indigo-300/80 font-medium'}`}>
                         {prevMonthTodates.prevItem
-                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.actual.toFixed(2)}) + ${activePlan.actual.month.toFixed(2)}`
-                          : `Prev (${prevMonthTodates.actual.toFixed(2)}) + ${activePlan.actual.month.toFixed(2)}`}
-                        {prevMonthTodates.actual + activePlan.actual.month > totalLength ? ` → ≤ ${totalLength}` : ''}
+                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.actual.toFixed(2)} Km) + ${activePlan.actual.month.toFixed(2)} Km`
+                          : `Prev (${prevMonthTodates.actual.toFixed(2)} Km) + ${activePlan.actual.month.toFixed(2)} Km`}
+                        {prevMonthTodates.actual + activePlan.actual.month > totalLength ? ` → ≤ ${totalLength} Km` : ''}
                       </div>
                     )}
                   </td>
@@ -3489,75 +3595,87 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.contractorMonth}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0;
-                          setEditingItem(prev => {
-                            if (!prev) return prev;
-                            const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
-                              excludeId: prev.id,
-                              maxLengthKm: totalLength,
-                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.contractorMonth}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            setEditingItem(prev => {
+                              if (!prev) return prev;
+                              const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
+                                excludeId: prev.id,
+                                maxLengthKm: totalLength,
+                                efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                              });
+                              const nextTodate = prevTodates.contractor !== null
+                                ? clampTodate(prevTodates.contractor + val)
+                                : clampTodate(Math.max(0, (prev.contractorTodate || 0) - (prev.contractorMonth || 0)) + val);
+                              return { ...prev, contractorMonth: val, contractorTodate: nextTodate };
                             });
-                            const nextTodate = prevTodates.contractor !== null
-                              ? clampTodate(prevTodates.contractor + val)
-                              : clampTodate(Math.max(0, (prev.contractorTodate || 0) - (prev.contractorMonth || 0)) + val);
-                            return { ...prev, contractorMonth: val, contractorTodate: nextTodate };
-                          });
-                        }}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                        }`}
-                      />
+                          }}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-500">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.contractorQuarter || 0}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, contractorQuarter: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.contractorQuarter || 0}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, contractorQuarter: parseFloat(e.target.value) || 0 })}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-500">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.contractorEfy}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, contractorEfy: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.contractorEfy}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, contractorEfy: parseFloat(e.target.value) || 0 })}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-500">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={totalLength}
-                        value={editingItem.contractorTodate || 0}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, contractorTodate: clampTodate(parseFloat(e.target.value) || 0) })}
-                        className={`w-24 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 font-black text-blue-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-blue-300 dark:border-blue-700 font-bold text-blue-900 dark:text-blue-100'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          max={totalLength}
+                          value={editingItem.contractorTodate || 0}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, contractorTodate: clampTodate(parseFloat(e.target.value) || 0) })}
+                          className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 font-black text-blue-950 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-white dark:bg-slate-800 border-blue-300 dark:border-blue-700 font-bold text-blue-900 dark:text-blue-100'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300">Km</span>
+                      </div>
                       <div className="text-[9px] mt-1 font-bold">
                         {editingItem.contractorTodate !== undefined && editingItem.contractorTodate <= activePlan.contractor.todate ? (
                           <span className="text-emerald-600 dark:text-emerald-400">✓ {(activePlan.contractor.todate - editingItem.contractorTodate).toFixed(2)} Km lower</span>
@@ -3577,75 +3695,87 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.eraMonth}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0;
-                          setEditingItem(prev => {
-                            if (!prev) return prev;
-                            const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
-                              excludeId: prev.id,
-                              maxLengthKm: totalLength,
-                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.eraMonth}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            setEditingItem(prev => {
+                              if (!prev) return prev;
+                              const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
+                                excludeId: prev.id,
+                                maxLengthKm: totalLength,
+                                efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                              });
+                              const nextTodate = prevTodates.era !== null
+                                ? clampTodate(prevTodates.era + val)
+                                : clampTodate(Math.max(0, (prev.eraTodate || 0) - (prev.eraMonth || 0)) + val);
+                              return { ...prev, eraMonth: val, eraTodate: nextTodate };
                             });
-                            const nextTodate = prevTodates.era !== null
-                              ? clampTodate(prevTodates.era + val)
-                              : clampTodate(Math.max(0, (prev.eraTodate || 0) - (prev.eraMonth || 0)) + val);
-                            return { ...prev, eraMonth: val, eraTodate: nextTodate };
-                          });
-                        }}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                        }`}
-                      />
+                          }}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-500">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.eraQuarter || 0}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, eraQuarter: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.eraQuarter || 0}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, eraQuarter: parseFloat(e.target.value) || 0 })}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-500">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.eraEfy}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, eraEfy: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.eraEfy}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, eraEfy: parseFloat(e.target.value) || 0 })}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-500">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={totalLength}
-                        value={editingItem.eraTodate || 0}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, eraTodate: clampTodate(parseFloat(e.target.value) || 0) })}
-                        className={`w-24 text-center px-2 py-1 border rounded-lg text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 font-black text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-emerald-300 dark:border-emerald-700 font-bold text-emerald-900 dark:text-emerald-100'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          max={totalLength}
+                          value={editingItem.eraTodate || 0}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, eraTodate: clampTodate(parseFloat(e.target.value) || 0) })}
+                          className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 font-black text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-white dark:bg-slate-800 border-emerald-300 dark:border-emerald-700 font-bold text-emerald-900 dark:text-emerald-100'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">Km</span>
+                      </div>
                       <div className="text-[9px] mt-1 font-bold">
                         {editingItem.eraTodate !== undefined && editingItem.eraTodate <= activePlan.era.todate ? (
                           <span className="text-emerald-600 dark:text-emerald-400">✓ {(activePlan.era.todate - editingItem.eraTodate).toFixed(2)} Km lower</span>
@@ -3665,87 +3795,99 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                       </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.actualMonth}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0;
-                          setEditingItem(prev => {
-                            if (!prev) return prev;
-                            const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
-                              excludeId: prev.id,
-                              maxLengthKm: totalLength,
-                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.actualMonth}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            setEditingItem(prev => {
+                              if (!prev) return prev;
+                              const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
+                                excludeId: prev.id,
+                                maxLengthKm: totalLength,
+                                efyPlans: autoSyncEfy ? project.efyPlans : undefined
+                              });
+                              const nextTodate = prevTodates.actual !== null
+                                ? clampTodate(prevTodates.actual + val)
+                                : clampTodate(Math.max(0, (prev.actualTodate || 0) - (prev.actualMonth || 0)) + val);
+                              return {
+                                ...prev,
+                                actualMonth: val,
+                                actualTodate: nextTodate,
+                                physicalProgress: totalLength > 0 ? Number(((nextTodate / totalLength) * 100).toFixed(2)) : 0
+                              };
                             });
-                            const nextTodate = prevTodates.actual !== null
-                              ? clampTodate(prevTodates.actual + val)
-                              : clampTodate(Math.max(0, (prev.actualTodate || 0) - (prev.actualMonth || 0)) + val);
-                            return {
-                              ...prev,
-                              actualMonth: val,
-                              actualTodate: nextTodate,
-                              physicalProgress: totalLength > 0 ? Number(((nextTodate / totalLength) * 100).toFixed(2)) : 0
-                            };
-                          });
-                        }}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      />
+                          }}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.actualQuarter || 0}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, actualQuarter: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.actualQuarter || 0}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, actualQuarter: parseFloat(e.target.value) || 0 })}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingItem.actualEfy}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => setEditingItem({ ...editingItem, actualEfy: parseFloat(e.target.value) || 0 })}
-                        className={`w-20 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingItem.actualEfy}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => setEditingItem({ ...editingItem, actualEfy: parseFloat(e.target.value) || 0 })}
+                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
+                              : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
+                          }`}
+                        />
+                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Km</span>
+                      </div>
                     </td>
                     <td className="p-3 text-center bg-indigo-100/40 dark:bg-indigo-900/30">
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={totalLength}
-                        value={editingItem.actualTodate || 0}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) => {
-                          const val = clampTodate(parseFloat(e.target.value) || 0);
-                          setEditingItem({ 
-                            ...editingItem, 
-                            actualTodate: val,
-                            physicalProgress: totalLength > 0 ? Number(((val / totalLength) * 100).toFixed(2)) : 0
-                          });
-                        }}
-                        className={`w-24 text-center px-2 py-1 rounded-lg text-xs font-black shadow-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field-accent bg-indigo-700 text-white border border-indigo-800 cursor-not-allowed opacity-100'
-                            : 'bg-indigo-600 text-white'
-                        }`}
-                      />
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          max={totalLength}
+                          value={editingItem.actualTodate || 0}
+                          disabled={editingItem.isLocked}
+                          onChange={(e) => {
+                            const val = clampTodate(parseFloat(e.target.value) || 0);
+                            setEditingItem({ 
+                              ...editingItem, 
+                              actualTodate: val,
+                              physicalProgress: totalLength > 0 ? Number(((val / totalLength) * 100).toFixed(2)) : 0
+                            });
+                          }}
+                          className={`w-20 text-center px-2 py-1 rounded-lg text-xs font-black shadow-xs ${
+                            editingItem.isLocked
+                              ? 'locked-bold-field-accent bg-indigo-700 text-white border border-indigo-800 cursor-not-allowed opacity-100'
+                              : 'bg-indigo-600 text-white'
+                          }`}
+                        />
+                        <span className="text-[10px] font-black text-indigo-800 dark:text-indigo-200">Km</span>
+                      </div>
                       <div className="text-[9px] mt-1 font-bold">
                         {editingItem.actualTodate !== undefined && editingItem.actualTodate <= activePlan.actual.todate ? (
                           <span className="text-emerald-700 dark:text-emerald-300">✓ {(activePlan.actual.todate - editingItem.actualTodate).toFixed(2)} Km lower than current</span>

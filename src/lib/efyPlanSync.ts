@@ -1071,12 +1071,17 @@ export function buildProjectUpdatesFromMonthlyActual(
         efyPlans: workingEfyPlans
       });
 
-      const nextActualTodate = clampTodateToProjectLength((maxLengthKm * pct) / 100, maxLengthKm);
+      const rawTargetTodate = clampTodateToProjectLength((maxLengthKm * pct) / 100, maxLengthKm);
 
       const nextActualMonth =
         prevTodate.actual !== null
-          ? round2(Math.max(0, nextActualTodate - prevTodate.actual))
-          : round2(Math.max(0, nextActualTodate));
+          ? round2(Math.max(0, rawTargetTodate - prevTodate.actual))
+          : round2(Math.max(0, rawTargetTodate));
+
+      const nextActualTodate =
+        prevTodate.actual !== null
+          ? clampTodateToProjectLength(prevTodate.actual + nextActualMonth, maxLengthKm)
+          : rawTargetTodate;
 
       const deltaMonth = nextActualMonth - (item.actualMonth || 0);
       const nextActualQuarter = round2(Math.max(0, (item.actualQuarter || 0) + deltaMonth));
@@ -1162,12 +1167,17 @@ export function buildProjectUpdatesFromMonthlyActual(
         efyPlans: workingEfyPlans
       });
 
-      const nextActualTodate = clampTodateToProjectLength((maxLengthKm * activePct) / 100, maxLengthKm);
+      const rawTargetTodate = clampTodateToProjectLength((maxLengthKm * activePct) / 100, maxLengthKm);
 
       const nextActualMonth =
         prevTodate.actual !== null
-          ? round2(Math.max(0, nextActualTodate - prevTodate.actual))
-          : round2(Math.max(0, nextActualTodate));
+          ? round2(Math.max(0, rawTargetTodate - prevTodate.actual))
+          : round2(Math.max(0, rawTargetTodate));
+
+      const nextActualTodate =
+        prevTodate.actual !== null
+          ? clampTodateToProjectLength(prevTodate.actual + nextActualMonth, maxLengthKm)
+          : rawTargetTodate;
 
       const deltaMonth = nextActualMonth - (project.progressPlan.actual?.month || 0);
       const slot = resolveEfySlot(activeMonth, activeEfy);

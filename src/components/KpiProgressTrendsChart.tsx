@@ -92,6 +92,10 @@ export default function KpiProgressTrendsChart({
     let updatedHistory = [...historyList];
     let needsUpdate = false;
 
+    const totalLengthKm = project.lengthKm && project.lengthKm > 0 ? project.lengthKm : 65.0;
+    const pctToKm = (pctVal: number) =>
+      Math.min(totalLengthKm, Math.max(0, Number((((pctVal || 0) / 100) * totalLengthKm).toFixed(2))));
+
     const monthlyList = project.monthly;
     if (monthlyList.length >= 12) {
       monthlyList.forEach((m, idx) => {
@@ -99,30 +103,83 @@ export default function KpiProgressTrendsChart({
           const monthLabel = m.month;
           const efyLabel = project.progressPlanLabels?.efyLabel || 'EFY 2018';
           const targetKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
-          const exists = updatedHistory.some(
+
+          const contractorTodateKm = pctToKm(Number(m.originalPlan || 0));
+          const prevContractorTodateKm = idx > 0 ? pctToKm(Number(monthlyList[idx - 1].originalPlan || 0)) : 0;
+          const contractorMonthKm = Math.max(0, Number((contractorTodateKm - prevContractorTodateKm).toFixed(2)));
+          const qStartIdx = Math.floor(idx / 3) * 3;
+          const efyStartIdx = Math.floor(idx / 12) * 12;
+          const qStartContractorKm = qStartIdx > 0 ? pctToKm(Number(monthlyList[qStartIdx - 1].originalPlan || 0)) : 0;
+          const efyStartContractorKm = efyStartIdx > 0 ? pctToKm(Number(monthlyList[efyStartIdx - 1].originalPlan || 0)) : 0;
+
+          const eraTodateKm = pctToKm(Number(m.revisedPlan || 0));
+          const prevEraTodateKm = idx > 0 ? pctToKm(Number(monthlyList[idx - 1].revisedPlan || 0)) : 0;
+          const eraMonthKm = Math.max(0, Number((eraTodateKm - prevEraTodateKm).toFixed(2)));
+          const qStartEraKm = qStartIdx > 0 ? pctToKm(Number(monthlyList[qStartIdx - 1].revisedPlan || 0)) : 0;
+          const efyStartEraKm = efyStartIdx > 0 ? pctToKm(Number(monthlyList[efyStartIdx - 1].revisedPlan || 0)) : 0;
+
+          const actualPct = Number(m.actual || 0);
+          const actualTodateKm = pctToKm(actualPct);
+          const prevActualTodateKm = idx > 0 ? pctToKm(Number(monthlyList[idx - 1].actual || 0)) : 0;
+          const actualMonthKm = Math.max(0, Number((actualTodateKm - prevActualTodateKm).toFixed(2)));
+          const qStartActualKm = qStartIdx > 0 ? pctToKm(Number(monthlyList[qStartIdx - 1].actual || 0)) : 0;
+          const efyStartActualKm = efyStartIdx > 0 ? pctToKm(Number(monthlyList[efyStartIdx - 1].actual || 0)) : 0;
+
+          const existingIdx = updatedHistory.findIndex(
             h =>
               h.monthLabel.toLowerCase() === monthLabel.toLowerCase() ||
               getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
           );
-          if (!exists) {
+
+          if (existingIdx === -1) {
             const newItem: ProgressPlanHistoryItem = {
               id: 'auto_archive_12m_' + Date.now() + '_' + idx,
               monthLabel: monthLabel,
-              quarterLabel: 'Q' + (Math.floor(idx / 3) + 1),
-              efyLabel: project.progressPlanLabels?.efyLabel || 'EFY 2018',
-              contractorMonth: Number(m.originalPlan || 0),
-              contractorTodate: Number(m.originalPlan || 0),
-              contractorEfy: Number(m.originalPlan || 0),
-              eraMonth: Number(m.revisedPlan || 0),
-              eraTodate: Number(m.revisedPlan || 0),
-              eraEfy: Number(m.revisedPlan || 0),
-              actualMonth: Number(m.actual || 0),
-              actualTodate: Number(m.actual || 0),
-              actualEfy: Number(m.actual || 0),
-              physicalProgress: Number(m.actual || project.physicalProgress || 0),
+              quarterLabel: 'Q' + ((Math.floor(idx / 3) % 4) + 1),
+              efyLabel: efyLabel,
+              contractorMonth: contractorMonthKm,
+              contractorQuarter: Math.max(0, Number((contractorTodateKm - qStartContractorKm).toFixed(2))),
+              contractorEfy: Math.max(0, Number((contractorTodateKm - efyStartContractorKm).toFixed(2))),
+              contractorTodate: contractorTodateKm,
+              eraMonth: eraMonthKm,
+              eraQuarter: Math.max(0, Number((eraTodateKm - qStartEraKm).toFixed(2))),
+              eraEfy: Math.max(0, Number((eraTodateKm - efyStartEraKm).toFixed(2))),
+              eraTodate: eraTodateKm,
+              actualMonth: actualMonthKm,
+              actualQuarter: Math.max(0, Number((actualTodateKm - qStartActualKm).toFixed(2))),
+              actualEfy: Math.max(0, Number((actualTodateKm - efyStartActualKm).toFixed(2))),
+              actualTodate: actualTodateKm,
+              physicalProgress: Number(actualPct.toFixed(2)),
             };
             updatedHistory.unshift(newItem);
             needsUpdate = true;
+          } else {
+            const existingItem = updatedHistory[existingIdx];
+            if (
+              existingItem.id?.startsWith('auto_archive_12m_') &&
+              !existingItem.isLocked &&
+              Math.abs(totalLengthKm - 100) > 0.01 &&
+              Math.abs((existingItem.actualTodate ?? 0) - actualPct) < 0.01 &&
+              Math.abs((existingItem.actualMonth ?? 0) - actualPct) < 0.01
+            ) {
+              updatedHistory[existingIdx] = {
+                ...existingItem,
+                contractorMonth: contractorMonthKm,
+                contractorQuarter: Math.max(0, Number((contractorTodateKm - qStartContractorKm).toFixed(2))),
+                contractorEfy: Math.max(0, Number((contractorTodateKm - efyStartContractorKm).toFixed(2))),
+                contractorTodate: contractorTodateKm,
+                eraMonth: eraMonthKm,
+                eraQuarter: Math.max(0, Number((eraTodateKm - qStartEraKm).toFixed(2))),
+                eraEfy: Math.max(0, Number((eraTodateKm - efyStartEraKm).toFixed(2))),
+                eraTodate: eraTodateKm,
+                actualMonth: actualMonthKm,
+                actualQuarter: Math.max(0, Number((actualTodateKm - qStartActualKm).toFixed(2))),
+                actualEfy: Math.max(0, Number((actualTodateKm - efyStartActualKm).toFixed(2))),
+                actualTodate: actualTodateKm,
+                physicalProgress: Number(actualPct.toFixed(2)),
+              };
+              needsUpdate = true;
+            }
           }
         }
       });
@@ -132,7 +189,7 @@ export default function KpiProgressTrendsChart({
       hasArchivedRef.current = project.id;
       onProjectUpdate(
         { progressPlanHistory: sortProgressPlanHistoryDescending(updatedHistory) },
-        'Auto-archived 12-month KPI progress records into history logs (locked after 1-week window)'
+        'Auto-archived 12-month KPI progress records into history logs (converted S-curve % to Km)'
       );
     } else {
       hasArchivedRef.current = project.id;
