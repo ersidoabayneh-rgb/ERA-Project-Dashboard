@@ -822,6 +822,18 @@ export function buildKpiHierarchy(ct: 'DB' | 'DBB', project?: Project) {
     });
   }
 
+  if (project && project.riskEvaluationWeights && typeof project.riskEvaluationWeights === 'object') {
+    const g8Goal = goals.find(g => g.id === 'G8');
+    if (g8Goal) {
+      g8Goal.sscs.forEach(ssc => {
+        const customWt = project.riskEvaluationWeights?.[ssc.id];
+        if (typeof customWt === 'number' && Number.isFinite(customWt) && customWt >= 0) {
+          ssc.wt = customWt;
+        }
+      });
+    }
+  }
+
   return goals;
 }
 
@@ -1068,6 +1080,17 @@ export function getIntegratedKpiAllocated(project: Project): KpiAllocatedItem[] 
         };
       } else {
         mergedMap[item.itemId] = item;
+      }
+    });
+  }
+
+  if (project.riskEvaluationWeights && typeof project.riskEvaluationWeights === 'object') {
+    Object.values(mergedMap).forEach(item => {
+      if (item.goalId === 'G8') {
+        const customWt = project.riskEvaluationWeights?.[item.sscId];
+        if (typeof customWt === 'number' && Number.isFinite(customWt) && customWt >= 0) {
+          item.sscWt = customWt;
+        }
       }
     });
   }

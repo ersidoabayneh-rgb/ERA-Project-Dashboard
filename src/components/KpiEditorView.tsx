@@ -587,7 +587,7 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
         return {
           ...k,
           sscWt: tempWeights[k.sscId],
-          isOverridden: true // mark as modified
+          isOverridden: k.goalId === 'G8' ? k.isOverridden : true
         };
       }
       return k;
@@ -596,7 +596,17 @@ export default function KpiEditorView({ project, currentUserObj, onUpdateKpi, on
     onUpdateKpi(updated);
     setEditingGoalWeightsId(null);
     if (onProjectUpdate) {
-      onProjectUpdate({ kpiAllocated: updated }, `Modified subgroup weight distribution inside KPI Group ${goalId}`);
+      const updates: Partial<Project> = { kpiAllocated: updated };
+      if (goalId === 'G8') {
+        const nextRiskWeights: Record<string, number> = { ...(project.riskEvaluationWeights || {}) };
+        Object.entries(tempWeights).forEach(([sscId, wt]) => {
+          if (typeof wt === 'number' && Number.isFinite(wt) && wt >= 0) {
+            nextRiskWeights[sscId] = Number(wt.toFixed(2));
+          }
+        });
+        updates.riskEvaluationWeights = nextRiskWeights;
+      }
+      onProjectUpdate(updates, `Modified subgroup weight distribution inside KPI Group ${goalId}`);
     }
   };
 

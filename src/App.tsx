@@ -6741,6 +6741,7 @@ let isBatchSyncRunning = false;
                   onUpdateRisks={(risks) => handleProjectUpdate({ risks }, 'Project risks register updated')}
                   isReadonly={!canUserEditPage(currentUserObj, 'risks')}
                   onProjectUpdate={handleProjectUpdate}
+                  currentUser={currentUserObj}
                 />
               )}
 

@@ -15,24 +15,33 @@ import {
   ChevronDown,
   Filter,
   RefreshCw,
-  AlertCircle
+  AlertCircle,
+  SlidersHorizontal,
+  RotateCcw,
+  ShieldCheck,
+  Lock,
+  X
 } from 'lucide-react';
-import { Project, RiskItem, KpiAllocatedItem } from '../types';
+import { Project, RiskItem, KpiAllocatedItem, User } from '../types';
 import { getIntegratedKpiAllocated, buildKpiHierarchy } from '../data/defaultProject';
+import { isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 
 interface ProjectRisksViewProps {
   project: Project;
   onUpdateRisks: (risks: RiskItem[]) => void;
   isReadonly?: boolean;
   onProjectUpdate?: (updates: Partial<Project>, logMsg: string) => void;
+  currentUser?: User | null;
 }
 
 export default function ProjectRisksView({ 
   project, 
   onUpdateRisks, 
   isReadonly = false,
-  onProjectUpdate 
+  onProjectUpdate,
+  currentUser
 }: ProjectRisksViewProps) {
+  const isMasterAdmin = isStrictMasterAdmin(currentUser);
   const risks = project.risks || [];
   const hasHighValueRisk = risks.some(r => r.status === 'Active' && (r.probability * r.impact) >= 15);
 
@@ -191,9 +200,30 @@ export default function ProjectRisksView({
   const [showOverrideInput, setShowOverrideInput] = useState(false);
   const [tempOverrideValue, setTempOverrideValue] = useState<number>(totalExposureScore);
 
+  // Master Admin Risk Evaluation Weightages Editor State
+  const [isEditingWeights, setIsEditingWeights] = useState(false);
+  const [tempWeights, setTempWeights] = useState<Record<string, number>>(() => {
+    const initial: Record<string, number> = {};
+    g8Subgroups.forEach(ssc => {
+      initial[ssc.id] = ssc.wt;
+    });
+    return initial;
+  });
+  const [weightToast, setWeightToast] = useState<string | null>(null);
+
   React.useEffect(() => {
     setTempOverrideValue(totalExposureScore);
   }, [totalExposureScore]);
+
+  React.useEffect(() => {
+    if (!isEditingWeights) {
+      const synced: Record<string, number> = {};
+      g8Subgroups.forEach(ssc => {
+        synced[ssc.id] = ssc.wt;
+      });
+      setTempWeights(synced);
+    }
+  }, [project.id, project.riskEvaluationWeights, project.kpiAllocated, isEditingWeights]);
 
   const getSubgroupScore = (sscId: string, sscItems: any[]) => {
     let earned = 0;
@@ -208,22 +238,187 @@ export default function ProjectRisksView({
     return maxPossible > 0 ? (earned / maxPossible) * 100 : 0;
   };
 
-  // Dynamically sum all G8 subgroups by their weights to find the exact dynamic G8 score
+  // Compute live subgroup scores & weighted G8 score
+  const subgroupEvaluations = g8Subgroups.map(ssc => {
+    const sscKpis = ssc.items.map(it => g8Kpis.find(k => k.itemId === it.id) || {
+      goalId: 'G8',
+      goalName: 'Risk Management',
+      goalWt: 100,
+      sscId: ssc.id,
+      sscName: ssc.name,
+      sscWt: ssc.wt,
+      itemId: it.id,
+      desc: it.desc,
+      unit: it.unit,
+      itemWt: it.wt,
+      max: it.max,
+      type: it.type,
+      alloc: it.type === 'yn' ? it.max : it.max * 0.7,
+      naActive: false,
+      isOverridden: false
+    });
+    const score = getSubgroupScore(ssc.id, sscKpis);
+    return { ssc, sscKpis, score };
+  });
+
+  const totalConfiguredWeight = g8Subgroups.reduce((sum, ssc) => sum + (Number(ssc.wt) || 0), 0);
   let earnedSum = 0;
   let maxPossibleSum = 0;
-  g8Subgroups.forEach(ssc => {
-    const sscKpis = ssc.items.map(it => g8Kpis.find(k => k.itemId === it.id) || {
-      alloc: it.type === 'yn' ? it.max : it.max * 0.7,
-      max: it.max,
-      itemWt: it.wt,
-      type: it.type,
-      naActive: false
-    });
-    const sscScore = getSubgroupScore(ssc.id, sscKpis);
-    earnedSum += sscScore * (ssc.wt / 100);
+  subgroupEvaluations.forEach(({ ssc, score }) => {
+    earnedSum += score * (ssc.wt / 100);
     maxPossibleSum += 100 * (ssc.wt / 100);
   });
   const g8Score = maxPossibleSum > 0 ? (earnedSum / maxPossibleSum) * 100 : 0;
+
+  // Draft Weightage Totals & Live Preview Calculation
+  const draftWeightTotal = g8Subgroups.reduce((sum, ssc) => {
+    const val = tempWeights[ssc.id] !== undefined ? Number(tempWeights[ssc.id]) : ssc.wt;
+    return sum + (Number.isFinite(val) && val >= 0 ? val : 0);
+  }, 0);
+  const isDraftWeightValid = Math.abs(draftWeightTotal - 100) <= 0.05;
+  const previewG8Score = (() => {
+    let pEarned = 0;
+    let pMax = 0;
+    subgroupEvaluations.forEach(({ ssc, score }) => {
+      const wt = tempWeights[ssc.id] !== undefined ? Math.max(0, Number(tempWeights[ssc.id]) || 0) : ssc.wt;
+      pEarned += score * (wt / 100);
+      pMax += 100 * (wt / 100);
+    });
+    return pMax > 0 ? (pEarned / pMax) * 100 : 0;
+  })();
+
+  const handleOpenWeightEditor = () => {
+    if (!isMasterAdmin) return;
+    const initial: Record<string, number> = {};
+    g8Subgroups.forEach(ssc => {
+      initial[ssc.id] = ssc.wt;
+    });
+    setTempWeights(initial);
+    setWeightToast(null);
+    setIsEditingWeights(true);
+  };
+
+  const handleNormalizeWeights = () => {
+    if (!isMasterAdmin || g8Subgroups.length === 0) return;
+    const sum = draftWeightTotal;
+    const next: Record<string, number> = {};
+    if (sum <= 0) {
+      const equal = Number((100 / g8Subgroups.length).toFixed(2));
+      let running = 0;
+      g8Subgroups.forEach((ssc, idx) => {
+        if (idx === g8Subgroups.length - 1) {
+          next[ssc.id] = Number((100 - running).toFixed(2));
+        } else {
+          next[ssc.id] = equal;
+          running += equal;
+        }
+      });
+    } else {
+      let running = 0;
+      g8Subgroups.forEach((ssc, idx) => {
+        const raw = Math.max(0, Number(tempWeights[ssc.id]) || 0);
+        if (idx === g8Subgroups.length - 1) {
+          next[ssc.id] = Math.max(0, Number((100 - running).toFixed(2)));
+        } else {
+          const scaled = Number(((raw / sum) * 100).toFixed(2));
+          next[ssc.id] = scaled;
+          running += scaled;
+        }
+      });
+    }
+    setTempWeights(next);
+  };
+
+  const handleResetDefaultWeights = () => {
+    if (!isMasterAdmin || g8Subgroups.length === 0) return;
+    const defaults: Record<string, number> = {
+      'SC8.1': 25,
+      'SC8.2': 25,
+      'SC8.3': 25,
+      'SC8.4': 25
+    };
+    const next: Record<string, number> = {};
+    const count = g8Subgroups.length;
+    const fallbackEqual = Number((100 / count).toFixed(2));
+    let running = 0;
+    g8Subgroups.forEach((ssc, idx) => {
+      if (count === 4 && defaults[ssc.id] !== undefined) {
+        next[ssc.id] = defaults[ssc.id];
+      } else if (idx === count - 1) {
+        next[ssc.id] = Number((100 - running).toFixed(2));
+      } else {
+        next[ssc.id] = fallbackEqual;
+        running += fallbackEqual;
+      }
+    });
+    setTempWeights(next);
+  };
+
+  const handleSaveRiskWeights = () => {
+    if (!isMasterAdmin || !onProjectUpdate || !isDraftWeightValid) return;
+
+    const cleanWeights: Record<string, number> = {};
+    let running = 0;
+    g8Subgroups.forEach((ssc, idx) => {
+      const raw = Math.max(0, Number(tempWeights[ssc.id] ?? ssc.wt) || 0);
+      if (idx === g8Subgroups.length - 1) {
+        cleanWeights[ssc.id] = Math.max(0, Number((100 - running).toFixed(2)));
+      } else {
+        const rounded = Number(raw.toFixed(2));
+        cleanWeights[ssc.id] = rounded;
+        running += rounded;
+      }
+    });
+
+    const baseKpis = getIntegratedKpiAllocated(project);
+    const updatedKpiAllocated = baseKpis.map(k => {
+      if (k.goalId === 'G8' && cleanWeights[k.sscId] !== undefined) {
+        return {
+          ...k,
+          sscWt: cleanWeights[k.sscId]
+        };
+      }
+      return k;
+    });
+
+    const updates: Partial<Project> = {
+      riskEvaluationWeights: {
+        ...(project.riskEvaluationWeights || {}),
+        ...cleanWeights
+      },
+      kpiAllocated: updatedKpiAllocated
+    };
+
+    if (project.kpiMonthlyRecords && typeof project.kpiMonthlyRecords === 'object') {
+      const nextMonthlyRecords = { ...project.kpiMonthlyRecords };
+      let monthlyChanged = false;
+      Object.entries(nextMonthlyRecords).forEach(([monthKey, rec]) => {
+        if (rec && !rec.isLocked && Array.isArray(rec.items)) {
+          nextMonthlyRecords[monthKey] = {
+            ...rec,
+            items: rec.items.map(item =>
+              item.goalId === 'G8' && cleanWeights[item.sscId] !== undefined
+                ? { ...item, sscWt: cleanWeights[item.sscId] }
+                : item
+            )
+          };
+          monthlyChanged = true;
+        }
+      });
+      if (monthlyChanged) {
+        updates.kpiMonthlyRecords = nextMonthlyRecords;
+      }
+    }
+
+    const summaryText = g8Subgroups
+      .map(ssc => `${ssc.name}: ${cleanWeights[ssc.id]}%`)
+      .join(', ');
+
+    onProjectUpdate(updates, `Master Admin updated risk evaluation weightages (${summaryText})`);
+    setIsEditingWeights(false);
+    setWeightToast('Risk evaluation parameter weightages saved and synced to G8 KPIs.');
+    setTimeout(() => setWeightToast(null), 4000);
+  };
 
   // Auxiliary counts for KPI subgroup detail displays
   const totalHigh = risks.filter(r => r.probability * r.impact >= 8).length;
@@ -514,10 +709,10 @@ export default function ProjectRisksView({
       </section>
 
       {/* ERA Integrated KPI Audit Card for Risk Management (G8) */}
-      <section className="bg-slate-50 dark:bg-slate-900/40 border border-slate-150 dark:border-slate-800/80 p-5 rounded-3xl shadow-2xs space-y-4">
+      <section className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-5 rounded-2xl space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-450 dark:text-zinc-400 flex items-center gap-1.5">
+            <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
               <CheckCircle className="w-4 h-4 text-emerald-500" />
               ERA Key Performance Indicators (G8 Integration)
             </h3>
@@ -525,31 +720,230 @@ export default function ProjectRisksView({
               The Risk Management KPI (G8) is dynamically linked with your registered construction hazard logs, mitigation plans, and risk indices.
             </p>
           </div>
-          <div className="bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 p-3 px-5 rounded-2xl flex items-center gap-4 self-start md:self-auto shadow-2xs">
-            <div className="relative flex items-center justify-center">
-              <div className={`w-11 h-11 rounded-full border-4 ${
-                g8Score <= 50 ? 'border-emerald-500 text-emerald-500' : g8Score <= 75 ? 'border-amber-500 text-amber-500' : 'border-rose-500 text-rose-500'
-              } flex items-center justify-center text-xs font-black font-mono ${
-                hasHighValueRisk 
-                  ? 'animate-[pulse_1.8s_infinite] shadow-[0_0_12px_rgba(239,68,68,0.4)] dark:shadow-[0_0_12px_rgba(239,68,68,0.2)] bg-rose-500/5' 
-                  : ''
-              }`}>
-                {g8Score.toFixed(2)}%
-              </div>
-            </div>
-            <div>
-              <span className="text-[9px] text-slate-400 font-mono uppercase block leading-none mb-1">G8 Audit Score</span>
-              <span className="text-sm font-black text-slate-800 dark:text-white">
-                {g8Score.toFixed(2)}% <span className={`text-xs font-semibold ${
-                  g8Score <= 50 ? 'text-emerald-500' : g8Score <= 75 ? 'text-amber-500' : 'text-rose-500'
-                }`}>Completeness</span>
+          <div className="flex flex-wrap items-center gap-3 self-start md:self-auto">
+            {isMasterAdmin ? (
+              <button
+                type="button"
+                onClick={() => (isEditingWeights ? setIsEditingWeights(false) : handleOpenWeightEditor())}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  isEditingWeights
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                    : 'bg-white dark:bg-slate-850 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700'
+                }`}
+                title="Master Admin: Adjust parameter weights for Risk Register, Risk Escalation, Mitigation, and Project Risk Index"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>{isEditingWeights ? 'Close Weightage Calibration' : 'Adjust Parameter Weightages'}</span>
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5 px-2.5 py-1.5">
+                <Lock className="w-3.5 h-3.5 text-slate-400" />
+                <span>Parameter weights managed by Master Admin</span>
               </span>
+            )}
+
+            <div className="bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 p-3 px-5 rounded-xl flex items-center gap-4">
+              <div className="relative flex items-center justify-center">
+                <div className={`w-11 h-11 rounded-full border-4 ${
+                  g8Score <= 50 ? 'border-emerald-500 text-emerald-500' : g8Score <= 75 ? 'border-amber-500 text-amber-500' : 'border-rose-500 text-rose-500'
+                } flex items-center justify-center text-xs font-black font-mono tabular-nums ${
+                  hasHighValueRisk 
+                    ? 'animate-[pulse_1.8s_infinite] shadow-[0_0_12px_rgba(239,68,68,0.4)] dark:shadow-[0_0_12px_rgba(239,68,68,0.2)] bg-rose-500/5' 
+                    : ''
+                }`}>
+                  {g8Score.toFixed(2)}%
+                </div>
+              </div>
+              <div>
+                <span className="text-[9px] text-slate-400 font-mono uppercase block leading-none mb-1">G8 Audit Score</span>
+                <span className="text-sm font-black text-slate-800 dark:text-white font-mono tabular-nums">
+                  {g8Score.toFixed(2)}% <span className={`text-xs font-sans font-semibold ${
+                    g8Score <= 50 ? 'text-emerald-500' : g8Score <= 75 ? 'text-amber-500' : 'text-rose-500'
+                  }`}>Completeness</span>
+                </span>
+              </div>
             </div>
           </div>
         </div>
 
+        {weightToast && (
+          <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{weightToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWeightToast(null)}
+              className="text-emerald-700 dark:text-emerald-300 hover:opacity-75 cursor-pointer"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Master Admin Weightage Calibration Panel */}
+        {isMasterAdmin && isEditingWeights && (
+          <div className="bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                    Master Admin — Risk Evaluation Parameter Weightages
+                  </h4>
+                  <span className="text-xs text-slate-400 dark:text-slate-500">·</span>
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Group G8 (Risk Management)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Adjust the relative percentage weightage of Risk Register, Risk Escalation, Mitigation, and Project Risk Index. Weights must total 100% before saving.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-5 shrink-0 font-mono tabular-nums">
+                <div className="text-right">
+                  <div className="text-[10px] font-sans font-bold text-slate-400 uppercase tracking-wide">Total Weight</div>
+                  <div className={`text-base font-black ${
+                    isDraftWeightValid
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}>
+                    {draftWeightTotal.toFixed(1)}% / 100%
+                  </div>
+                </div>
+                <div className="h-8 w-px bg-slate-200 dark:bg-slate-700" />
+                <div className="text-right">
+                  <div className="text-[10px] font-sans font-bold text-slate-400 uppercase tracking-wide">Preview G8 Score</div>
+                  <div className="text-base font-black text-blue-600 dark:text-blue-400">
+                    {previewG8Score.toFixed(2)}%
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {subgroupEvaluations.map(({ ssc, score }) => {
+                const draftWt = tempWeights[ssc.id] !== undefined ? tempWeights[ssc.id] : ssc.wt;
+                const safeWt = Number.isFinite(draftWt) && draftWt >= 0 ? draftWt : 0;
+                const previewContribution = draftWeightTotal > 0 ? (score * (safeWt / draftWeightTotal)) : 0;
+                return (
+                  <div
+                    key={`weight-editor-${ssc.id}`}
+                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] font-mono font-bold text-slate-400 uppercase">{ssc.id}</div>
+                        <div className="text-xs font-black text-slate-900 dark:text-white leading-snug">
+                          {ssc.name}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums font-bold text-slate-600 dark:text-slate-300">
+                        Score: {score.toFixed(0)}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={draftWt}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          const clamped = Number.isNaN(parsed) ? 0 : Math.min(100, Math.max(0, parsed));
+                          setTempWeights(prev => ({ ...prev, [ssc.id]: clamped }));
+                        }}
+                        aria-label={`${ssc.name} weightage percentage`}
+                        className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white font-mono tabular-nums text-xs font-black text-center outline-none focus:border-blue-500"
+                      />
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">%</span>
+                      <span className="ml-auto text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {previewContribution.toFixed(1)} pts
+                      </span>
+                    </div>
+
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      value={safeWt}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value) || 0;
+                        setTempWeights(prev => ({ ...prev, [ssc.id]: val }));
+                      }}
+                      aria-label={`${ssc.name} weightage slider`}
+                      className="w-full accent-blue-600 h-1.5 bg-slate-200 dark:bg-slate-750 rounded-lg appearance-none cursor-pointer"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="text-xs font-semibold">
+                {isDraftWeightValid ? (
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Total weightage equals 100%. Ready to apply across Risk Register and KPI G8 evaluation.
+                  </span>
+                ) : (
+                  <span className="text-rose-600 dark:text-rose-400 font-bold">
+                    {draftWeightTotal < 100
+                      ? `Remaining ${(100 - draftWeightTotal).toFixed(1)}% to reach 100%. Adjust values or click Auto-Normalize.`
+                      : `Exceeds 100% by ${(draftWeightTotal - 100).toFixed(1)}%. Reduce values or click Auto-Normalize.`}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleResetDefaultWeights}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Default (25%)</span>
+                </button>
+
+                {!isDraftWeightValid && (
+                  <button
+                    type="button"
+                    onClick={handleNormalizeWeights}
+                    className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition"
+                  >
+                    Auto-Normalize to 100%
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsEditingWeights(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!isDraftWeightValid}
+                  onClick={handleSaveRiskWeights}
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 text-white text-xs font-black flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed transition"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save Weightages</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Bidirectional Integration Control Board */}
-        <div className="bg-white dark:bg-slate-850 p-4 border border-slate-100 dark:border-slate-800 rounded-2xl space-y-3">
+        <div className="bg-white dark:bg-slate-850 p-4 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="relative flex h-2 w-2">
@@ -639,44 +1033,33 @@ export default function ProjectRisksView({
 
         {/* Dynamic G8 Subgroup Cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {g8Subgroups.map(ssc => {
-            const sscKpis = ssc.items.map(it => g8Kpis.find(k => k.itemId === it.id) || {
-              goalId: 'G8',
-              goalName: 'Risk Management',
-              goalWt: 100,
-              sscId: ssc.id,
-              sscName: ssc.name,
-              sscWt: ssc.wt,
-              itemId: it.id,
-              desc: it.desc,
-              unit: it.unit,
-              itemWt: it.wt,
-              max: it.max,
-              type: it.type,
-              alloc: it.type === 'yn' ? it.max : it.max * 0.7,
-              naActive: false,
-              isOverridden: false
-            });
-
-            const sscScore = getSubgroupScore(ssc.id, sscKpis);
+          {subgroupEvaluations.map(({ ssc, score: sscScore }) => {
+            const weightedContribution = totalConfiguredWeight > 0 ? (sscScore * (ssc.wt / totalConfiguredWeight)) : 0;
 
             return (
-              <div key={ssc.id} className="bg-white dark:bg-slate-850 p-4 border border-slate-100 dark:border-slate-800 rounded-2xl space-y-3 flex flex-col justify-between shadow-xs">
+              <div key={ssc.id} className="bg-white dark:bg-slate-850 p-4 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3 flex flex-col justify-between">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[10px]">
-                    <span className="font-black text-slate-750 dark:text-zinc-200 uppercase tracking-wide">
+                    <span className="font-black text-slate-800 dark:text-zinc-200 uppercase tracking-wide">
                       {ssc.id}: {ssc.name}
                     </span>
-                    <span className="font-mono font-bold text-slate-400">Wt: {ssc.wt}%</span>
+                    <span className="font-mono tabular-nums font-bold text-slate-500 dark:text-slate-400">
+                      Wt: {ssc.wt}%
+                    </span>
                   </div>
                   
-                  <div className="flex items-baseline gap-1.5">
-                    <span className={`text-xl font-black font-mono ${
-                      sscScore <= 50 ? 'text-emerald-500' : sscScore <= 75 ? 'text-amber-500' : 'text-rose-500'
-                    }`}>
-                      {sscScore.toFixed(0)}%
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className={`text-xl font-black font-mono tabular-nums ${
+                        sscScore <= 50 ? 'text-emerald-500' : sscScore <= 75 ? 'text-amber-500' : 'text-rose-500'
+                      }`}>
+                        {sscScore.toFixed(0)}%
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-medium">Sub-Score</span>
+                    </div>
+                    <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {weightedContribution.toFixed(1)} pts
                     </span>
-                    <span className="text-[10px] text-slate-400 font-medium">Sub-Score</span>
                   </div>
                   
                   <div className="w-full bg-slate-100 dark:bg-slate-800 h-1 rounded-full overflow-hidden">
@@ -690,7 +1073,7 @@ export default function ProjectRisksView({
                 </div>
 
                 {/* Subcriteria items/indicators details */}
-                <div className="pt-2 border-t border-slate-50 dark:border-slate-800/40 space-y-1 text-[10px]">
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800/40 space-y-1 text-[10px]">
                   {ssc.items.map(it => {
                     const foundKpi = g8Kpis.find(k => k.itemId === it.id);
                     const isItemOverridden = foundKpi?.isOverridden;
@@ -701,7 +1084,7 @@ export default function ProjectRisksView({
                           <span className="font-mono font-bold text-slate-400 dark:text-slate-500 mr-1">{it.id}:</span>
                           {it.desc}
                         </span>
-                        <span className="font-mono font-bold shrink-0 flex items-center gap-1">
+                        <span className="font-mono tabular-nums font-bold shrink-0 flex items-center gap-1">
                           <span className={itemScore <= 50 ? 'text-emerald-500' : itemScore <= 75 ? 'text-amber-500' : 'text-rose-500'}>
                             {itemScore.toFixed(0)}%
                           </span>

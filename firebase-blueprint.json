@@ -39,6 +39,7 @@
         "dlpStartDate": { "type": "string", "maxLength": 50 },
         "completionDate": { "type": "string", "maxLength": 50 },
         "dlpDefects": { "type": "array", "description": "Prioritized register of Defect Liability Period (DLP) defects and remedial work tracking" },
+        "riskEvaluationWeights": { "type": "object", "description": "Master Admin configurable percentage weightages for G8 project risk evaluation parameters (Risk Register, Risk Escalation, Mitigation, Project Risk Index)" },
         "updatedAt": { "type": "string", "maxLength": 100 }
       },
       "required": ["id", "name", "client"]

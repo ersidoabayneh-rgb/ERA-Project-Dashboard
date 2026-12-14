@@ -786,6 +786,7 @@ export interface Project {
   projectInfoLockedAt?: string;
   projectInfoLockedRole?: string;
   risks?: RiskItem[];
+  riskEvaluationWeights?: Record<string, number>;
   issues?: IssueLogItem[];
   dailyActivities?: DailyActivityRecord[];
   dailySiteLogs?: Record<string, DailySiteLogEntry>;
