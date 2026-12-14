@@ -528,21 +528,34 @@ export default function ConsultantPerformanceKpiWidget({
   }, [consultant.monthlyEvaluations, selectedEvalMonthYYYYMM]);
 
   const matchingGradingRec = useMemo<MonthlyGradingRecord | null>(() => {
+    const matches = (project.monthlyGradingRecords || []).filter(
+      r =>
+        normalizeMonthToYYYYMM(r.month) === selectedEvalMonthYYYYMM ||
+        normalizeMonthToYYYYMM(r.monthName) === selectedEvalMonthYYYYMM
+    );
     return (
-      (project.monthlyGradingRecords || []).find(
-        r => normalizeMonthToYYYYMM(r.month) === selectedEvalMonthYYYYMM
-      ) || null
+      matches.find(
+        r => !r.unlockedOverride && (r.isLocked || r.approvedByDirectorate || r.status === 'Approved')
+      ) ||
+      matches[0] ||
+      null
     );
   }, [project.monthlyGradingRecords, selectedEvalMonthYYYYMM]);
 
   const isSelectedMonthLocked = useMemo(() => {
-    return Boolean(
-      activeMonthEval?.isLocked ||
-      matchingGradingRec?.isLocked ||
-      matchingGradingRec?.approvedByDirectorate ||
-      matchingGradingRec?.status === 'Approved' ||
-      matchingGradingRec?.status === 'Finalized'
+    const evalLocked = Boolean(
+      activeMonthEval &&
+        !activeMonthEval.unlockedOverride &&
+        (activeMonthEval.isLocked || activeMonthEval.approvedByDirectorate)
     );
+    const gradingLocked = Boolean(
+      matchingGradingRec &&
+        !matchingGradingRec.unlockedOverride &&
+        (matchingGradingRec.isLocked ||
+          matchingGradingRec.approvedByDirectorate ||
+          matchingGradingRec.status === 'Approved')
+    );
+    return evalLocked || gradingLocked;
   }, [activeMonthEval, matchingGradingRec]);
 
   const effectiveReadonly = isReadonly || isSelectedMonthLocked;
@@ -921,11 +934,27 @@ export default function ConsultantPerformanceKpiWidget({
                   >
                     {monthOptionsList.map(opt => {
                       const rec = consultant.monthlyEvaluations?.[opt.value];
-                      const grad = (project.monthlyGradingRecords || []).find(r => normalizeMonthToYYYYMM(r.month) === opt.value);
-                      const mLocked = Boolean(rec?.isLocked || grad?.isLocked || grad?.approvedByDirectorate || grad?.status === 'Approved' || grad?.status === 'Finalized');
+                      const gradMatches = (project.monthlyGradingRecords || []).filter(
+                        r =>
+                          normalizeMonthToYYYYMM(r.month) === opt.value ||
+                          normalizeMonthToYYYYMM(r.monthName) === opt.value
+                      );
+                      const grad =
+                        gradMatches.find(
+                          r => !r.unlockedOverride && (r.isLocked || r.approvedByDirectorate || r.status === 'Approved')
+                        ) || gradMatches[0];
+                      const evalLocked = Boolean(
+                        rec && !rec.unlockedOverride && (rec.isLocked || rec.approvedByDirectorate)
+                      );
+                      const gradLocked = Boolean(
+                        grad &&
+                          !grad.unlockedOverride &&
+                          (grad.isLocked || grad.approvedByDirectorate || grad.status === 'Approved')
+                      );
+                      const mLocked = evalLocked || gradLocked;
                       return (
                         <option key={opt.value} value={opt.value} className="dark:bg-slate-900">
-                          {opt.label} {mLocked ? '(🔒 Approved & Locked)' : rec || grad ? '(Draft Recorded)' : '(Open)'}
+                          {opt.label} {mLocked ? '(🔒 Approved & Locked)' : rec || grad ? '(Open Draft)' : '(Open)'}
                         </option>
                       );
                     })}

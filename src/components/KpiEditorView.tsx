@@ -152,53 +152,10 @@ export default function KpiEditorView({
     return calculateProgressKpiScores(project, selectedMonth, kpiProgressBasis);
   }, [project, selectedMonth, kpiProgressBasis]);
 
-  // Preserved historical records dictionary
+  // Preserved historical records dictionary (only actual saved/locked records count)
   const currentRecord = React.useMemo<KpiMonthlyRecord | null>(() => {
     if (project.kpiMonthlyRecords && project.kpiMonthlyRecords[selectedMonth]) {
       return project.kpiMonthlyRecords[selectedMonth];
-    }
-    // Baseline archives for preceding completed months
-    if (selectedMonth === 'Sep-26') {
-      return {
-        monthKey: 'Sep-26',
-        monthLabel: 'September 2026',
-        isLocked: true,
-        lockedAt: '2026-10-10T23:59:59.000Z',
-        lockedBy: 'Directorate Admin (ERA CPM)',
-        lockDeadline: '2026-10-10T23:59:59.000Z',
-        overallScore: 78.4,
-        overallGrade: 'B',
-        items: [],
-        evaluatedBy: 'Directorate Admin'
-      };
-    }
-    if (selectedMonth === 'Aug-26') {
-      return {
-        monthKey: 'Aug-26',
-        monthLabel: 'August 2026',
-        isLocked: true,
-        lockedAt: '2026-09-10T23:59:59.000Z',
-        lockedBy: 'ERA Approver',
-        lockDeadline: '2026-09-10T23:59:59.000Z',
-        overallScore: 76.1,
-        overallGrade: 'C',
-        items: [],
-        evaluatedBy: 'ERA Approver'
-      };
-    }
-    if (selectedMonth === 'Jul-26') {
-      return {
-        monthKey: 'Jul-26',
-        monthLabel: 'July 2026',
-        isLocked: true,
-        lockedAt: '2026-08-10T23:59:59.000Z',
-        lockedBy: 'CPM Admin',
-        lockDeadline: '2026-08-10T23:59:59.000Z',
-        overallScore: 74.8,
-        overallGrade: 'C',
-        items: [],
-        evaluatedBy: 'CPM Admin'
-      };
     }
     return null;
   }, [project.kpiMonthlyRecords, selectedMonth]);
@@ -1174,15 +1131,15 @@ export default function KpiEditorView({
             </span>
             {isMonthLocked ? (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 flex items-center gap-1">
-                <Lock className="w-3 h-3" /> {currentRecord?.approvedByDirectorate ? 'Approved & Locked by Directorate Admin' : 'Locked Historical Record'}
+                <Lock className="w-3 h-3" /> {currentRecord?.approvedByDirectorate ? 'Approved & Locked by Directorate Admin' : 'Approved & Locked'}
               </span>
             ) : selectedMonthInfo.isInEvaluationWindow ? (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1">
-                <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" /> 10-Day Window Open ({selectedMonthInfo.daysRemaining}d remaining)
+                <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" /> Open for Evaluation (Pending Directorate Lock)
               </span>
             ) : (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                <CheckCircle className="w-3 h-3" /> {currentRecord?.unlockedOverride ? 'Unlocked by Master Admin (Editable)' : 'Active Evaluation Cycle'}
+                <CheckCircle className="w-3 h-3" /> {currentRecord?.unlockedOverride ? 'Unlocked by Master Admin (Open)' : 'Open for Evaluation (Pending Directorate Lock)'}
               </span>
             )}
           </div>
@@ -1233,7 +1190,7 @@ export default function KpiEditorView({
                 const isL = isKpiMonthLocked(project.kpiMonthlyRecords?.[m], mInfo.isPast10Days);
                 return (
                   <option key={m} value={m}>
-                    {m} {isL ? '(🔒 Locked Record)' : mInfo.isInEvaluationWindow ? '(⏳ Open • 10-Day)' : '(Active Cycle)'}
+                    {m} {isL ? '(🔒 Approved & Locked)' : '(Open • Pending Lock)'}
                   </option>
                 );
               })}
@@ -1244,7 +1201,7 @@ export default function KpiEditorView({
         <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-750">
           {quickMonths.map((m) => {
             const mInfo = getMonthLockInfo(m);
-            const rec = project.kpiMonthlyRecords?.[m] || (m === 'Sep-26' ? { monthKey: 'Sep-26', monthLabel: 'September 2026', isLocked: true, lockDeadline: '', items: [], evaluatedBy: 'Directorate Admin', overallScore: 78.4, overallGrade: 'C' } : m === 'Aug-26' ? { monthKey: 'Aug-26', monthLabel: 'August 2026', isLocked: true, lockDeadline: '', items: [], evaluatedBy: 'Directorate Admin', overallScore: 76.1, overallGrade: 'C' } : m === 'Jul-26' ? { monthKey: 'Jul-26', monthLabel: 'July 2026', isLocked: true, lockDeadline: '', items: [], evaluatedBy: 'Directorate Admin', overallScore: 74.8, overallGrade: 'C' } : null);
+            const rec = project.kpiMonthlyRecords?.[m] || null;
             const isL = isKpiMonthLocked(rec, mInfo.isPast10Days);
             const isSelected = selectedMonth === m;
             return (
@@ -1287,7 +1244,7 @@ export default function KpiEditorView({
                 {selectedMonthInfo.daysRemaining} DAYS REMAINING (DAY {selectedMonthInfo.dayOfWindow} OF 10)
               </span>
               <span className="text-[10px] font-extrabold text-amber-800 dark:text-amber-300 bg-white/80 dark:bg-slate-900/80 px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-700">
-                Locks {selectedMonthInfo.deadlineFormatted}
+                Open until Directorate Admin Locks
               </span>
             </div>
           </div>

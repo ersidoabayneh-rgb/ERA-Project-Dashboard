@@ -68,7 +68,7 @@ export function isStrictDirectorateAdmin(user?: User | null): boolean {
 
 /**
  * Normalizes month representations such as "2026-11", "Nov-26", "Sep '24",
- * "November 2026", "Nov 2026", or ISO date strings to "YYYY-MM".
+ * "November 2026", "Nov 2026", "Nov. 2026", or ISO date strings to "YYYY-MM".
  */
 export function normalizeMonthToYYYYMM(val?: string | null): string | null {
   if (!val) return null;
@@ -83,8 +83,8 @@ export function normalizeMonthToYYYYMM(val?: string | null): string | null {
     return `${year}-${String(monthNum).padStart(2, '0')}`;
   }
 
-  // Mon-YY or Mon 'YY or Month YYYY or Mon YYYY
-  const textMatch = /^([a-zA-Z]+)[-\s',]+(?:'?)(\d{2,4})$/.exec(trimmed);
+  // Mon-YY or Mon 'YY or Month YYYY or Mon YYYY or Nov. 2026
+  const textMatch = /^([a-zA-Z]+)\.?\s*[-\s',]+\s*(?:'?)(\d{2,4})$/.exec(trimmed);
   if (textMatch) {
     const mKey = textMatch[1].toLowerCase();
     const mNum = MONTH_NAME_TO_NUM[mKey];
@@ -95,11 +95,23 @@ export function normalizeMonthToYYYYMM(val?: string | null): string | null {
     }
   }
 
-  // YYYY/MM or MM/YYYY
+  // YYYY/MM
   const slashMatch = /^(\d{4})\/(\d{1,2})$/.exec(trimmed);
   if (slashMatch) {
     const monthNum = Math.min(12, Math.max(1, parseInt(slashMatch[2], 10)));
     return `${slashMatch[1]}-${String(monthNum).padStart(2, '0')}`;
+  }
+
+  // Embedded month + year (e.g., "November 2026 (Nov-26)", "Nov '26 • Q2", "Sep. 2026")
+  const embeddedMatch = /\b([a-zA-Z]+)\.?\s*[-\s',]+\s*(?:'?)(\d{2,4})\b/.exec(trimmed);
+  if (embeddedMatch) {
+    const mKey = embeddedMatch[1].toLowerCase();
+    const mNum = MONTH_NAME_TO_NUM[mKey];
+    if (mNum) {
+      const yRaw = embeddedMatch[2];
+      const fullYear = yRaw.length === 2 ? `20${yRaw}` : yRaw;
+      return `${fullYear}-${mNum}`;
+    }
   }
 
   return null;
@@ -128,15 +140,15 @@ export function formatYYYYMMToMonthName(ym: string): string {
 }
 
 /**
- * Determines whether a KPI evaluation month is locked, respecting Master Admin explicit unlocks
- * (unlockedOverride) even when the 10-day post-month window has elapsed.
+ * Determines whether a KPI evaluation month is locked.
+ * A KPI evaluation remains open for evaluation until Directorate Admin explicitly
+ * approves and locks that specific month (and reopens if Master Admin unlocks it).
  */
 export function isKpiMonthLocked(
   record?: KpiMonthlyRecord | null,
-  monthPastDeadline: boolean = false
+  _monthPastDeadline: boolean = false
 ): boolean {
-  if (!record) return Boolean(monthPastDeadline);
-  if (record.isLocked) return true;
+  if (!record) return false;
   if (record.unlockedOverride) return false;
-  return Boolean(monthPastDeadline);
+  return Boolean(record.isLocked || record.approvedByDirectorate);
 }

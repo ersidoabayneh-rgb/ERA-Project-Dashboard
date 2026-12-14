@@ -2182,7 +2182,7 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
 
       // Frozen / locked records retain their snapshotted consultant scores; open or historical unresolved records sync with resolution
       const isRecordLocked = Boolean(
-        r.isLocked || r.approvedByDirectorate || r.status === 'Approved' || r.status === 'Finalized'
+        !r.unlockedOverride && (r.isLocked || r.approvedByDirectorate || r.status === 'Approved')
       );
       const isActiveConsultant = !consInfo.isHistorical;
       const shouldUseLiveMatrix = !isRecordLocked && (isActiveConsultant || isCurr);
@@ -2206,7 +2206,9 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
         ...r,
         month: exactMonth,
         monthName: exactMonthName,
-        status: isCurr ? (r.status === 'Approved' ? 'Approved' : 'Provisional') : (r.status || 'Finalized'),
+        status: isRecordLocked
+          ? 'Approved'
+          : (r.status === 'Approved' || r.status === 'Finalized' ? 'Provisional' : (r.status || 'Provisional')),
         contractorName: r.contractorName || contractorName,
         consultantName: r.consultantName || consInfo.firmName,
         residentEngineer: r.residentEngineer || consInfo.residentEngineer,
@@ -2270,7 +2272,7 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
           monthName: h.monthLabel,
           recordedDate: new Date().toISOString().slice(0, 10),
           recordedBy: project.client || 'ERA Engineer',
-          status: isCurr ? 'Provisional' : 'Finalized',
+          status: 'Provisional',
           contractorName,
           contractorPlanMonthly: planMonthly,
           contractorActualMonthly: actualMonthly,
@@ -2352,7 +2354,7 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
         monthName: m.month,
         recordedDate: new Date().toISOString().slice(0, 10),
         recordedBy: project.client || 'ERA Engineer',
-        status: isCurr ? 'Provisional' : 'Finalized',
+        status: 'Provisional',
         contractorName,
         contractorPlanMonthly: planMonthly,
         contractorActualMonthly: actualMonthly,
@@ -2423,7 +2425,7 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
       monthName: monthName,
       recordedDate: new Date(now.getFullYear(), now.getMonth() - offset, 28).toISOString().slice(0, 10),
       recordedBy: project.client || 'ERA Directorate',
-      status: 'Finalized',
+      status: 'Provisional',
       contractorName,
       contractorPlanMonthly: planMonthly,
       contractorActualMonthly: actualMonthly,

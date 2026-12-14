@@ -905,10 +905,10 @@ export default function IncompleteMonthlyEvaluationsView({
                             type="button"
                             onClick={() => {
                               const targetTab = !checklist.kpi.isCompleted
-                                ? 'kpi'
+                                ? 'kpiEditor'
                                 : !checklist.statusReport.isCompleted
-                                ? 'dashboard'
-                                : 'history';
+                                ? 'progressPlanEditor'
+                                : 'consultant';
                               onSelectProject(project.id, false, targetTab);
                             }}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-extrabold border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"

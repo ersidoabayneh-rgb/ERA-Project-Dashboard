@@ -1,4 +1,6 @@
 import { Project } from '../types';
+import { normalizeMonthToYYYYMM } from './monthlyEvaluationLocks';
+import { getCanonicalProgressPlanMonthKey } from './monthlySync';
 
 export interface MonthlyReminderWindowInfo {
   isWindowActive: boolean;
@@ -245,34 +247,68 @@ export function getMonthlyTasksChecklist(
   const { monthKey, monthYYYYMM, monthFullName, monthAbbr, fullYear } = windowInfo;
   const fullLower = monthFullName.toLowerCase();
   const abbrYearLower = `${monthAbbr.toLowerCase()} ${fullYear}`;
+  const abbrApostropheYearLower = `${monthAbbr.toLowerCase()} '${String(fullYear).slice(-2)}`;
+  const targetCanonicalKey = getCanonicalProgressPlanMonthKey(monthFullName);
+
+  const matchesTargetPeriod = (val?: string | null, efyLabel?: string | null, id?: string | null): boolean => {
+    if (!val && !efyLabel) return false;
+    if (val) {
+      const normalizedYm = normalizeMonthToYYYYMM(val);
+      if (normalizedYm === monthYYYYMM) return true;
+      const norm = val.toLowerCase().trim();
+      if (
+        norm === monthYYYYMM ||
+        norm === monthKey.toLowerCase() ||
+        norm === abbrApostropheYearLower ||
+        norm.includes(fullLower) ||
+        norm.includes(abbrYearLower) ||
+        norm.includes(abbrApostropheYearLower)
+      ) {
+        return true;
+      }
+    }
+    const candidateCanonical = getCanonicalProgressPlanMonthKey(val || undefined, efyLabel || undefined, id || undefined);
+    return candidateCanonical === targetCanonicalKey;
+  };
 
   // 1. Monthly KPI Evaluation status (completed only when approved & locked by Directorate Admin)
-  const kpiRecord = project.kpiMonthlyRecords?.[monthKey] || project.kpiMonthlyRecords?.[monthYYYYMM];
-  const kpiCompleted = Boolean(kpiRecord?.isLocked);
+  const kpiEntries = Object.entries(project.kpiMonthlyRecords || {}).filter(([k, rec]) =>
+    k === monthKey ||
+    k === monthYYYYMM ||
+    normalizeMonthToYYYYMM(k) === monthYYYYMM ||
+    matchesTargetPeriod(rec?.monthLabel || rec?.monthKey || k)
+  );
+  const lockedKpiEntry = kpiEntries.find(([, rec]) =>
+    Boolean(rec && !rec.unlockedOverride && (rec.isLocked || rec.approvedByDirectorate))
+  );
+  const kpiRecord =
+    lockedKpiEntry?.[1] ||
+    project.kpiMonthlyRecords?.[monthKey] ||
+    project.kpiMonthlyRecords?.[monthYYYYMM] ||
+    kpiEntries[0]?.[1];
+  const kpiCompleted = Boolean(
+    kpiRecord && !kpiRecord.unlockedOverride && (kpiRecord.isLocked || kpiRecord.approvedByDirectorate)
+  );
   const kpiHasDraft = Boolean(kpiRecord && !kpiCompleted);
   const kpiStatusLabel = kpiCompleted
     ? `Approved & Locked by Directorate${kpiRecord?.overallScore !== undefined ? ` (${kpiRecord.overallScore.toFixed(1)}%)` : ''}`
     : kpiRecord
-    ? `Draft Active${kpiRecord.overallScore !== undefined ? ` (${kpiRecord.overallScore.toFixed(1)}%)` : ''} • Pending Directorate Lock`
-    : 'Not Started';
+    ? `Open Draft${kpiRecord.overallScore !== undefined ? ` (${kpiRecord.overallScore.toFixed(1)}%)` : ''} • Pending Directorate Lock`
+    : 'Open • Pending Directorate Lock';
 
-  // 2. Monthly Status Report status (completed only when archived AND approved/locked by Directorate Admin)
-  const matchesTargetPeriod = (val?: string | null): boolean => {
-    if (!val) return false;
-    const norm = val.toLowerCase().trim();
-    return (
-      norm === monthYYYYMM ||
-      norm === monthKey.toLowerCase() ||
-      norm.includes(fullLower) ||
-      norm.includes(abbrYearLower)
-    );
-  };
-
-  const archivedReport = (project.progressPlanHistory || []).find(
-    (h) => matchesTargetPeriod(h.monthLabel)
+  // 2. Monthly Status Report status (once locked by Directorate Admin for that month, treat as approved & completed)
+  const matchingArchivedReports = (project.progressPlanHistory || []).filter((h) =>
+    matchesTargetPeriod(h.monthLabel, h.efyLabel, h.id)
   );
-  const currentReportMatches = matchesTargetPeriod(project.progressPlanLabels?.monthLabel);
-  const statusReportCompleted = Boolean(archivedReport?.isLocked || archivedReport?.approvedByDirectorate);
+  const lockedArchivedReport = matchingArchivedReports.find((h) =>
+    Boolean(h.isLocked || h.approvedByDirectorate)
+  );
+  const archivedReport = lockedArchivedReport || matchingArchivedReports[0];
+  const currentReportMatches = matchesTargetPeriod(
+    project.progressPlanLabels?.monthLabel,
+    project.progressPlanLabels?.efyLabel
+  );
+  const statusReportCompleted = Boolean(lockedArchivedReport);
   const statusReportHasDraft = Boolean(!statusReportCompleted && (archivedReport || currentReportMatches));
   const statusReportLabel = statusReportCompleted && archivedReport
     ? `Approved & Locked (${archivedReport.monthLabel})`
@@ -282,22 +318,32 @@ export function getMonthlyTasksChecklist(
     ? `Draft Active (${project.progressPlanLabels?.monthLabel}) • Pending Lock`
     : 'Pending Monthly Update & Lock';
 
-  // 3. Monthly Supervision Consultant Performance Evaluation status (completed only when approved & locked by Directorate Admin)
+  // 3. Monthly Supervision Consultant Performance Evaluation status (open until approved & locked by Directorate Admin)
+  const consultantEvalEntries = Object.entries(project.supervisionConsultant?.monthlyEvaluations || {}).filter(
+    ([k, rec]) =>
+      k === monthYYYYMM ||
+      k === monthKey ||
+      normalizeMonthToYYYYMM(k) === monthYYYYMM ||
+      matchesTargetPeriod(rec?.monthLabel || rec?.monthYYYYMM || rec?.monthKey || k)
+  );
+  const lockedConsultantEvalEntry = consultantEvalEntries.find(([, rec]) =>
+    Boolean(rec && !rec.unlockedOverride && (rec.isLocked || rec.approvedByDirectorate))
+  );
   const consultantEvalRecord =
+    lockedConsultantEvalEntry?.[1] ||
     project.supervisionConsultant?.monthlyEvaluations?.[monthYYYYMM] ||
-    project.supervisionConsultant?.monthlyEvaluations?.[monthKey];
-  const gradingRecord = (project.monthlyGradingRecords || []).find(
+    project.supervisionConsultant?.monthlyEvaluations?.[monthKey] ||
+    consultantEvalEntries[0]?.[1];
+
+  const matchingGradingRecords = (project.monthlyGradingRecords || []).filter(
     (r) => matchesTargetPeriod(r.month) || matchesTargetPeriod(r.monthName)
   );
-  const consultantCompleted = Boolean(
-    consultantEvalRecord?.isLocked ||
-      consultantEvalRecord?.approvedByDirectorate ||
-      (gradingRecord &&
-        (gradingRecord.isLocked ||
-          gradingRecord.approvedByDirectorate ||
-          gradingRecord.status === 'Approved' ||
-          gradingRecord.status === 'Finalized'))
+  const lockedGradingRecord = matchingGradingRecords.find((r) =>
+    Boolean(!r.unlockedOverride && (r.isLocked || r.approvedByDirectorate || r.status === 'Approved'))
   );
+  const gradingRecord = lockedGradingRecord || matchingGradingRecords[0];
+
+  const consultantCompleted = Boolean(lockedConsultantEvalEntry || lockedGradingRecord);
   const draftScore = consultantEvalRecord?.overallScore ?? gradingRecord?.consultantOverallScore;
   const draftGrade = consultantEvalRecord?.officialGrade ?? gradingRecord?.consultantGrade;
   const consultantHasDraft = Boolean(
@@ -306,8 +352,8 @@ export function getMonthlyTasksChecklist(
   const consultantLabel = consultantCompleted
     ? `Approved & Locked (${draftScore !== undefined ? `${draftScore.toFixed(1)}% · Grade ${draftGrade || 'B'}` : 'Locked'})`
     : consultantHasDraft
-    ? `Draft (${draftScore !== undefined ? `${draftScore.toFixed(1)}% · Grade ${draftGrade || 'B'}` : 'Recorded'}) • Pending Directorate Lock`
-    : 'Pending Monthly Evaluation';
+    ? `Open Draft (${draftScore !== undefined ? `${draftScore.toFixed(1)}% · Grade ${draftGrade || 'B'}` : 'Recorded'}) • Pending Directorate Lock`
+    : 'Open • Pending Directorate Lock';
 
   const missingCount =
     (kpiCompleted ? 0 : 1) +

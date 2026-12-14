@@ -258,12 +258,24 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
         );
       });
 
+      const monthEvalLocked = Boolean(
+        monthEvalRec &&
+          !monthEvalRec.unlockedOverride &&
+          (monthEvalRec.isLocked || monthEvalRec.approvedByDirectorate)
+      );
+
+      const persistedGradingLocked = Boolean(
+        persistedGradingRec &&
+          !persistedGradingRec.unlockedOverride &&
+          (persistedGradingRec.isLocked || persistedGradingRec.approvedByDirectorate)
+      );
+
       const effectiveLockedFlag = Boolean(
-        record?.isLocked ||
-          record?.approvedByDirectorate ||
-          monthEvalRec?.isLocked ||
-          monthEvalRec?.approvedByDirectorate ||
-          (!record?.unlockedOverride && persistedGradingRec?.isLocked)
+        !record?.unlockedOverride &&
+          (record?.isLocked ||
+            record?.approvedByDirectorate ||
+            monthEvalLocked ||
+            persistedGradingLocked)
       );
 
       const effectiveStatus =
@@ -271,40 +283,26 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
         record?.status ||
         (record?.unlockedOverride ? undefined : persistedGradingRec?.status);
 
-      if (effectiveLockedFlag || effectiveStatus === 'Approved' || effectiveStatus === 'Finalized') {
+      if (!record?.unlockedOverride && (effectiveLockedFlag || effectiveStatus === 'Approved')) {
         return {
           isLocked: true,
           reason:
             record?.approvedByDirectorate ||
             monthEvalRec?.approvedByDirectorate ||
+            persistedGradingRec?.approvedByDirectorate ||
             effectiveStatus === 'Approved'
               ? 'Approved & locked by Directorate Admin (only Master Admin can unlock)'
-              : 'Record finalized & locked (only Master Admin can unlock)',
+              : 'Approved & locked (only Master Admin can unlock)',
         };
       }
 
-      const isUnlockedByMasterAdmin = Boolean(
-        record?.unlockedOverride ||
-          monthEvalRec?.unlockedOverride ||
-          persistedGradingRec?.unlockedOverride
-      );
-
-      // Authorized reporting window: active month, immediate previous month, or unlocked by Master Admin
+      // Future months above current calendar month remain blocked; all current and past months
+      // stay open for evaluation until Directorate Admin explicitly approves & locks them.
       const now = new Date();
       const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      const prevD = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const prevYm = `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}`;
 
-      if (targetYm) {
-        if (targetYm > currentYm) {
-          return { isLocked: true, reason: 'Future reporting period is not yet authorized' };
-        }
-        if (targetYm < prevYm && !isUnlockedByMasterAdmin) {
-          return {
-            isLocked: true,
-            reason: 'Closed historical cycle (requires Master Admin unlock)',
-          };
-        }
+      if (targetYm && targetYm > currentYm) {
+        return { isLocked: true, reason: 'Future reporting period is not yet authorized' };
       }
 
       return { isLocked: false, reason: '' };
