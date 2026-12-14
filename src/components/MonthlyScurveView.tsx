@@ -21,7 +21,7 @@ import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEva
 import { aggregateDailyDataByMonth, MonthlyDailySyncSummary } from '../lib/dailyActivitiesSync';
 import {
   buildProjectUpdatesFromMonthlyActual,
-  computeProgressPlanContractorLinkPct,
+  computeProgressPlanLengthLinkPct,
   resolveMonthlyProgressTargetKey
 } from '../lib/efyPlanSync';
 import { EfyPlanTableSection } from './EfyPlanTableSection';
@@ -192,29 +192,24 @@ export default function MonthlyScurveView({
     [dailyByMonth.allDays]
   );
 
-  const statusReportContractorRatioMap = useMemo(() => {
+  const totalLength = project.lengthKm && project.lengthKm > 0 ? project.lengthKm : 65.0;
+
+  const statusReportLengthRatioMap = useMemo(() => {
     const map: Record<string, { ratioPct: number; isLocked: boolean; sourceLabel: string }> = {};
     const history = Array.isArray(project.progressPlanHistory) ? project.progressPlanHistory : [];
     for (let i = history.length - 1; i >= 0; i--) {
       const h = history[i];
       if (!h) continue;
-      if ((h.contractorTodate || 0) <= 0 && (h.contractorMonth || 0) <= 0) continue;
       const key = resolveMonthlyProgressTargetKey(h.monthLabel, h.efyLabel);
       if (!key) continue;
-      const ratioPct = computeProgressPlanContractorLinkPct({
-        contractor: {
-          month: h.contractorMonth || 0,
-          quarter: h.contractorQuarter || 0,
-          efy: h.contractorEfy || 0,
-          todate: h.contractorTodate || 0
-        },
+      const ratioPct = computeProgressPlanLengthLinkPct({
         actual: {
           month: h.actualMonth || 0,
           quarter: h.actualQuarter || 0,
           efy: h.actualEfy || 0,
           todate: h.actualTodate || 0
         }
-      });
+      }, totalLength);
       map[key] = {
         ratioPct,
         isLocked: Boolean(h.isLocked),
@@ -223,25 +218,22 @@ export default function MonthlyScurveView({
     }
 
     if (project.progressPlanLabels?.monthLabel && project.progressPlan) {
-      const c = project.progressPlan.contractor;
-      if ((c?.todate || 0) > 0 || (c?.month || 0) > 0) {
-        const key = resolveMonthlyProgressTargetKey(
-          project.progressPlanLabels.monthLabel,
-          project.progressPlanLabels.efyLabel
-        );
-        if (key) {
-          const histLock = map[key]?.isLocked || false;
-          map[key] = {
-            ratioPct: computeProgressPlanContractorLinkPct(project.progressPlan),
-            isLocked: histLock,
-            sourceLabel: project.progressPlanLabels.monthLabel
-          };
-        }
+      const key = resolveMonthlyProgressTargetKey(
+        project.progressPlanLabels.monthLabel,
+        project.progressPlanLabels.efyLabel
+      );
+      if (key) {
+        const histLock = map[key]?.isLocked || false;
+        map[key] = {
+          ratioPct: computeProgressPlanLengthLinkPct(project.progressPlan, totalLength),
+          isLocked: histLock,
+          sourceLabel: project.progressPlanLabels.monthLabel
+        };
       }
     }
 
     return map;
-  }, [project.progressPlanHistory, project.progressPlanLabels, project.progressPlan]);
+  }, [project.progressPlanHistory, project.progressPlanLabels, project.progressPlan, totalLength]);
 
   React.useEffect(() => {
     const ensured = ensureLiveRowForActual(project.monthly || [], currentMonthKey, project.physicalProgress, project.status);
@@ -794,7 +786,7 @@ export default function MonthlyScurveView({
                 <th className="p-3 w-36 text-center">
                   <div>Actual %</div>
                   <div className="text-[9px] font-semibold text-indigo-600 dark:text-indigo-400 normal-case mt-0.5">
-                    Linked: Actual / Contractor %
+                    Linked: Actual / Project Length %
                   </div>
                 </th>
                 <th className="p-3 min-w-[190px] text-left">Daily Activities &amp; Notes</th>
@@ -831,8 +823,8 @@ export default function MonthlyScurveView({
                   Object.values(dailyByMonth.byMonth).find((b: MonthlyDailySyncSummary) => isSameMonth(b.monthKey, m.month));
                 const parsedRowMonthKey = parseMonthKey(m.month || '')?.key || m.month;
                 const linkedStatusRatio =
-                  statusReportContractorRatioMap[parsedRowMonthKey] ||
-                  Object.entries(statusReportContractorRatioMap).find(([k]) => isSameMonth(k, m.month || ''))?.[1];
+                  statusReportLengthRatioMap[parsedRowMonthKey] ||
+                  Object.entries(statusReportLengthRatioMap).find(([k]) => isSameMonth(k, m.month || ''))?.[1];
 
                 return (
                   <tr 
@@ -1041,7 +1033,7 @@ export default function MonthlyScurveView({
                               return (
                                 <span
                                   className="mt-1 inline-flex items-center gap-1 text-[9px] font-semibold text-indigo-700 dark:text-indigo-300 whitespace-nowrap"
-                                  title={`In sync with Progress Comparisons (${linkedStatusRatio.sourceLabel}) % Actual / Contractor Plan: ${linkedStatusRatio.ratioPct.toFixed(2)}%`}
+                                  title={`In sync with Progress Comparisons (${linkedStatusRatio.sourceLabel}) % of Actual Cumulative vs Project Length: ${linkedStatusRatio.ratioPct.toFixed(2)}%`}
                                 >
                                   <Link2 className="w-2.5 h-2.5 shrink-0" />
                                   <span>Status Rpt: {linkedStatusRatio.ratioPct.toFixed(2)}%</span>
@@ -1054,7 +1046,7 @@ export default function MonthlyScurveView({
                                   type="button"
                                   onClick={() => handleFieldChange(idx, 'actual', clampedTarget)}
                                   className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap"
-                                  title={`Sync Actual % from Progress Comparisons (${linkedStatusRatio.sourceLabel}) % Actual / Contractor Plan (${linkedStatusRatio.ratioPct.toFixed(2)}%)`}
+                                  title={`Sync Actual % from Progress Comparisons (${linkedStatusRatio.sourceLabel}) % of Actual Cumulative vs Project Length (${linkedStatusRatio.ratioPct.toFixed(2)}%)`}
                                 >
                                   <Link2 className="w-2.5 h-2.5 shrink-0" />
                                   <span>Sync ({clampedTarget.toFixed(2)}%)</span>
@@ -1064,7 +1056,7 @@ export default function MonthlyScurveView({
                             return (
                               <span
                                 className="mt-1 inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
-                                title={`Progress Comparisons (${linkedStatusRatio.sourceLabel}) % Actual / Contractor Plan: ${linkedStatusRatio.ratioPct.toFixed(2)}%`}
+                                title={`Progress Comparisons (${linkedStatusRatio.sourceLabel}) % of Actual Cumulative vs Project Length: ${linkedStatusRatio.ratioPct.toFixed(2)}%`}
                               >
                                 <Link2 className="w-2.5 h-2.5 shrink-0" />
                                 <span>Status Rpt: {linkedStatusRatio.ratioPct.toFixed(2)}%</span>

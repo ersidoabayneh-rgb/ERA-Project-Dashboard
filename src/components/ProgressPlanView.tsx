@@ -4,16 +4,13 @@ import {
   User, 
   ProgressPlan, 
   ProgressPlanHistoryItem, 
-  PlanSet, 
-  formatAccounting
+  PlanSet
 } from '../types';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 import { getProgressHealth } from '../lib/healthUtils';
 import { 
   TrendingUp, 
-  Calendar, 
   RefreshCw,
-  Download, 
   Save, 
   Edit, 
   Trash2, 
@@ -23,18 +20,13 @@ import {
   CheckCircle2, 
   Clock, 
   Activity, 
-  ArrowUpRight, 
-  ArrowDownRight,
-  Eye,
   FileSpreadsheet,
   FileText,
-  Printer,
   ChevronsUpDown,
   List,
   Grid,
   Search,
   ShieldCheck,
-  Award,
   History,
   Sparkles,
   AlertTriangle,
@@ -58,7 +50,7 @@ import {
   buildEfyPlansFromProgressPlan,
   resolvePreviousMonthTodate,
   cascadeUnlockedHistoryTodates,
-  computeProgressPlanContractorLinkPct,
+  computeProgressPlanLengthLinkPct,
   findMonthlyProgressRowForPeriod,
   isMonthKeyAfterLive,
   syncMonthlyActualFromProgressPlan,
@@ -212,7 +204,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   onClearAllProjectsHistory
 }) => {
   // 1. Initial State Resolution
-  const totalLength = project.lengthKm || 65.0;
+  const totalLength = project.lengthKm && project.lengthKm > 0 ? project.lengthKm : 65.0;
 
   const isMasterAdmin = isStrictMasterAdmin(currentUser);
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
@@ -366,10 +358,6 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     setSelectedArchivedKey(historyList.length > 0 ? historyList[0].id : 'live');
   }, [project.id]);
 
-  const selectedArchivedItem = useMemo<ProgressPlanHistoryItem | null>(() => {
-    return historyList.find(h => h.id === selectedArchivedKey) || historyList[0] || null;
-  }, [historyList, selectedArchivedKey]);
-
   // Check if current active comparison month is validated and locked
   const activeRecordMatch = useMemo(() => {
     const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
@@ -414,9 +402,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     [project.monthly, monthLabel, efyLabel]
   );
 
-  const contractorLinkPct = useMemo(
-    () => computeProgressPlanContractorLinkPct(activePlan),
-    [activePlan]
+  const lengthLinkPct = useMemo(
+    () => computeProgressPlanLengthLinkPct(activePlan, totalLength),
+    [activePlan, totalLength]
   );
 
   const isTargetMonthAfterLive = useMemo(
@@ -436,9 +424,8 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     targetEfyLabel: string,
     planObj: ProgressPlan
   ): Partial<Project> => {
-    if (isMonthlyCumulativeLocked) return {};
-    if (planObj.contractor.todate <= 0 && planObj.contractor.month <= 0) return {};
-    const pct = computeProgressPlanContractorLinkPct(planObj);
+    if (isMonthlyCumulativeLocked || totalLength <= 0) return {};
+    const pct = computeProgressPlanLengthLinkPct(planObj, totalLength);
     const synced = syncMonthlyActualFromProgressPlan(
       project.monthly,
       targetMonthLabel,
@@ -763,33 +750,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     return `${((km / totalLength) * 100).toFixed(2)}%`;
   };
 
-  // Variances and Ratios
-  const varVsContractor = {
-    month: Number((activePlan.actual.month - activePlan.contractor.month).toFixed(2)),
-    quarter: Number((activePlan.actual.quarter - activePlan.contractor.quarter).toFixed(2)),
-    efy: Number((activePlan.actual.efy - activePlan.contractor.efy).toFixed(2)),
-    todate: Number((activePlan.actual.todate - activePlan.contractor.todate).toFixed(2))
-  };
-
-  const varVsEra = {
-    month: Number((activePlan.actual.month - activePlan.era.month).toFixed(2)),
-    quarter: Number((activePlan.actual.quarter - activePlan.era.quarter).toFixed(2)),
-    efy: Number((activePlan.actual.efy - activePlan.era.efy).toFixed(2)),
-    todate: Number((activePlan.actual.todate - activePlan.era.todate).toFixed(2))
-  };
-
-  const ratioVsContractor = {
-    month: activePlan.contractor.month > 0 ? (activePlan.actual.month / activePlan.contractor.month) * 100 : 0,
-    quarter: activePlan.contractor.quarter > 0 ? (activePlan.actual.quarter / activePlan.contractor.quarter) * 100 : 0,
-    efy: activePlan.contractor.efy > 0 ? (activePlan.actual.efy / activePlan.contractor.efy) * 100 : 0,
-    todate: activePlan.contractor.todate > 0 ? (activePlan.actual.todate / activePlan.contractor.todate) * 100 : 0
-  };
-
-  const ratioVsEra = {
-    month: activePlan.era.month > 0 ? (activePlan.actual.month / activePlan.era.month) * 100 : 0,
-    quarter: activePlan.era.quarter > 0 ? (activePlan.actual.quarter / activePlan.era.quarter) * 100 : 0,
-    efy: activePlan.era.efy > 0 ? (activePlan.actual.efy / activePlan.era.efy) * 100 : 0,
-    todate: activePlan.era.todate > 0 ? (activePlan.actual.todate / activePlan.era.todate) * 100 : 0
+  const ratioVsLength = {
+    month: totalLength > 0 ? Number(((activePlan.actual.month / totalLength) * 100).toFixed(2)) : 0,
+    quarter: totalLength > 0 ? Number(((activePlan.actual.quarter / totalLength) * 100).toFixed(2)) : 0,
+    efy: totalLength > 0 ? Number(((activePlan.actual.efy / totalLength) * 100).toFixed(2)) : 0,
+    todate: totalLength > 0 ? Number(((activePlan.actual.todate / totalLength) * 100).toFixed(2)) : 0
   };
 
   // Save current active plan snapshot to history
@@ -1011,8 +976,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     setTimeout(() => setSaveSuccessMsg(null), 3000);
   };
 
-  // Explicit push of % of Actual / Contractor Plan into Monthly Cumulative Actual % for the matching month
-  const handlePushContractorRatioToMonthly = () => {
+  // Explicit push of % of Actual Cumulative / Project Length into Monthly Cumulative Actual % for the matching month
+  const handlePushLengthRatioToMonthly = () => {
+    if (totalLength <= 0) return;
     if (isMonthlyCumulativeLocked) {
       alert('Locked Plans: Monthly Cumulative Plans are approved and locked by Directorate Admin. Master Admin must unlock them first.');
       return;
@@ -1021,15 +987,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       alert(`Future Period: Monthly Cumulative Actual % can only be recorded up to the live tracking month (${currentMonthKey}).`);
       return;
     }
-    if (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0) {
-      alert('Enter Contractor Program Schedule values (> 0 Km) first so % of Actual Divided by Contractor Plan can be computed.');
-      return;
-    }
     const synced = syncMonthlyActualFromProgressPlan(
       project.monthly,
       monthLabel,
       efyLabel,
-      contractorLinkPct,
+      lengthLinkPct,
       { currentMonthKey, projectStatus: project.status }
     );
     if (!synced.monthKey) {
@@ -1044,8 +1006,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     setTimeout(() => setSaveSuccessMsg(null), 3000);
   };
 
-  // Explicit pull of Monthly Cumulative Actual % into activePlan Actual (derived from Contractor Plan)
+  // Explicit pull of Monthly Cumulative Actual % into activePlan Actual (derived from Actual Cumulative / Project Length)
   const handlePullActualFromMonthlyCumulative = () => {
+    if (totalLength <= 0) return;
     if (isActiveMonthLocked) {
       alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
       return;
@@ -1055,22 +1018,13 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       setTimeout(() => setSaveSuccessMsg(null), 3500);
       return;
     }
-    if (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0) {
-      alert('Enter Contractor Program Schedule values (> 0 Km) first so Actual Km can be calculated from Monthly Cumulative Actual %.');
-      return;
-    }
 
     const pct = Math.min(100, Math.max(0, matchedMonthly.actualPct));
-    const nextTodate =
-      activePlan.contractor.todate > 0
-        ? clampTodate((activePlan.contractor.todate * pct) / 100)
-        : clampTodate((prevMonthTodates.actual ?? 0) + (activePlan.contractor.month * pct) / 100);
+    const nextTodate = clampTodate((totalLength * pct) / 100);
     const nextMonth =
       prevMonthTodates.actual !== null
         ? Number(Math.max(0, nextTodate - prevMonthTodates.actual).toFixed(2))
-        : activePlan.contractor.todate > 0
-          ? Number(Math.max(0, activePlan.actual.month + (nextTodate - activePlan.actual.todate)).toFixed(2))
-          : Number(Math.max(0, (activePlan.contractor.month * pct) / 100).toFixed(2));
+        : Number(Math.max(0, nextTodate).toFixed(2));
 
     const deltaMonth = nextMonth - activePlan.actual.month;
     let nextQuarter = Number(Math.max(0, activePlan.actual.quarter + deltaMonth).toFixed(2));
@@ -1598,11 +1552,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         toPct(activePlan.actual.todate)
       ],
       [
-        '% of Actual Divided by Contractor Plan',
-        activePlan.contractor.month > 0 ? `${((activePlan.actual.month / activePlan.contractor.month) * 100).toFixed(2)}%` : '0.00%',
-        activePlan.contractor.quarter > 0 ? `${((activePlan.actual.quarter / activePlan.contractor.quarter) * 100).toFixed(2)}%` : '0.00%',
-        activePlan.contractor.efy > 0 ? `${((activePlan.actual.efy / activePlan.contractor.efy) * 100).toFixed(2)}%` : '0.00%',
-        activePlan.contractor.todate > 0 ? `${((activePlan.actual.todate / activePlan.contractor.todate) * 100).toFixed(2)}%` : '0.00%',
+        '% of Actual Cumulative vs Project Length',
+        ratioVsLength.month.toFixed(2) + '%',
+        ratioVsLength.quarter.toFixed(2) + '%',
+        ratioVsLength.efy.toFixed(2) + '%',
+        ratioVsLength.todate.toFixed(2) + '%',
         matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '-'
       ],
       [
@@ -1881,9 +1835,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                   {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : 'Not Set'}
                 </strong>
                 <span className="text-slate-400">·</span>
-                <span className="font-semibold">% of Actual / Contractor Plan:</span>
+                <span className="font-semibold">% of Actual / Project Length:</span>
                 <strong className="font-black text-blue-800 dark:text-blue-200">
-                  {contractorLinkPct.toFixed(2)}%
+                  {lengthLinkPct.toFixed(2)}%
                 </strong>
                 {isTargetMonthAfterLive && (
                   <span className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
@@ -1934,9 +1888,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
             <button
               type="button"
               onClick={handlePullActualFromMonthlyCumulative}
-              disabled={isActiveMonthLocked || matchedMonthly.actualPct === null || (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0)}
+              disabled={isActiveMonthLocked || matchedMonthly.actualPct === null || totalLength <= 0}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-indigo-600 hover:text-white border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-              title={`Pull Monthly Cumulative Actual % (${matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}) into Actual Road Completed via Contractor Plan`}
+              title={`Pull Monthly Cumulative Actual % (${matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}) into Actual Road Completed via Project Length`}
             >
               <RefreshCw className="w-3 h-3" />
               <span>Pull Actual %</span>
@@ -1944,15 +1898,15 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
             <button
               type="button"
-              onClick={handlePushContractorRatioToMonthly}
-              disabled={isMonthlyCumulativeLocked || isTargetMonthAfterLive || (activePlan.contractor.todate <= 0 && activePlan.contractor.month <= 0)}
+              onClick={handlePushLengthRatioToMonthly}
+              disabled={isMonthlyCumulativeLocked || isTargetMonthAfterLive || totalLength <= 0}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-2xs"
               title={
                 isMonthlyCumulativeLocked
                   ? 'Monthly Cumulative Plans are locked by Directorate Admin'
                   : isTargetMonthAfterLive
                   ? `Cannot write Actual % to a future month after ${currentMonthKey}`
-                  : `Push % of Actual Divided by Contractor Plan (${contractorLinkPct.toFixed(2)}%) to Monthly Cumulative (${matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel})`
+                  : `Push % of Actual Cumulative vs Project Length (${lengthLinkPct.toFixed(2)}%) to Monthly Cumulative (${matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel})`
               }
             >
               <Link2 className="w-3 h-3" />
@@ -2310,19 +2264,19 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </tr>
               )}
 
-              {/* % of Actual Divided by Contractor Plan (Linked with Monthly Cumulative Actual %) */}
+              {/* % of Actual Cumulative vs Project Length (Linked with Monthly Cumulative Actual %) */}
               <tr className={`bg-blue-50/70 dark:bg-blue-950/30 text-xs ${isActiveMonthLocked ? 'font-black' : 'font-bold'} border-t border-slate-200 dark:border-slate-800`}>
                 <td className="p-3.5 pl-6 font-black text-blue-800 dark:text-blue-200">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>
-                    <span>% of Actual Divided by Contractor Plan</span>
+                    <span>% of Actual Cumulative vs Project Length</span>
                   </div>
                   <div className={`ml-4.5 mt-1 text-[10px] flex flex-wrap items-center gap-1.5 ${isActiveMonthLocked ? 'font-black text-indigo-800 dark:text-indigo-200' : 'font-semibold text-indigo-700 dark:text-indigo-300'}`}>
                     <Link2 className="w-2.5 h-2.5 shrink-0" />
                     <span>
                       Linked to Monthly Cumulative ({matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel}) Actual %
                       {matchedMonthly.actualPct !== null
-                        ? Math.abs(matchedMonthly.actualPct - Math.min(100, contractorLinkPct)) <= 0.05
+                        ? Math.abs(matchedMonthly.actualPct - Math.min(100, lengthLinkPct)) <= 0.05
                           ? ` · In Sync (${matchedMonthly.actualPct.toFixed(2)}%)`
                           : ` · Monthly: ${matchedMonthly.actualPct.toFixed(2)}%`
                         : ' · Not recorded yet'}
@@ -2331,22 +2285,22 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </td>
                 <td className="p-3.5 text-center">
                   <span className="text-sm font-black text-blue-700 dark:text-blue-300">
-                    {ratioVsContractor.month.toFixed(2)}%
+                    {ratioVsLength.month.toFixed(2)}%
                   </span>
                 </td>
                 <td className="p-3.5 text-center">
                   <span className="text-sm font-black text-blue-700 dark:text-blue-300">
-                    {ratioVsContractor.quarter.toFixed(2)}%
+                    {ratioVsLength.quarter.toFixed(2)}%
                   </span>
                 </td>
                 <td className="p-3.5 text-center">
                   <span className="text-sm font-black text-blue-700 dark:text-blue-300">
-                    {ratioVsContractor.efy.toFixed(2)}%
+                    {ratioVsLength.efy.toFixed(2)}%
                   </span>
                 </td>
                 <td className="p-3.5 text-center bg-blue-100/60 dark:bg-blue-900/40">
                   <span className="text-sm font-black text-blue-900 dark:text-blue-100">
-                    {ratioVsContractor.todate.toFixed(2)}%
+                    {ratioVsLength.todate.toFixed(2)}%
                   </span>
                   <div className={`text-[10px] mt-0.5 ${isActiveMonthLocked ? 'font-black text-indigo-900 dark:text-indigo-200' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>
                     Monthly Cumulative: {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}
@@ -2502,9 +2456,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 dark:border-slate-800">
-                <span className={`text-blue-700 dark:text-blue-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>% Actual / Contractor Plan:</span>
+                <span className={`text-blue-700 dark:text-blue-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>% Actual / Project Length:</span>
                 <span className="font-black text-blue-800 dark:text-blue-200">
-                  {contractorLinkPct.toFixed(2)}%
+                  {lengthLinkPct.toFixed(2)}%
                 </span>
               </div>
             </div>
