@@ -218,6 +218,32 @@ function stripHeavyMediaForCache(obj: any): any {
         : b
     );
   }
+  if (Array.isArray(clone.variationOrdersList)) {
+    clone.variationOrdersList = clone.variationOrdersList.map((vo: any) =>
+      vo && Array.isArray(vo.attachments)
+        ? {
+            ...vo,
+            attachments: vo.attachments.map((att: any) => {
+              if (att?.dataUrl) mediaStripped = true;
+              return { ...att, dataUrl: undefined };
+            }),
+          }
+        : vo
+    );
+  }
+  if (Array.isArray(clone.contractClaimsList)) {
+    clone.contractClaimsList = clone.contractClaimsList.map((cl: any) =>
+      cl && Array.isArray(cl.attachments)
+        ? {
+            ...cl,
+            attachments: cl.attachments.map((att: any) => {
+              if (att?.dataUrl) mediaStripped = true;
+              return { ...att, dataUrl: undefined };
+            }),
+          }
+        : cl
+    );
+  }
   if (mediaStripped) {
     clone.__mediaCompactedInIdb = true;
   }

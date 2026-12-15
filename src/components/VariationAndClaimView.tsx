@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { getOriginalCompletionDate, toInputDateStr } from '../lib/dateUtils';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -22,9 +22,16 @@ import {
   ChevronLeft,
   ChevronRight,
   History,
-  Settings2
+  Settings2,
+  Paperclip,
+  Upload,
+  Download,
+  Eye,
+  X,
+  Image as ImageIcon,
+  FileCheck
 } from 'lucide-react';
-import { Project } from '../types';
+import { Project, VariationClaimAttachment } from '../types';
 
 export interface AuditLogEntry {
   timestamp: string;
@@ -60,10 +67,13 @@ interface VariationOrder {
   costRequested: number;
   costRecommended: number;
   costApproved: number;
+  dateContractorRequested?: string;
+  dateRecommended?: string;
   dateApproved: string;
   status: string;
   subcontractorActivity: string;
   historyLog?: AuditLogEntry[];
+  attachments?: VariationClaimAttachment[];
 }
 
 interface ContractClaim {
@@ -78,8 +88,12 @@ interface ContractClaim {
   costClaimed: number;
   costRecommended: number;
   costApproved: number;
+  dateContractorRequested?: string;
+  dateRecommended?: string;
+  dateApproved?: string;
   status: string;
   historyLog?: AuditLogEntry[];
+  attachments?: VariationClaimAttachment[];
 }
 
 interface VariationAndClaimViewProps {
@@ -90,6 +104,9 @@ interface VariationAndClaimViewProps {
 
 export default function VariationAndClaimView({ project, onProjectUpdate, currentUserObj }: VariationAndClaimViewProps) {
   const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.username === 'proj_1781786415663';
+  const isViewer = currentUserObj?.role === 'viewer';
+  const isDBB = (project.contractType || 'DBB').toUpperCase() === 'DBB';
+  const recommenderRoleLabel = isDBB ? 'Engineer' : "Employer's Representative";
 
   const isSawlaKako = useMemo(() => {
     const pName = (project.name || '').toLowerCase();
@@ -117,6 +134,8 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           costRequested: 34921580.56,
           costRecommended: 33880087.62,
           costApproved: 33880087.62,
+          dateContractorRequested: '2025-12-01',
+          dateRecommended: '2025-12-15',
           dateApproved: '2025-12-25',
           status: 'Approved',
           subcontractorActivity: 'Structure/Road',
@@ -149,6 +168,9 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           costClaimed: 0,
           costRecommended: 0,
           costApproved: 0,
+          dateContractorRequested: '2023-11-14',
+          dateRecommended: '2023-12-05',
+          dateApproved: '2023-12-18',
           status: 'Approved',
           historyLog: [
             { timestamp: '2023-11-14T09:00:00Z', actor: 'Ersido Abayneh', oldStatus: 'None', newStatus: 'Submitted', comment: 'Logged official Clause 20.1 claim notice' },
@@ -168,6 +190,9 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           costClaimed: 4850200.00,
           costRecommended: 0,
           costApproved: 0,
+          dateContractorRequested: '2024-02-10',
+          dateRecommended: '',
+          dateApproved: '',
           status: 'Draft',
           historyLog: [
             { timestamp: '2024-02-10T11:00:00Z', actor: 'Ersido Abayneh', oldStatus: 'None', newStatus: 'Draft', comment: 'Drafted import index escalations log' }
@@ -185,6 +210,9 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           costClaimed: 12450000.00,
           costRecommended: 10800000.00,
           costApproved: 0,
+          dateContractorRequested: '2024-06-01',
+          dateRecommended: '',
+          dateApproved: '',
           status: 'Submitted',
           historyLog: [
             { timestamp: '2024-05-18T14:00:00Z', actor: 'Ersido Abayneh', oldStatus: 'None', newStatus: 'Draft', comment: 'Drafted drawing delay logs' },
@@ -203,6 +231,9 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           costClaimed: 8540110.00,
           costRecommended: 8540110.00,
           costApproved: 8540110.00,
+          dateContractorRequested: '2024-08-15',
+          dateRecommended: '2024-08-30',
+          dateApproved: '',
           status: 'Certified',
           historyLog: [
             { timestamp: '2024-08-01T15:20:00Z', actor: 'Lead Consultant', oldStatus: 'None', newStatus: 'Draft', comment: 'Heavy washouts logged as force majeure' },
@@ -222,6 +253,9 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           costClaimed: 1500000.00,
           costRecommended: 0,
           costApproved: 0,
+          dateContractorRequested: '2024-09-12',
+          dateRecommended: '2024-09-20',
+          dateApproved: '',
           status: 'Rejected',
           historyLog: [
             { timestamp: '2024-09-05T10:00:00Z', actor: 'Lead Consultant', oldStatus: 'None', newStatus: 'Draft', comment: 'Optic line damage recorded' },
@@ -239,6 +273,7 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
   const [voFilter, setVoFilter] = useState('');
   const [claimFilter, setClaimFilter] = useState('');
   const [claimStageFilter, setClaimStageFilter] = useState<string>('All');
+  const [showMilestoneDates, setShowMilestoneDates] = useState<boolean>(true);
   
   // Pagination
   const [voPage, setVoPage] = useState(1);
@@ -258,6 +293,225 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
   // Selected item audit log viewer
   const [selectedAuditLog, setSelectedAuditLog] = useState<{ title: string; logs: AuditLogEntry[] } | null>(null);
 
+  // Reference Attachments modal & preview states
+  const [attachmentManagerTarget, setAttachmentManagerTarget] = useState<{ type: 'vo' | 'claim'; id: string } | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<VariationClaimAttachment | null>(null);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [isProcessingAttachment, setIsProcessingAttachment] = useState(false);
+
+  const getAttachmentKind = (att: VariationClaimAttachment) => {
+    const lowerName = (att.name || '').toLowerCase();
+    const mime = (att.fileType || '').toLowerCase();
+    const dataPrefix = (att.dataUrl || '').slice(0, 64).toLowerCase();
+    const isImage =
+      mime.startsWith('image/') ||
+      dataPrefix.startsWith('data:image/') ||
+      /\.(png|jpe?g|gif|webp|bmp|svg)$/.test(lowerName);
+    const isPdf =
+      mime === 'application/pdf' ||
+      dataPrefix.startsWith('data:application/pdf') ||
+      lowerName.endsWith('.pdf');
+    const isCsv = mime === 'text/csv' || lowerName.endsWith('.csv');
+    const isText =
+      isCsv ||
+      mime.startsWith('text/') ||
+      mime === 'application/json' ||
+      dataPrefix.startsWith('data:text/') ||
+      /\.(txt|csv|json|log|md|xml)$/.test(lowerName);
+    return { isImage, isPdf, isCsv, isText };
+  };
+
+  useEffect(() => {
+    if (!previewAttachment?.dataUrl) {
+      setPreviewBlobUrl(null);
+      return;
+    }
+
+    const { isPdf, isImage } = getAttachmentKind(previewAttachment);
+    const dataUrl = previewAttachment.dataUrl;
+    let objectUrl: string | null = null;
+
+    try {
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx !== -1 && dataUrl.startsWith('data:')) {
+        const header = dataUrl.slice(5, commaIdx);
+        const rawBody = dataUrl.slice(commaIdx + 1);
+        const headerMime = header.split(';')[0] || previewAttachment.fileType || 'application/octet-stream';
+        const effectiveMime = isPdf ? 'application/pdf' : headerMime;
+
+        let bytes: Uint8Array;
+        if (header.includes(';base64')) {
+          const binaryString = atob(rawBody);
+          bytes = new Uint8Array(binaryString.length);
+          for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+          }
+        } else {
+          const decoded = decodeURIComponent(rawBody);
+          bytes = new TextEncoder().encode(decoded);
+        }
+
+        if (isPdf || isImage) {
+          const blob = new Blob([bytes.buffer as ArrayBuffer], { type: effectiveMime });
+          objectUrl = URL.createObjectURL(blob);
+          setPreviewBlobUrl(objectUrl);
+        } else {
+          setPreviewBlobUrl(null);
+        }
+      } else {
+        setPreviewBlobUrl(null);
+      }
+    } catch {
+      setPreviewBlobUrl(null);
+    }
+
+    return () => {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [previewAttachment]);
+
+  const decodedPreviewText = useMemo(() => {
+    if (!previewAttachment?.dataUrl) return null;
+    const { isText } = getAttachmentKind(previewAttachment);
+    if (!isText) return null;
+
+    const dataUrl = previewAttachment.dataUrl;
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+
+    try {
+      const header = dataUrl.slice(5, commaIdx);
+      const rawBody = dataUrl.slice(commaIdx + 1);
+      if (header.includes(';base64')) {
+        const binaryString = atob(rawBody);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      }
+      return decodeURIComponent(rawBody);
+    } catch {
+      return null;
+    }
+  }, [previewAttachment]);
+
+  const renderInlinePreviewContent = (att: VariationClaimAttachment, heightClass = 'h-[420px]') => {
+    if (!att.dataUrl) {
+      return (
+        <div className="p-8 text-center space-y-2">
+          <FileText className="w-10 h-10 mx-auto text-slate-400" />
+          <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+            Preview unavailable from local cache
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            This attachment&apos;s binary data was compacted to stay within browser storage limits. Please re-attach the file to preview it inline.
+          </p>
+        </div>
+      );
+    }
+
+    const { isImage, isPdf, isCsv, isText } = getAttachmentKind(att);
+    const activeSrc = previewBlobUrl || att.dataUrl;
+
+    if (isImage) {
+      return (
+        <div className="flex items-center justify-center p-2 bg-slate-100/70 dark:bg-slate-950 rounded-xl">
+          <img
+            src={activeSrc}
+            alt={att.name}
+            className="max-w-full max-h-[420px] object-contain rounded-lg shadow-xs"
+          />
+        </div>
+      );
+    }
+
+    if (isPdf) {
+      return (
+        <div className="w-full">
+          <iframe
+            src={activeSrc}
+            title={att.name}
+            className={`w-full ${heightClass} rounded-xl bg-white border border-slate-200 dark:border-slate-700`}
+          />
+        </div>
+      );
+    }
+
+    if (isText && decodedPreviewText !== null) {
+      if (isCsv) {
+        const rows = decodedPreviewText
+          .split(/\r?\n/)
+          .filter((line) => line.trim().length > 0)
+          .slice(0, 120)
+          .map((line) => line.split(',').map((cell) => cell.replace(/^"|"$/g, '').trim()));
+        return (
+          <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <table className="w-full text-left border-collapse text-[11px]">
+              <tbody>
+                {rows.map((cells, rIdx) => (
+                  <tr
+                    key={rIdx}
+                    className={
+                      rIdx === 0
+                        ? 'bg-slate-100 dark:bg-slate-800 font-bold text-slate-800 dark:text-slate-100 sticky top-0'
+                        : 'border-t border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                    }
+                  >
+                    {cells.map((cell, cIdx) => (
+                      <td key={cIdx} className="px-2.5 py-1.5 whitespace-nowrap border-r border-slate-100 dark:border-slate-800 last:border-r-0">
+                        {cell}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+
+      return (
+        <pre className="w-full max-h-[420px] overflow-auto p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+          {decodedPreviewText}
+        </pre>
+      );
+    }
+
+    return (
+      <div className="p-8 text-center space-y-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+          <FileText className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate max-w-md mx-auto">
+            {att.name}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {att.size} · {att.fileType || 'Document'}
+            {att.uploadedBy ? ` · Uploaded by ${att.uploadedBy}` : ''}
+          </p>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+          Browsers support direct inline preview for PDF, images, and text/CSV files. Office files (.doc, .docx, .xls, .xlsx) cannot be rendered natively without downloading.
+        </p>
+        <div>
+          <a
+            href={att.dataUrl}
+            download={att.name}
+            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1.5 transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download File</span>
+          </a>
+        </div>
+      </div>
+    );
+  };
+
   // New VO Form state
   const [voNumber, setVoNumber] = useState<number>(initialVOs.length + 1);
   const [voReason, setVoReason] = useState('');
@@ -266,9 +520,12 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
   const [voCostRequested, setVoCostRequested] = useState<number>(0);
   const [voCostRecommended, setVoCostRecommended] = useState<number>(0);
   const [voCostApproved, setVoCostApproved] = useState<number>(0);
+  const [voDateContractorRequested, setVoDateContractorRequested] = useState('');
+  const [voDateRecommended, setVoDateRecommended] = useState('');
   const [voDateApproved, setVoDateApproved] = useState('');
   const [voStatus, setVoStatus] = useState<string>('Approved');
   const [voActivity, setVoActivity] = useState('Structure/Road');
+  const [voAttachments, setVoAttachments] = useState<VariationClaimAttachment[]>([]);
 
   // New Claim Form state
   const [claimNo, setClaimNo] = useState<string | number>(initialClaims.length + 1);
@@ -281,7 +538,11 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
   const [claimCostClaimed, setClaimCostClaimed] = useState<number>(0);
   const [claimCostRecommended, setClaimCostRecommended] = useState<number>(0);
   const [claimCostApproved, setClaimCostApproved] = useState<number>(0);
+  const [claimDateContractorRequested, setClaimDateContractorRequested] = useState('');
+  const [claimDateRecommended, setClaimDateRecommended] = useState('');
+  const [claimDateApproved, setClaimDateApproved] = useState('');
   const [claimStatus, setClaimStatus] = useState<string>('Approved');
+  const [claimAttachments, setClaimAttachments] = useState<VariationClaimAttachment[]>([]);
 
   // Look up stored variation and claim settings, or fallback to smart defaults per project
   const storedSettings = useMemo(() => (project as any).variationClaimSettings || {}, [project]);
@@ -431,8 +692,207 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     } as any, 'Variation Orders and Claims Updated');
   };
 
+  // Attachment File Reader & Compressor Helper (keeps cloud sync under Firestore 1 MiB document threshold)
+  const formatAttachmentSize = (bytes: number) => {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
+
+  const processAttachmentFile = (file: File): Promise<VariationClaimAttachment> => {
+    return new Promise((resolve, reject) => {
+      const uploaderName = currentUserObj?.fullName || currentUserObj?.name || currentUserObj?.username || currentUserObj?.email || 'User';
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error(`Unable to read "${file.name}".`));
+      reader.onload = () => {
+        const rawDataUrl = (reader.result as string) || '';
+        if (file.type.startsWith('image/')) {
+          const img = new Image();
+          img.onerror = () => {
+            if (rawDataUrl.length > 760_000) {
+              reject(new Error(`"${file.name}" exceeds the 550 KB attachment size limit.`));
+              return;
+            }
+            resolve({
+              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name: file.name,
+              size: formatAttachmentSize(file.size),
+              dataUrl: rawDataUrl,
+              fileType: file.type || 'image/jpeg',
+              uploadedAt: new Date().toISOString(),
+              uploadedBy: uploaderName
+            });
+          };
+          img.onload = () => {
+            try {
+              const maxWidth = 1400;
+              const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+              const targetW = Math.max(1, Math.round(img.width * scale));
+              const targetH = Math.max(1, Math.round(img.height * scale));
+              const canvas = document.createElement('canvas');
+              canvas.width = targetW;
+              canvas.height = targetH;
+              const ctx = canvas.getContext('2d');
+              const finalDataUrl = ctx ? (ctx.drawImage(img, 0, 0, targetW, targetH), canvas.toDataURL('image/jpeg', 0.78)) : rawDataUrl;
+              if (finalDataUrl.length > 760_000) {
+                reject(new Error(`"${file.name}" is still too large after compression. Please use a smaller file (under 550 KB).`));
+                return;
+              }
+              resolve({
+                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                name: file.name,
+                size: formatAttachmentSize(Math.round((finalDataUrl.length * 3) / 4)),
+                dataUrl: finalDataUrl,
+                fileType: 'image/jpeg',
+                uploadedAt: new Date().toISOString(),
+                uploadedBy: uploaderName
+              });
+            } catch {
+              resolve({
+                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                name: file.name,
+                size: formatAttachmentSize(file.size),
+                dataUrl: rawDataUrl,
+                fileType: file.type,
+                uploadedAt: new Date().toISOString(),
+                uploadedBy: uploaderName
+              });
+            }
+          };
+          img.src = rawDataUrl;
+        } else {
+          if (rawDataUrl.length > 760_000) {
+            reject(new Error(`"${file.name}" (${formatAttachmentSize(file.size)}) exceeds the 550 KB cloud sync limit per attachment.`));
+            return;
+          }
+          resolve({
+            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name,
+            size: formatAttachmentSize(file.size),
+            dataUrl: rawDataUrl,
+            fileType: file.type || 'application/octet-stream',
+            uploadedAt: new Date().toISOString(),
+            uploadedBy: uploaderName
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleOpenAttachmentManager = (
+    type: 'vo' | 'claim',
+    id: string,
+    initialAttachment?: VariationClaimAttachment | null
+  ) => {
+    setAttachmentError(null);
+    const list =
+      type === 'vo'
+        ? initialVOs.find((v) => v.id === id)?.attachments || []
+        : initialClaims.find((c) => c.id === id)?.attachments || [];
+    setPreviewAttachment(initialAttachment ?? list[0] ?? null);
+    setAttachmentManagerTarget({ type, id });
+  };
+
+  const handleDirectAttachmentUpload = async (
+    type: 'vo' | 'claim',
+    itemId: string,
+    fileList: FileList | File[]
+  ) => {
+    if (isViewer) return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setIsProcessingAttachment(true);
+    setAttachmentError(null);
+    try {
+      const processed: VariationClaimAttachment[] = [];
+      for (const file of files) {
+        const att = await processAttachmentFile(file);
+        processed.push(att);
+      }
+
+      if (type === 'vo') {
+        const updatedVOs = initialVOs.map((vo) =>
+          vo.id === itemId
+            ? { ...vo, attachments: [...(vo.attachments || []), ...processed] }
+            : vo
+        );
+        saveLists(updatedVOs, initialClaims);
+      } else {
+        const updatedClaims = initialClaims.map((c) =>
+          c.id === itemId
+            ? { ...c, attachments: [...(c.attachments || []), ...processed] }
+            : c
+        );
+        saveLists(initialVOs, updatedClaims);
+      }
+      if (processed.length > 0) {
+        setPreviewAttachment(processed[0]);
+      }
+      if (!attachmentManagerTarget) {
+        setAttachmentManagerTarget({ type, id: itemId });
+      }
+    } catch (err) {
+      setAttachmentError(err instanceof Error ? err.message : 'Failed to attach file.');
+      if (!attachmentManagerTarget) {
+        setAttachmentManagerTarget({ type, id: itemId });
+      }
+    } finally {
+      setIsProcessingAttachment(false);
+    }
+  };
+
+  const handleRemoveItemAttachment = (type: 'vo' | 'claim', itemId: string, attachmentId: string) => {
+    if (isViewer) return;
+    if (type === 'vo') {
+      const updatedVOs = initialVOs.map((vo) =>
+        vo.id === itemId
+          ? { ...vo, attachments: (vo.attachments || []).filter((a) => a.id !== attachmentId) }
+          : vo
+      );
+      saveLists(updatedVOs, initialClaims);
+    } else {
+      const updatedClaims = initialClaims.map((c) =>
+        c.id === itemId
+          ? { ...c, attachments: (c.attachments || []).filter((a) => a.id !== attachmentId) }
+          : c
+      );
+      saveLists(initialVOs, updatedClaims);
+    }
+    if (previewAttachment?.id === attachmentId) {
+      setPreviewAttachment(null);
+    }
+  };
+
+  const handleModalFormAttachmentUpload = async (
+    target: 'vo' | 'claim',
+    fileList: FileList | File[]
+  ) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setIsProcessingAttachment(true);
+    setAttachmentError(null);
+    try {
+      const processed: VariationClaimAttachment[] = [];
+      for (const file of files) {
+        const att = await processAttachmentFile(file);
+        processed.push(att);
+      }
+      if (target === 'vo') {
+        setVoAttachments((prev) => [...prev, ...processed]);
+      } else {
+        setClaimAttachments((prev) => [...prev, ...processed]);
+      }
+    } catch (err) {
+      setAttachmentError(err instanceof Error ? err.message : 'Failed to attach file.');
+    } finally {
+      setIsProcessingAttachment(false);
+    }
+  };
+
   // VO Add/Edit/Delete
   const handleAddVo = () => {
+    const todayStr = new Date().toISOString().split('T')[0];
     setEditingVo(null);
     setVoNumber(initialVOs.length + 1);
     setVoReason('');
@@ -441,9 +901,13 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     setVoCostRequested(0);
     setVoCostRecommended(0);
     setVoCostApproved(0);
-    setVoDateApproved(new Date().toISOString().split('T')[0]);
+    setVoDateContractorRequested(todayStr);
+    setVoDateRecommended('');
+    setVoDateApproved(todayStr);
     setVoStatus('Approved');
     setVoActivity('Structure/Road');
+    setVoAttachments([]);
+    setAttachmentError(null);
     setIsVoModalOpen(true);
   };
 
@@ -460,9 +924,13 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     setVoCostRequested(vo.costRequested);
     setVoCostRecommended(vo.costRecommended);
     setVoCostApproved(vo.costApproved);
-    setVoDateApproved(vo.dateApproved);
+    setVoDateContractorRequested(vo.dateContractorRequested || '');
+    setVoDateRecommended(vo.dateRecommended || '');
+    setVoDateApproved(vo.dateApproved || '');
     setVoStatus(vo.status);
     setVoActivity(vo.subcontractorActivity);
+    setVoAttachments(vo.attachments || []);
+    setAttachmentError(null);
     setIsVoModalOpen(true);
   };
 
@@ -498,10 +966,13 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
             costRequested: Number(voCostRequested),
             costRecommended: Number(voCostRecommended),
             costApproved: Number(voCostApproved),
+            dateContractorRequested: voDateContractorRequested,
+            dateRecommended: voDateRecommended,
             dateApproved: voDateApproved,
             status: voStatus,
             subcontractorActivity: voActivity,
-            historyLog: updatedHistory
+            historyLog: updatedHistory,
+            attachments: voAttachments
           };
         }
         return vo;
@@ -516,9 +987,12 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
         costRequested: Number(voCostRequested),
         costRecommended: Number(voCostRecommended),
         costApproved: Number(voCostApproved),
+        dateContractorRequested: voDateContractorRequested,
+        dateRecommended: voDateRecommended,
         dateApproved: voDateApproved,
         status: voStatus,
         subcontractorActivity: voActivity,
+        attachments: voAttachments,
         historyLog: [
           {
             timestamp,
@@ -550,9 +1024,10 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
 
   // Claims Add/Edit/Delete
   const handleAddClaim = () => {
+    const todayStr = new Date().toISOString().split('T')[0];
     setEditingClaim(null);
     setClaimNo(initialClaims.length + 1);
-    setClaimNoticeDate(new Date().toISOString().split('T')[0]);
+    setClaimNoticeDate(todayStr);
     setClaimClauseRef('');
     setClaimDesc('');
     setClaimEotRequested(0);
@@ -561,7 +1036,12 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     setClaimCostClaimed(0);
     setClaimCostRecommended(0);
     setClaimCostApproved(0);
+    setClaimDateContractorRequested(todayStr);
+    setClaimDateRecommended('');
+    setClaimDateApproved('');
     setClaimStatus('Approved');
+    setClaimAttachments([]);
+    setAttachmentError(null);
     setIsClaimModalOpen(true);
   };
 
@@ -581,7 +1061,12 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     setClaimCostClaimed(claim.costClaimed);
     setClaimCostRecommended(claim.costRecommended);
     setClaimCostApproved(claim.costApproved);
+    setClaimDateContractorRequested(claim.dateContractorRequested || claim.noticeDate || '');
+    setClaimDateRecommended(claim.dateRecommended || '');
+    setClaimDateApproved(claim.dateApproved || '');
     setClaimStatus(claim.status);
+    setClaimAttachments(claim.attachments || []);
+    setAttachmentError(null);
     setIsClaimModalOpen(true);
   };
 
@@ -620,8 +1105,12 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
             costClaimed: Number(claimCostClaimed),
             costRecommended: Number(claimCostRecommended),
             costApproved: Number(claimCostApproved),
+            dateContractorRequested: claimDateContractorRequested,
+            dateRecommended: claimDateRecommended,
+            dateApproved: claimDateApproved,
             status: claimStatus,
-            historyLog: updatedHistory
+            historyLog: updatedHistory,
+            attachments: claimAttachments
           };
         }
         return claim;
@@ -639,7 +1128,11 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
         costClaimed: Number(claimCostClaimed),
         costRecommended: Number(claimCostRecommended),
         costApproved: Number(claimCostApproved),
+        dateContractorRequested: claimDateContractorRequested,
+        dateRecommended: claimDateRecommended,
+        dateApproved: claimDateApproved,
         status: claimStatus,
+        attachments: claimAttachments,
         historyLog: [
           {
             timestamp,
@@ -870,13 +1363,32 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
             ))}
           </div>
 
-          <button
-            onClick={handleOpenStageConfig}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 border border-slate-200 dark:border-slate-750 transition duration-150 shadow-2xs"
-          >
-            <Settings2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span>⚙️ Configure Stages</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMilestoneDates((prev) => !prev)}
+              className={`px-3 py-1.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 border transition duration-150 shadow-2xs cursor-pointer ${
+                showMilestoneDates
+                  ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800/60 hover:bg-orange-100'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-750 hover:bg-slate-200'
+              }`}
+              title={`Toggle display of Contractor Requested, ${recommenderRoleLabel} Recommended, and Employer Approval dates`}
+            >
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <span>{showMilestoneDates ? 'Approval Dates: Shown' : 'Approval Dates: Hidden'}</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/70 text-[9px] font-bold">
+                {isDBB ? 'DBB: Engineer' : "DB: Employer's Rep."}
+              </span>
+            </button>
+
+            <button
+              onClick={handleOpenStageConfig}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 border border-slate-200 dark:border-slate-750 transition duration-150 shadow-2xs cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              <span>⚙️ Configure Stages</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -932,8 +1444,8 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
               </div>
 
               {/* Variation Orders Table */}
-              <div className="overflow-x-auto border border-slate-150 dark:border-slate-800/80 rounded-2xl shadow-2xs">
-                <table className="w-full text-left border-collapse min-w-[1600px]">
+              <div className="border border-slate-150 dark:border-slate-800/80 rounded-2xl shadow-2xs overflow-hidden">
+                <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <th className="py-3 px-4 w-[100px] min-w-[100px]">VO Number</th>
@@ -943,9 +1455,16 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       <th className="py-3 px-4 text-right min-w-[140px]">Cost Requested (Birr)</th>
                       <th className="py-3 px-4 text-right min-w-[150px]">Cost Recommended (Birr)</th>
                       <th className="py-3 px-4 text-right min-w-[140px]">Cost Approved (Birr)</th>
-                      <th className="py-3 px-4 text-center min-w-[120px]">Date Approved (ERA)</th>
+                      {showMilestoneDates && (
+                        <>
+                          <th className="py-3 px-3 text-center">Date Contractor Requested</th>
+                          <th className="py-3 px-3 text-center">Date {recommenderRoleLabel} Recommended</th>
+                          <th className="py-3 px-3 text-center">Employer&apos;s Approval Date</th>
+                        </>
+                      )}
                       <th className="py-3 px-4 text-center min-w-[100px]">Status</th>
                       <th className="py-3 px-4 min-w-[150px]">Subcontractor Activity</th>
+                      <th className="py-3 px-3 text-center">Attachments</th>
                       <th className="py-3 px-4 text-center min-w-[100px]">Actions</th>
                     </tr>
                   </thead>
@@ -954,7 +1473,20 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       paginatedVOs.map(vo => (
                         <tr key={vo.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20 transition text-[11px]">
                           <td className="py-3 px-4 font-extrabold text-slate-800 dark:text-slate-200 w-[100px] min-w-[100px]">
-                            VO-{vo.voNumber}
+                            <div className="flex flex-col gap-1">
+                              <span>VO-{vo.voNumber}</span>
+                              {(vo.attachments?.length || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentManager('vo', vo.id)}
+                                  className="inline-flex items-center gap-1 text-[9.5px] font-bold text-orange-700 dark:text-orange-300 hover:underline w-fit cursor-pointer"
+                                  title={`View ${vo.attachments!.length} reference attachment(s) for VO-${vo.voNumber}`}
+                                >
+                                  <Paperclip className="w-2.5 h-2.5 shrink-0" />
+                                  <span>{vo.attachments!.length} ref</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-300 min-w-[200px] max-w-[250px] whitespace-normal break-words leading-relaxed">
                             {vo.reasonForIssue}
@@ -974,9 +1506,19 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                           <td className="py-3 px-4 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 min-w-[140px]">
                             {formatNum(vo.costApproved)}
                           </td>
-                          <td className="py-3 px-4 text-center font-mono text-slate-600 dark:text-slate-400 min-w-[120px]">
-                            {vo.dateApproved}
-                          </td>
+                          {showMilestoneDates && (
+                            <>
+                              <td className="py-3 px-3 text-center font-mono text-slate-600 dark:text-slate-400">
+                                {vo.dateContractorRequested || '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono text-amber-700 dark:text-amber-300 font-semibold">
+                                {vo.dateRecommended || '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono text-emerald-700 dark:text-emerald-400 font-bold">
+                                {vo.dateApproved || '—'}
+                              </td>
+                            </>
+                          )}
                           <td className="py-3 px-4 text-center min-w-[100px]">
                             {(() => {
                               const badge = getBadgeStyle(vo.status);
@@ -989,6 +1531,53 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                           </td>
                           <td className="py-3 px-4 text-slate-600 dark:text-slate-400 min-w-[150px] whitespace-normal break-words">
                             {vo.subcontractorActivity}
+                          </td>
+                          <td className="py-3 px-2 text-center">
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              {(vo.attachments?.length || 0) > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentManager('vo', vo.id)}
+                                  className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-900/50 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800/60 text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                                  title={`Manage ${vo.attachments!.length} attachment(s) for VO-${vo.voNumber}`}
+                                >
+                                  <Paperclip className="w-3 h-3 shrink-0" />
+                                  <span>{vo.attachments!.length}</span>
+                                </button>
+                              ) : !isViewer ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentManager('vo', vo.id)}
+                                  className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-orange-50 dark:bg-slate-800/70 dark:hover:bg-orange-950/40 text-slate-600 hover:text-orange-700 dark:text-slate-300 dark:hover:text-orange-300 border border-slate-200 dark:border-slate-700 text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                                  title={`Add reference attachment for VO-${vo.voNumber}`}
+                                >
+                                  <Paperclip className="w-3 h-3 shrink-0" />
+                                  <span>Attach</span>
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-400">—</span>
+                              )}
+                              {!isViewer && (vo.attachments?.length || 0) > 0 && (
+                                <label
+                                  className="p-1 rounded-lg bg-slate-100 hover:bg-orange-100 dark:bg-slate-800 dark:hover:bg-orange-950/50 text-slate-600 hover:text-orange-700 dark:text-slate-300 transition cursor-pointer inline-flex items-center justify-center"
+                                  title={`Quick upload file to VO-${vo.voNumber}`}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <input
+                                    type="file"
+                                    multiple
+                                    accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      if (e.target.files) {
+                                        void handleDirectAttachmentUpload('vo', vo.id, e.target.files);
+                                      }
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-center min-w-[100px]">
                             <div className="flex items-center justify-center gap-1.5">
@@ -1021,7 +1610,7 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={11} className="py-6 text-center text-slate-400 dark:text-slate-500 font-bold">
+                        <td colSpan={showMilestoneDates ? 14 : 11} className="py-6 text-center text-slate-400 dark:text-slate-500 font-bold">
                           No Variation Orders matched your query. Click the "+" button to propose a new VO.
                         </td>
                       </tr>
@@ -1138,8 +1727,8 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
               </div>
 
               {/* Claims Table */}
-              <div className="overflow-x-auto border border-slate-150 dark:border-slate-800/80 rounded-2xl shadow-2xs">
-                <table className="w-full text-left border-collapse min-w-[1300px]">
+              <div className="border border-slate-150 dark:border-slate-800/80 rounded-2xl shadow-2xs overflow-hidden">
+                <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <th className="py-3 px-4 min-w-[100px]">Claim No</th>
@@ -1148,7 +1737,15 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       <th className="py-3 px-4 min-w-[280px] max-w-[380px]">Event Description</th>
                       <th className="py-3 px-4 text-right min-w-[150px]">EOT Days (Req/Rec/App)</th>
                       <th className="py-3 px-4 text-right min-w-[280px]">Cost Claimed (Birr) (Req/Rec/App)</th>
+                      {showMilestoneDates && (
+                        <>
+                          <th className="py-3 px-3 text-center">Date Contractor Requested</th>
+                          <th className="py-3 px-3 text-center">Date {recommenderRoleLabel} Recommended</th>
+                          <th className="py-3 px-3 text-center">Employer&apos;s Approval Date</th>
+                        </>
+                      )}
                       <th className="py-3 px-4 text-center min-w-[110px]">Status</th>
+                      <th className="py-3 px-3 text-center">Attachments</th>
                       <th className="py-3 px-4 text-center min-w-[100px]">Actions</th>
                     </tr>
                   </thead>
@@ -1157,7 +1754,20 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       paginatedClaims.map(claim => (
                         <tr key={claim.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20 transition text-[11px]">
                           <td className="py-3 px-4 font-extrabold text-slate-800 dark:text-slate-200 min-w-[100px]">
-                            CLM-{claim.claimNo}
+                            <div className="flex flex-col gap-1">
+                              <span>CLM-{claim.claimNo}</span>
+                              {(claim.attachments?.length || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentManager('claim', claim.id)}
+                                  className="inline-flex items-center gap-1 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline w-fit cursor-pointer"
+                                  title={`View ${claim.attachments!.length} reference attachment(s) for CLM-${claim.claimNo}`}
+                                >
+                                  <Paperclip className="w-2.5 h-2.5 shrink-0" />
+                                  <span>{claim.attachments!.length} ref</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400 min-w-[110px]">
                             {claim.noticeDate}
@@ -1182,6 +1792,19 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                             <span className="text-slate-300 dark:text-slate-700 mx-1">/</span>
                             <span className="text-emerald-600 font-extrabold" title="Approved">{formatNum(claim.costApproved)}</span>
                           </td>
+                          {showMilestoneDates && (
+                            <>
+                              <td className="py-3 px-3 text-center font-mono text-slate-600 dark:text-slate-400">
+                                {claim.dateContractorRequested || '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono text-amber-700 dark:text-amber-300 font-semibold">
+                                {claim.dateRecommended || '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono text-emerald-700 dark:text-emerald-400 font-bold">
+                                {claim.dateApproved || '—'}
+                              </td>
+                            </>
+                          )}
                           <td className="py-3 px-4 text-center min-w-[110px]">
                             {(() => {
                               const badge = getBadgeStyle(claim.status);
@@ -1191,6 +1814,53 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                                 </span>
                               );
                             })()}
+                          </td>
+                          <td className="py-3 px-2 text-center">
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              {(claim.attachments?.length || 0) > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentManager('claim', claim.id)}
+                                  className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                                  title={`Manage ${claim.attachments!.length} attachment(s) for CLM-${claim.claimNo}`}
+                                >
+                                  <Paperclip className="w-3 h-3 shrink-0" />
+                                  <span>{claim.attachments!.length}</span>
+                                </button>
+                              ) : !isViewer ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentManager('claim', claim.id)}
+                                  className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-indigo-50 dark:bg-slate-800/70 dark:hover:bg-indigo-950/40 text-slate-600 hover:text-indigo-700 dark:text-slate-300 dark:hover:text-indigo-300 border border-slate-200 dark:border-slate-700 text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                                  title={`Add reference attachment for CLM-${claim.claimNo}`}
+                                >
+                                  <Paperclip className="w-3 h-3 shrink-0" />
+                                  <span>Attach</span>
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-400">—</span>
+                              )}
+                              {!isViewer && (claim.attachments?.length || 0) > 0 && (
+                                <label
+                                  className="p-1 rounded-lg bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-950/50 text-slate-600 hover:text-indigo-700 dark:text-slate-300 transition cursor-pointer inline-flex items-center justify-center"
+                                  title={`Quick upload file to CLM-${claim.claimNo}`}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <input
+                                    type="file"
+                                    multiple
+                                    accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      if (e.target.files) {
+                                        void handleDirectAttachmentUpload('claim', claim.id, e.target.files);
+                                      }
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-center min-w-[100px]">
                             <div className="flex items-center justify-center gap-1.5">
@@ -1223,7 +1893,7 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={8} className="py-6 text-center text-slate-400 dark:text-slate-500 font-bold">
+                        <td colSpan={showMilestoneDates ? 12 : 9} className="py-6 text-center text-slate-400 dark:text-slate-500 font-bold">
                           No claims matched your search. Click "Log Claim / Notice" to log a new claim event.
                         </td>
                       </tr>
@@ -1411,31 +2081,142 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Date Approved (ERA)</label>
-                  <input
-                    type="date"
-                    required
-                    value={voDateApproved}
-                    onChange={(e) => setVoDateApproved(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-3 outline-none font-mono text-xs"
-                  />
+              {/* Submission, Recommendation & Approval Milestone Dates */}
+              <div className="bg-orange-50/40 dark:bg-orange-950/15 border border-orange-200/70 dark:border-orange-900/40 rounded-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-orange-800 dark:text-orange-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Milestone &amp; Approval Dates</span>
+                  </span>
+                  <span className="text-[9px] font-bold text-slate-500 dark:text-slate-400">
+                    {isDBB ? 'DBB (Engineer)' : "DB (Employer's Representative)"}
+                  </span>
                 </div>
-                <div>
-                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Approval Status</label>
-                  <select
-                    value={voStatus}
-                    onChange={(e: any) => setVoStatus(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-3 outline-none text-xs font-bold"
-                  >
-                    {workflowStages.map(stage => (
-                      <option key={stage.id} value={stage.id}>
-                        {stage.label}
-                      </option>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[9px] font-black text-slate-500 uppercase tracking-wider mb-1">
+                      Date Contractor Requested
+                    </label>
+                    <input
+                      type="date"
+                      value={voDateContractorRequested}
+                      onChange={(e) => setVoDateContractorRequested(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-2 outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-black text-amber-700 dark:text-amber-400 uppercase tracking-wider mb-1">
+                      Date {recommenderRoleLabel} Recommended
+                    </label>
+                    <input
+                      type="date"
+                      value={voDateRecommended}
+                      onChange={(e) => setVoDateRecommended(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-2 outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-black text-emerald-700 dark:text-emerald-400 uppercase tracking-wider mb-1">
+                      Employer&apos;s Approval Date
+                    </label>
+                    <input
+                      type="date"
+                      value={voDateApproved}
+                      onChange={(e) => setVoDateApproved(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-2 outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Approval Status</label>
+                <select
+                  value={voStatus}
+                  onChange={(e: any) => setVoStatus(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-3 outline-none text-xs font-bold"
+                >
+                  {workflowStages.map(stage => (
+                    <option key={stage.id} value={stage.id}>
+                      {stage.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* VO Reference Attachments inside Modal */}
+              <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-orange-500" />
+                    <span>Reference Attachments (VO-{voNumber})</span>
+                  </span>
+                  <label className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800/60 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition">
+                    <Upload className="w-3 h-3" />
+                    <span>Add File</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) void handleModalFormAttachmentUpload('vo', e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                {attachmentError && (
+                  <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">{attachmentError}</p>
+                )}
+                {voAttachments.length > 0 ? (
+                  <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                    {voAttachments.map((att) => (
+                      <div
+                        key={att.id}
+                        onClick={() => setPreviewAttachment(att)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPreviewAttachment(att);
+                          }
+                        }}
+                        className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-orange-50/40 dark:hover:bg-orange-950/20 rounded-lg px-2.5 py-1.5 text-[10.5px] cursor-pointer transition group"
+                        title={`Click to preview ${att.name}`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate font-semibold text-slate-700 dark:text-slate-200 group-hover:text-orange-700 dark:group-hover:text-orange-300">
+                            {att.name}
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 shrink-0">({att.size})</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-orange-600 dark:text-orange-400">
+                            <Eye className="w-3 h-3" />
+                            <span>Preview</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setVoAttachments((prev) => prev.filter((a) => a.id !== att.id));
+                              if (previewAttachment?.id === att.id) setPreviewAttachment(null);
+                            }}
+                            className="text-slate-400 hover:text-rose-600 transition cursor-pointer shrink-0 p-0.5"
+                            title="Remove attachment"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
                     ))}
-                  </select>
-                </div>
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-slate-400">No files attached yet. Attach signed VO approvals, letters, or BOQ schedules.</p>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -1612,6 +2393,129 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                 </div>
               </div>
 
+              {/* Claim Submission, Recommendation & Approval Milestone Dates */}
+              <div className="bg-blue-50/40 dark:bg-blue-950/15 border border-blue-200/70 dark:border-blue-900/40 rounded-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-blue-800 dark:text-blue-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Milestone &amp; Approval Dates</span>
+                  </span>
+                  <span className="text-[9px] font-bold text-slate-500 dark:text-slate-400">
+                    {isDBB ? 'DBB (Engineer)' : "DB (Employer's Representative)"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[9px] font-black text-slate-500 uppercase tracking-wider mb-1">
+                      Date Contractor Requested
+                    </label>
+                    <input
+                      type="date"
+                      value={claimDateContractorRequested}
+                      onChange={(e) => setClaimDateContractorRequested(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-2 outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-black text-amber-700 dark:text-amber-400 uppercase tracking-wider mb-1">
+                      Date {recommenderRoleLabel} Recommended
+                    </label>
+                    <input
+                      type="date"
+                      value={claimDateRecommended}
+                      onChange={(e) => setClaimDateRecommended(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-2 outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-black text-emerald-700 dark:text-emerald-400 uppercase tracking-wider mb-1">
+                      Employer&apos;s Approval Date
+                    </label>
+                    <input
+                      type="date"
+                      value={claimDateApproved}
+                      onChange={(e) => setClaimDateApproved(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-2 outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Claim Reference Attachments inside Modal */}
+              <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>Reference Attachments (CLM-{claimNo})</span>
+                  </span>
+                  <label className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition">
+                    <Upload className="w-3 h-3" />
+                    <span>Add File</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) void handleModalFormAttachmentUpload('claim', e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                {attachmentError && (
+                  <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">{attachmentError}</p>
+                )}
+                {claimAttachments.length > 0 ? (
+                  <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                    {claimAttachments.map((att) => (
+                      <div
+                        key={att.id}
+                        onClick={() => setPreviewAttachment(att)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPreviewAttachment(att);
+                          }
+                        }}
+                        className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 rounded-lg px-2.5 py-1.5 text-[10.5px] cursor-pointer transition group"
+                        title={`Click to preview ${att.name}`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate font-semibold text-slate-700 dark:text-slate-200 group-hover:text-indigo-700 dark:group-hover:text-indigo-300">
+                            {att.name}
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 shrink-0">({att.size})</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400">
+                            <Eye className="w-3 h-3" />
+                            <span>Preview</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setClaimAttachments((prev) => prev.filter((a) => a.id !== att.id));
+                              if (previewAttachment?.id === att.id) setPreviewAttachment(null);
+                            }}
+                            className="text-slate-400 hover:text-rose-600 transition cursor-pointer shrink-0 p-0.5"
+                            title="Remove attachment"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-slate-400">No files attached yet. Attach Clause 20.1 notices, Engineer determinations, or supporting records.</p>
+                )}
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1782,6 +2686,319 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                   Close Log Trail
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Reference Attachments & Preview Modal for VO Number / Claim Number */}
+      {attachmentManagerTarget && (() => {
+        const targetVo = attachmentManagerTarget.type === 'vo'
+          ? initialVOs.find((v) => v.id === attachmentManagerTarget.id)
+          : undefined;
+        const targetClaim = attachmentManagerTarget.type === 'claim'
+          ? initialClaims.find((c) => c.id === attachmentManagerTarget.id)
+          : undefined;
+        const targetItem = targetVo || targetClaim;
+        if (!targetItem) return null;
+
+        const isVo = attachmentManagerTarget.type === 'vo';
+        const refLabel = isVo
+          ? `Variation Order VO-${(targetItem as VariationOrder).voNumber}`
+          : `Contract Claim CLM-${(targetItem as ContractClaim).claimNo}`;
+        const refSubtitle = isVo
+          ? (targetItem as VariationOrder).reasonForIssue || (targetItem as VariationOrder).description
+          : `${(targetItem as ContractClaim).clauseRef} — ${(targetItem as ContractClaim).eventDescription}`;
+        const attachments = targetItem.attachments || [];
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto">
+            <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full shadow-2xl overflow-hidden my-6 transition-all ${previewAttachment ? 'max-w-5xl' : 'max-w-3xl'}`}>
+              <div className={`text-white p-4 sm:p-5 flex items-center justify-between gap-3 ${isVo ? 'bg-gradient-to-r from-orange-500 to-amber-500' : 'bg-gradient-to-r from-indigo-600 to-blue-600'}`}>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold flex items-center gap-2">
+                    <Paperclip className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{refLabel} — Reference Attachments</span>
+                  </h3>
+                  <p className="text-[10px] text-white/85 mt-0.5 truncate">{refSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachmentManagerTarget(null);
+                    setPreviewAttachment(null);
+                    setAttachmentError(null);
+                  }}
+                  className="text-white hover:opacity-85 cursor-pointer shrink-0"
+                  title="Close Attachments"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+                {/* Inline Preview Pane (Rendered immediately above/beside list when any attachment is clicked) */}
+                {previewAttachment && (
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden bg-slate-50 dark:bg-slate-950 shadow-xs">
+                    <div className="px-3.5 py-2.5 bg-slate-200/70 dark:bg-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      <span className="truncate flex items-center gap-1.5 min-w-0">
+                        <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span className="truncate">Preview: {previewAttachment.name}</span>
+                        <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400 shrink-0">
+                          ({previewAttachment.size})
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {previewAttachment.dataUrl && (
+                          <a
+                            href={previewAttachment.dataUrl}
+                            download={previewAttachment.name}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 transition"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Download</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setPreviewAttachment(null)}
+                          className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-300/50 dark:hover:bg-slate-700/60 cursor-pointer transition"
+                          title="Close Preview"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="p-2.5">
+                      {renderInlinePreviewContent(previewAttachment)}
+                    </div>
+                  </div>
+                )}
+
+                {/* Upload Zone */}
+                {!isViewer && (
+                  <label
+                    onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.dataTransfer.files?.length) {
+                        void handleDirectAttachmentUpload(attachmentManagerTarget.type, attachmentManagerTarget.id, e.dataTransfer.files);
+                      }
+                    }}
+                    className={`flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl border-2 border-dashed transition cursor-pointer ${
+                      isVo
+                        ? 'border-orange-300/80 dark:border-orange-800/70 bg-orange-50/40 dark:bg-orange-950/20 hover:bg-orange-50 dark:hover:bg-orange-950/30'
+                        : 'border-indigo-300/80 dark:border-indigo-800/70 bg-indigo-50/40 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/30'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isVo ? 'bg-orange-100 text-orange-600 dark:bg-orange-900/50 dark:text-orange-300' : 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/50 dark:text-indigo-300'}`}>
+                        <Upload className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          {isProcessingAttachment ? 'Uploading & compressing attachment...' : `Attach files to ${refLabel}`}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Click to browse or drag &amp; drop PDFs, images, letters, or spreadsheets (up to 550 KB per document).
+                        </p>
+                      </div>
+                    </div>
+                    <span className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider text-white shrink-0 ${isVo ? 'bg-orange-500' : 'bg-indigo-600'}`}>
+                      Select Files
+                    </span>
+                    <input
+                      type="file"
+                      multiple
+                      disabled={isProcessingAttachment}
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) {
+                          void handleDirectAttachmentUpload(attachmentManagerTarget.type, attachmentManagerTarget.id, e.target.files);
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                )}
+
+                {attachmentError && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-[11px] font-semibold flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{attachmentError}</span>
+                    </span>
+                    <button type="button" onClick={() => setAttachmentError(null)} className="text-rose-500 hover:text-rose-700 cursor-pointer">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Attached Files List */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Attached Documents ({attachments.length}) — Click any file to preview
+                    </span>
+                  </div>
+
+                  {attachments.length > 0 ? (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                      {attachments.map((att) => {
+                        const { isImage } = getAttachmentKind(att);
+                        const isSelectedPreview = previewAttachment?.id === att.id;
+
+                        return (
+                          <div
+                            key={att.id}
+                            onClick={() => setPreviewAttachment(isSelectedPreview ? null : att)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPreviewAttachment(isSelectedPreview ? null : att);
+                              }
+                            }}
+                            className={`p-3 flex flex-wrap items-center justify-between gap-2 transition cursor-pointer ${
+                              isSelectedPreview
+                                ? 'bg-blue-50/80 dark:bg-blue-950/35 ring-1 ring-inset ring-blue-300/70 dark:ring-blue-700/60'
+                                : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                            }`}
+                            title={`Click to preview ${att.name}`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${isImage ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400'}`}>
+                                {isImage ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate" title={att.name}>
+                                  {att.name}
+                                </p>
+                                <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  {att.size} · {new Date(att.uploadedAt).toLocaleDateString()}
+                                  {att.uploadedBy ? ` · by ${att.uploadedBy}` : ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPreviewAttachment(isSelectedPreview ? null : att);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer ${
+                                  isSelectedPreview
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-blue-950/40'
+                                }`}
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>{isSelectedPreview ? 'Hide Preview' : 'Preview'}</span>
+                              </button>
+                              {att.dataUrl && (
+                                <a
+                                  href={att.dataUrl}
+                                  download={att.name}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Download</span>
+                                </a>
+                              )}
+                              {!isViewer && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRemoveItemAttachment(attachmentManagerTarget.type, attachmentManagerTarget.id, att.id);
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer"
+                                  title="Remove attachment"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-6 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 text-slate-400 dark:text-slate-500 text-xs font-semibold">
+                      No reference attachments stored for {refLabel} yet.
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachmentManagerTarget(null);
+                      setPreviewAttachment(null);
+                      setAttachmentError(null);
+                    }}
+                    className="px-5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-extrabold uppercase tracking-wider text-[10px] rounded-xl transition cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 6. Standalone Attachment Lightbox Preview (when clicked from VO/Claim Add/Edit modals) */}
+      {previewAttachment && !attachmentManagerTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto"
+          onClick={() => setPreviewAttachment(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-4xl w-full shadow-2xl overflow-hidden my-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="min-w-0 flex items-center gap-2">
+                <Eye className="w-4 h-4 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold truncate">{previewAttachment.name}</p>
+                  <p className="text-[10px] text-slate-300">
+                    {previewAttachment.size}
+                    {previewAttachment.uploadedBy ? ` · by ${previewAttachment.uploadedBy}` : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {previewAttachment.dataUrl && (
+                  <a
+                    href={previewAttachment.dataUrl}
+                    download={previewAttachment.name}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewAttachment(null)}
+                  className="p-1.5 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer transition"
+                  title="Close Preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 max-h-[78vh] overflow-y-auto bg-slate-50 dark:bg-slate-950">
+              {renderInlinePreviewContent(previewAttachment, 'h-[520px]')}
             </div>
           </div>
         </div>

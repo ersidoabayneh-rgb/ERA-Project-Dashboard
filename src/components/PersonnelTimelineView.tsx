@@ -518,12 +518,12 @@ export default function PersonnelTimelineView({
         </div>
 
         {/* The Scrollable Gantt/Timeline Grid */}
-        <div className="overflow-x-auto">
-          <div className="min-w-[850px]">
+        <div className="overflow-x-hidden">
+          <div className="w-full">
             {/* Timeline Column Headers Row */}
             <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-800/60 sticky top-0 z-20">
-              {/* Left Column: Personnel Identity (Fixed 320px) */}
-              <div className="w-80 flex-shrink-0 p-3 text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider border-r border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              {/* Left Column: Personnel Identity */}
+              <div className="w-44 md:w-60 flex-shrink-0 p-3 text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider border-r border-slate-200 dark:border-slate-700 flex items-center justify-between">
                 <span>Assigned Staff & Specific Position</span>
                 <span className="text-[10px] text-slate-400 lowercase font-normal">({filteredPersonnel.length} shown)</span>
               </div>
@@ -597,8 +597,8 @@ export default function PersonnelTimelineView({
                           key={person.id ? `${person.id}_${groupIdx}_${personIdx}` : `pers_${groupIdx}_${personIdx}`}
                           className="flex items-center hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition group"
                         >
-                          {/* Left Details Card (320px) */}
-                          <div className="w-80 flex-shrink-0 p-3.5 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-center space-y-1">
+                          {/* Left Details Card */}
+                          <div className="w-44 md:w-60 flex-shrink-0 p-3 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-center space-y-1">
                             <div className="flex items-center justify-between gap-1.5">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 {isActive ? (

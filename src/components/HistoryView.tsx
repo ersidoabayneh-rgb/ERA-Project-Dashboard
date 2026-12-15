@@ -5004,7 +5004,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
                   {unpaidIpcsDetails.length > 0 ? (
                     <div className="border border-slate-100 dark:border-slate-800/80 rounded-lg overflow-hidden bg-white/60 dark:bg-slate-900/30">
                       <div className="overflow-x-auto">
-                        <table className="w-full text-[10px] border-collapse min-w-[480px]">
+                        <table className="w-full text-[10px] border-collapse">
                           <thead>
                             <tr className="bg-slate-50/80 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/80 font-bold">
                               <th className="p-1.5 text-left">IPC No</th>

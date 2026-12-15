@@ -638,15 +638,15 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
       )}
 
       {/* 4 Stacked EFY Plan Tables matching reference format */}
-      <div className="p-3.5 space-y-4 overflow-x-auto">
+      <div className="p-3.5 space-y-4">
         {EFY_PLAN_BLOCKS.map(block => (
-          <div key={block.id} className="min-w-[880px]">
+          <div key={block.id} className="w-full">
             <table className="w-full border-collapse text-xs text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-900/70">
                   <th
                     rowSpan={2}
-                    className="w-44 min-w-[165px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     aria-label={`${selectedEfyYear} ${block.titleSuffix} row labels`}
                   />
                   <th
@@ -658,7 +658,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                   <th
                     rowSpan={2}
                     title={`Sum of the 12 months (${monthHeaders[0]} – ${monthHeaders[11]}) for ${selectedEfyYear} EFY only`}
-                    className="w-28 min-w-[104px] py-1 px-2 text-center font-semibold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70"
+                    className="py-1 px-2 text-center font-semibold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70"
                   >
                     {selectedEfyYear} EFY Sum (Km)
                   </th>
@@ -667,7 +667,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                   {monthHeaders.map(mLabel => (
                     <th
                       key={`${block.id}-${mLabel}`}
-                      className="py-1 px-1 text-center font-medium text-[11px] text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 w-[5.5%] min-w-[54px] tabular-nums"
+                      className="py-1 px-1 text-center font-medium text-[11px] text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 tabular-nums"
                     >
                       {mLabel}
                     </th>
@@ -692,7 +692,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
                     >
                       <th
                         scope="row"
-                        className={`py-1 px-2.5 text-left font-medium text-[11px] border border-slate-300 dark:border-slate-700 whitespace-nowrap ${
+                        className={`py-1 px-2 text-left font-medium text-[11px] border border-slate-300 dark:border-slate-700 ${
                           isActualPhysicalRow
                             ? 'bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 font-semibold'
                             : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'

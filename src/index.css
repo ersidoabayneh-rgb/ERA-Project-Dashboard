@@ -84,6 +84,12 @@
   border-color: var(--border-subtle) !important;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 body {
   background-color: var(--bg-app);
   color: var(--text-main);
@@ -138,6 +144,7 @@ input.locked-bold-field-accent:disabled {
 .table-fixed-report {
   width: 100% !important;
   max-width: 100% !important;
+  min-width: 0 !important;
   border-collapse: collapse !important;
   table-layout: fixed !important;
   box-sizing: border-box !important;
@@ -242,6 +249,82 @@ td.col-firm,
 .col-w-md { width: 24% !important; max-width: 24% !important; }
 .col-w-lg { width: 34% !important; max-width: 34% !important; }
 .col-w-xl { width: 48% !important; max-width: 48% !important; }
+
+@media screen {
+  /* Fit every page display horizontally without horizontal scrollbars */
+  .fit-page-horizontal .overflow-x-auto,
+  .fit-page-horizontal .overflow-auto {
+    overflow-x: hidden !important;
+    max-width: 100% !important;
+  }
+
+  .fit-page-horizontal .flex.overflow-x-auto {
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+  }
+
+  .fit-page-horizontal table {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  .fit-page-horizontal table th,
+  .fit-page-horizontal table td {
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    word-break: normal !important;
+  }
+
+  .fit-page-horizontal table .whitespace-nowrap,
+  .fit-page-horizontal table .w-max,
+  .fit-page-horizontal table .min-w-max {
+    white-space: normal !important;
+    width: auto !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .fit-page-horizontal table td input:not([type="checkbox"]):not([type="radio"]),
+  .fit-page-horizontal table td select,
+  .fit-page-horizontal table td textarea {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .fit-page-horizontal table td select {
+    width: 100% !important;
+    text-overflow: ellipsis !important;
+  }
+
+  /* Dense multi-column tables (8+ columns) stay strictly within 100% width */
+  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) {
+    table-layout: fixed !important;
+  }
+
+  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) th,
+  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) td {
+    padding: 0.35rem 0.25rem !important;
+    font-size: 10.5px !important;
+    line-height: 1.25 !important;
+  }
+
+  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) tr > th:not(.w-8):not(.w-10):not(.w-12):not(.w-14):not(.w-16):not(.col-engineer):not(.col-contractor):not(.col-firm):not([data-col="engineer"]):not([data-col="contractor"]):not([data-col="firm"]):not([class*="col-w-"]),
+  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) tr > td:not(.w-8):not(.w-10):not(.w-12):not(.w-14):not(.w-16):not(.col-engineer):not(.col-contractor):not(.col-firm):not([data-col="engineer"]):not([data-col="contractor"]):not([data-col="firm"]):not([class*="col-w-"]) {
+    width: auto !important;
+  }
+
+  .fit-page-horizontal table:has(tr > th:nth-child(13), tr > td:nth-child(13)) th,
+  .fit-page-horizontal table:has(tr > th:nth-child(13), tr > td:nth-child(13)) td {
+    padding: 0.25rem 0.15rem !important;
+    font-size: 9.5px !important;
+    line-height: 1.2 !important;
+  }
+}
 
 @media print {
   /* Ensure all typography uses Times New Roman with normal spacing */

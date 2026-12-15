@@ -1745,8 +1745,8 @@ export default function ProjectsPage({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 p-3 sm:p-4 md:p-5 transition-colors duration-300">
-      <div className="max-w-7xl 2xl:max-w-[1560px] mx-auto space-y-2.5 sm:space-y-3">
+    <div className="min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 p-3 sm:p-4 md:p-5 transition-colors duration-300">
+      <div className="max-w-[1680px] mx-auto space-y-2.5 sm:space-y-3">
         
         {/* Header/Controls */}
         <header className="flex flex-col md:flex-row md:items-center md:justify-between bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-3.5 sm:p-4 rounded-2xl shadow-sm gap-3">

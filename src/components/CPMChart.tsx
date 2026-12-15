@@ -417,12 +417,12 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
             <div className="border border-slate-150 dark:border-slate-750 rounded-xl overflow-hidden shadow-2xs">
               <div className="overflow-x-auto select-none">
                 <div 
-                  className="min-w-[900px] divide-y divide-slate-100 dark:divide-slate-750"
-                  style={{ width: `${100 * zoomScale}%` }}
+                  className="w-full divide-y divide-slate-100 dark:divide-slate-750"
+                  style={{ width: zoomScale > 1 ? `${100 * zoomScale}%` : '100%' }}
                 >
                   {/* Timeline Day Metrics Header */}
                   <div className="flex items-center bg-slate-50 dark:bg-slate-900 border-b border-slate-150 dark:border-slate-750">
-                    <div className="w-80 p-3 border-r border-slate-150 dark:border-slate-750 text-[10px] font-bold text-slate-400 uppercase tracking-widest bg-slate-100/50 dark:bg-slate-900 flex justify-between items-center">
+                    <div className="w-44 md:w-64 shrink-0 p-3 border-r border-slate-150 dark:border-slate-750 text-[10px] font-bold text-slate-400 uppercase tracking-widest bg-slate-100/50 dark:bg-slate-900 flex justify-between items-center">
                       <span>Schedule Activity & Date Bounds</span>
                       <span>Dur</span>
                     </div>
@@ -480,7 +480,7 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                           onMouseLeave={() => setHoveredActivityId(null)}
                         >
                           {/* Activity Description & Meta Info Left Column */}
-                          <div className="w-80 p-2.5 border-r border-slate-150 dark:border-slate-750 flex items-center justify-between gap-2 shrink-0 bg-white/50 dark:bg-slate-850/50">
+                          <div className="w-44 md:w-64 p-2.5 border-r border-slate-150 dark:border-slate-750 flex items-center justify-between gap-2 shrink-0 bg-white/50 dark:bg-slate-850/50">
                             <div className="flex items-start gap-2 truncate flex-1">
                               {/* Glowing ID tag */}
                               <span className={`w-7 h-7 items-center justify-center flex font-black font-mono text-[10px] rounded-lg tracking-tight shadow-3xs shrink-0 mt-0.5 ${
@@ -703,10 +703,10 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
             </div>
 
             {/* Grid Network level streams */}
-            <div className="overflow-x-auto p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-slate-150 dark:border-slate-750">
-              <div className="min-w-[950px] flex gap-12 py-4 px-2 items-start justify-between relative">
+            <div className="p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-slate-150 dark:border-slate-750">
+              <div className="w-full flex flex-wrap gap-6 py-4 px-2 items-start justify-between relative">
                 {networkLevels.map((lvl) => (
-                  <div key={lvl.level} className="flex-1 flex flex-col gap-6 relative items-center">
+                  <div key={lvl.level} className="flex-1 min-w-[180px] flex flex-col gap-6 relative items-center">
                     {/* Level Column Identifier Stream Header */}
                     <div className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 mb-2 shadow-3xs">
                       Dependency Level {lvl.level}

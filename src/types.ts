@@ -698,6 +698,16 @@ export const ETHIOPIAN_REGIONAL_STATES = [
 
 export type EthiopianRegionalState = typeof ETHIOPIAN_REGIONAL_STATES[number];
 
+export interface VariationClaimAttachment {
+  id: string;
+  name: string;
+  size: string;
+  dataUrl: string;
+  fileType: string;
+  uploadedAt: string;
+  uploadedBy?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -796,6 +806,8 @@ export interface Project {
   supervisionConsultant?: SupervisionConsultantInfo;
   approvedClaimsCostSum?: number;
   variationClaimSettings?: any;
+  variationOrdersList?: any[];
+  contractClaimsList?: any[];
   segmentNotes?: Record<string, {
     notes?: string;
     structures?: string;

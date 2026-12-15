@@ -4297,7 +4297,7 @@ let isBatchSyncRunning = false;
   };
 
   return (
-    <div className={`min-h-screen overflow-x-hidden text-slate-800 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300 relative ${themeSettings.wallpaper ? 'bg-slate-50/75 dark:bg-slate-900/80 backdrop-blur-xs' : 'bg-slate-50/50 dark:bg-slate-900/60'} pb-12`}>
+    <div className={`min-h-screen overflow-x-hidden fit-page-horizontal text-slate-800 dark:text-slate-100 flex flex-col font-sans transition-colors duration-300 relative ${themeSettings.wallpaper ? 'bg-slate-50/75 dark:bg-slate-900/80 backdrop-blur-xs' : 'bg-slate-50/50 dark:bg-slate-900/60'} pb-12`}>
       
       {/* Dynamic Style Injection for Theme Settings & custom color overrides */}
       {(() => {
@@ -4566,7 +4566,7 @@ let isBatchSyncRunning = false;
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="flex-grow max-w-[1440px] mx-auto p-3 md:p-5 w-full space-y-3 sm:space-y-4 relative z-10"
+            className="flex-grow max-w-[1680px] mx-auto p-3 md:p-5 w-full space-y-3 sm:space-y-4 relative z-10"
           >
             {/* Project Cockpit Header */}
             <header className="bg-white dark:bg-slate-850 px-3 py-1 sm:px-3.5 sm:py-1 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-2xs flex flex-col gap-1 print:hidden">
@@ -6547,7 +6547,7 @@ let isBatchSyncRunning = false;
               {/* Tab Views Swappers */}
               <div
                 ref={tabContentScrollRef}
-                className={`tab-page-container flex-1 min-w-0 w-full md:max-h-[calc(100vh-2.5rem)] md:overflow-y-auto md:pr-1.5 ${activeTab !== 'dash' && activeTab !== 'history' ? 'unified-page-containers' : ''} ${activeTab === 'dash' ? "space-y-0" : "space-y-4"}`}
+                className={`tab-page-container flex-1 min-w-0 w-full overflow-x-hidden md:max-h-[calc(100vh-2.5rem)] md:overflow-y-auto md:pr-1.5 ${activeTab !== 'dash' && activeTab !== 'history' ? 'unified-page-containers' : ''} ${activeTab === 'dash' ? "space-y-0" : "space-y-4"}`}
               >
               {!canUserViewPage(currentUserObj, activeTab) ? (
                 <div className="bg-white dark:bg-slate-800 p-8 sm:p-12 rounded-2xl border border-slate-200 dark:border-slate-700/60 text-center space-y-4 my-8 shadow-sm">
