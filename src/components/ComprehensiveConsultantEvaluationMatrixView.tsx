@@ -71,7 +71,8 @@ import {
   CriterionCalculationSource,
   CriterionSourceInfo,
   parseJvEntities,
-  ParsedJvEntities
+  ParsedJvEntities,
+  computeAveragedStakeholderEvaluations
 } from '../data/consultantEvaluationMatrix';
 import {
   downloadSection2EvaluationPdf,
@@ -164,6 +165,25 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       email.includes('ersido')
     );
   }, [currentUser]);
+
+  // Stakeholder Role Permissions (ERA vs Contractor vs Admin)
+  const userRoleStr = (currentUser?.role || '').toLowerCase().trim();
+  const isEraEvaluatorRole =
+    userRoleStr === 'era_editor' ||
+    userRoleStr === 'era_approver' ||
+    userRoleStr === 'era editor' ||
+    userRoleStr === 'era approver';
+  const isContractorEvaluatorRole =
+    userRoleStr.includes('contractor') && !userRoleStr.includes('viewer');
+  const isGeneralAdminRole =
+    !isEraEvaluatorRole &&
+    !isContractorEvaluatorRole &&
+    !userRoleStr.includes('viewer') &&
+    (isMasterAdminUser || isAdmin);
+
+  const canEditEra = !isReadonly && (isGeneralAdminRole || isEraEvaluatorRole);
+  const canEditContractor = !isReadonly && (isGeneralAdminRole || isContractorEvaluatorRole);
+  const canEditAnyStakeholder = canEditEra || canEditContractor;
 
   // Editable criterion weights state for Master Admin
   const [customCriterionWeights, setCustomCriterionWeights] = useState<Record<string, number>>(() => {
@@ -291,19 +311,19 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     setShowCriterionModal(false);
   };
 
-  // Track which criteria have been manually overridden by the user
-  const [manualOverrides, setManualOverrides] = useState<Record<string, boolean>>(() => {
+  // Track which criteria have been manually overridden per stakeholder
+  const extractOverridesFromMap = (evalMap?: Record<string, any>) => {
     const overrides: Record<string, boolean> = {};
-    if (consultant.detailedEvaluations) {
-      Object.entries(consultant.detailedEvaluations).forEach(([code, ev]: [string, any]) => {
+    if (evalMap) {
+      Object.entries(evalMap).forEach(([code, ev]: [string, any]) => {
         const srcInfo = getCriterionSourceInfo({ code });
-        if (srcInfo.source !== 'user_evaluation' && ev.autoEvaluated === false) {
+        if (srcInfo.source !== 'user_evaluation' && ev?.autoEvaluated === false) {
           overrides[code] = true;
         }
       });
     }
     return overrides;
-  });
+  };
   
   // Evaluation Change Log state
   const [changeLog, setChangeLog] = useState(consultant.evaluationChangeLog || []);
@@ -332,7 +352,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     return parseJvEntities(consultant.firmName, consultant.jvPartners, consultant.associationType);
   }, [consultant.firmName, consultant.jvPartners, consultant.associationType]);
 
-  const isSoleConsultant = consultant.associationType === 'Sole Consultant'; // Treat evaluation as single unified entity for sole consultants, or as JV combined for joint ventures.
+  const isSoleConsultant = consultant.associationType === 'Sole Consultant';
 
   // Active evaluation entity target: 'sole' | 'jv_combined' | 'jv_lead' | 'jv_partner'
   const [activeEvaluationEntity, setActiveEvaluationEntity] = useState<'sole' | 'jv_combined' | 'jv_lead' | 'jv_partner'>(() => {
@@ -347,10 +367,18 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   const [showExecutiveCard, setShowExecutiveCard] = useState<boolean>(false);
 
-  // Separate evaluation frameworks mode: 'sole' | 'jv'
-  const [evaluationFramework, setEvaluationFramework] = useState<'sole' | 'jv'>(() => {
-    return isSoleConsultant ? 'sole' : 'jv';
+  // Active Stakeholder Tab: 'combined' (Average of ERA + Contractor) | 'era' | 'contractor'
+  const [activeStakeholder, setActiveStakeholder] = useState<'combined' | 'era' | 'contractor'>(() => {
+    if (isEraEvaluatorRole) return 'era';
+    if (isContractorEvaluatorRole) return 'contractor';
+    return 'combined';
   });
+
+  const canEditActiveView = activeStakeholder === 'era'
+    ? canEditEra
+    : activeStakeholder === 'contractor'
+      ? canEditContractor
+      : canEditAnyStakeholder;
 
   // Active month evaluation snapshot (when browsing a specific month)
   const activeMonthSnapshot = useMemo(() => {
@@ -358,153 +386,91 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     return consultant.monthlyEvaluations?.[selectedEvalMonthYYYYMM] || null;
   }, [consultant.monthlyEvaluations, selectedEvalMonthYYYYMM]);
 
-  // Evaluation scores states per entity:
-  // Auto-calculated criteria are populated from live submittals and project DB metrics;
-  // Qualitative criteria provide a user evaluation option and preserve any previous ratings.
-  const [combinedEvaluations, setCombinedEvaluations] = useState<Record<string, any>>(() => {
-    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    const saved = activeMonthSnapshot?.detailedEvaluations || consultant.detailedEvaluations;
-    if (saved && Object.keys(saved).length > 0) {
-      return { ...autoResults, ...saved };
-    }
-    return autoResults;
+  const resolveStakeholderInitMaps = (snap: typeof activeMonthSnapshot, consultantRec: SupervisionConsultantInfo) => {
+    const autoResults = autoEvaluateAllCriteria(project, consultantRec, submittalsList);
+    const hasEraSaved = Boolean(
+      (snap?.eraEvaluations && Object.keys(snap.eraEvaluations).length > 0) ||
+      (consultantRec.eraEvaluations && Object.keys(consultantRec.eraEvaluations).length > 0)
+    );
+    const hasContractorSaved = Boolean(
+      (snap?.contractorEvaluations && Object.keys(snap.contractorEvaluations).length > 0) ||
+      (consultantRec.contractorEvaluations && Object.keys(consultantRec.contractorEvaluations).length > 0)
+    );
+    const legacyDetailed = !hasEraSaved && !hasContractorSaved
+      ? (snap?.detailedEvaluations || consultantRec.detailedEvaluations)
+      : undefined;
+
+    const rawEra = snap?.eraEvaluations || consultantRec.eraEvaluations || legacyDetailed;
+    const rawContractor = snap?.contractorEvaluations || consultantRec.contractorEvaluations || legacyDetailed;
+
+    return {
+      initEra: rawEra && Object.keys(rawEra).length > 0 ? { ...autoResults, ...rawEra } : autoResults,
+      initContractor: rawContractor && Object.keys(rawContractor).length > 0 ? { ...autoResults, ...rawContractor } : autoResults
+    };
+  };
+
+  // Two Separate Stakeholder Evaluations: ERA & Contractor
+  const [eraEvaluations, setEraEvaluations] = useState<Record<string, any>>(() => {
+    return resolveStakeholderInitMaps(activeMonthSnapshot, consultant).initEra;
   });
 
-  const [leadEvaluations, setLeadEvaluations] = useState<Record<string, any>>(() => {
-    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    const saved = activeMonthSnapshot?.jvLeadEvaluations || consultant.jvLeadEvaluations;
-    if (saved && Object.keys(saved).length > 0) {
-      return { ...autoResults, ...saved };
-    }
-    return autoResults;
+  const [contractorEvaluations, setContractorEvaluations] = useState<Record<string, any>>(() => {
+    return resolveStakeholderInitMaps(activeMonthSnapshot, consultant).initContractor;
   });
 
-  const [partnerEvaluations, setPartnerEvaluations] = useState<Record<string, any>>(() => {
-    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    const saved = activeMonthSnapshot?.jvPartnerEvaluations || consultant.jvPartnerEvaluations;
-    if (saved && Object.keys(saved).length > 0) {
-      return { ...autoResults, ...saved };
-    }
-    return autoResults;
+  const [eraOverrides, setEraOverrides] = useState<Record<string, boolean>>(() => {
+    return extractOverridesFromMap(resolveStakeholderInitMaps(activeMonthSnapshot, consultant).initEra);
   });
 
-  const [soleEvaluations, setSoleEvaluations] = useState<Record<string, any>>(() => {
-    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    const prev = activeMonthSnapshot?.soleEvaluations || activeMonthSnapshot?.detailedEvaluations || consultant.soleEvaluations || consultant.detailedEvaluations;
-    if (prev && Object.keys(prev).length > 0) {
-      return { ...autoResults, ...prev };
-    }
-    return autoResults;
+  const [contractorOverrides, setContractorOverrides] = useState<Record<string, boolean>>(() => {
+    return extractOverridesFromMap(resolveStakeholderInitMaps(activeMonthSnapshot, consultant).initContractor);
+  });
+
+  const [eraMeta, setEraMeta] = useState<{ evaluatedBy?: string; evaluatedAt?: string }>(() => {
+    return activeMonthSnapshot?.eraEvaluationMeta || consultant.eraEvaluationMeta || {};
+  });
+
+  const [contractorMeta, setContractorMeta] = useState<{ evaluatedBy?: string; evaluatedAt?: string }>(() => {
+    return activeMonthSnapshot?.contractorEvaluationMeta || consultant.contractorEvaluationMeta || {};
   });
 
   const prevEvalMonthRef = useRef<string | undefined>(selectedEvalMonthYYYYMM);
   useEffect(() => {
     if (prevEvalMonthRef.current === selectedEvalMonthYYYYMM) return;
     prevEvalMonthRef.current = selectedEvalMonthYYYYMM;
-    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    const snap = selectedEvalMonthYYYYMM ? consultant.monthlyEvaluations?.[selectedEvalMonthYYYYMM] : undefined;
-    const combinedSaved = snap?.detailedEvaluations || consultant.detailedEvaluations;
-    const leadSaved = snap?.jvLeadEvaluations || consultant.jvLeadEvaluations;
-    const partnerSaved = snap?.jvPartnerEvaluations || consultant.jvPartnerEvaluations;
-    const soleSaved = snap?.soleEvaluations || snap?.detailedEvaluations || consultant.soleEvaluations || consultant.detailedEvaluations;
-    setCombinedEvaluations(combinedSaved && Object.keys(combinedSaved).length > 0 ? { ...autoResults, ...combinedSaved } : autoResults);
-    setLeadEvaluations(leadSaved && Object.keys(leadSaved).length > 0 ? { ...autoResults, ...leadSaved } : autoResults);
-    setPartnerEvaluations(partnerSaved && Object.keys(partnerSaved).length > 0 ? { ...autoResults, ...partnerSaved } : autoResults);
-    setSoleEvaluations(soleSaved && Object.keys(soleSaved).length > 0 ? { ...autoResults, ...soleSaved } : autoResults);
+    const snap = selectedEvalMonthYYYYMM ? consultant.monthlyEvaluations?.[selectedEvalMonthYYYYMM] || null : null;
+    const { initEra, initContractor } = resolveStakeholderInitMaps(snap, consultant);
+    setEraEvaluations(initEra);
+    setContractorEvaluations(initContractor);
+    setEraOverrides(extractOverridesFromMap(initEra));
+    setContractorOverrides(extractOverridesFromMap(initContractor));
+    setEraMeta(snap?.eraEvaluationMeta || consultant.eraEvaluationMeta || {});
+    setContractorMeta(snap?.contractorEvaluationMeta || consultant.contractorEvaluationMeta || {});
     setChangeLog(snap?.evaluationChangeLog || consultant.evaluationChangeLog || []);
     setCustomCriterionWeights(snap?.customCriterionWeights || consultant.customCriterionWeights || {});
   }, [selectedEvalMonthYYYYMM, project, consultant, submittalsList]);
 
-  // Active evaluations dictionary based on selected entity / framework
-  const evaluations = useMemo(() => {
-    if (isSoleConsultant || evaluationFramework === 'sole' || activeEvaluationEntity === 'sole') {
-      return soleEvaluations;
-    }
-    if (activeEvaluationEntity === 'jv_lead') return leadEvaluations;
-    if (activeEvaluationEntity === 'jv_partner') return partnerEvaluations;
-    return combinedEvaluations;
-  }, [isSoleConsultant, evaluationFramework, activeEvaluationEntity, soleEvaluations, leadEvaluations, partnerEvaluations, combinedEvaluations]);
+  // Derived Averaged Evaluations: exact arithmetic mean of ERA & Contractor per criterion
+  const averagedEvaluations = useMemo(() => {
+    const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
+    return computeAveragedStakeholderEvaluations(autoResults, eraEvaluations, contractorEvaluations).averagedMap;
+  }, [project, consultant, submittalsList, eraEvaluations, contractorEvaluations]);
 
-  const setEvaluations = (updater: any) => {
-    if (isSoleConsultant || evaluationFramework === 'sole' || activeEvaluationEntity === 'sole') {
-      const getNext = (prev: any) => typeof updater === 'function' ? updater(prev) : updater;
-      setSoleEvaluations(prev => {
-        const next = getNext(prev);
-        setLeadEvaluations(next);
-        setPartnerEvaluations(next);
-        setCombinedEvaluations(next);
-        return next;
-      });
-    } else if (activeEvaluationEntity === 'jv_lead') {
-      setLeadEvaluations(prev => {
-        const nextLead = typeof updater === 'function' ? updater(prev) : updater;
-        // Bidirectionally auto-link to combined JV evaluations
-        setCombinedEvaluations(prevCombined => {
-          const nextCombined = { ...prevCombined };
-          Object.keys(nextLead).forEach(code => {
-            const leadScore = nextLead[code]?.score;
-            if (leadScore !== undefined) {
-              const partnerScore = partnerEvaluations[code]?.score !== undefined ? partnerEvaluations[code].score : leadScore;
-              const weightedScore = Number(((leadScore * (leadSharePct / 100)) + (partnerScore * (partnerSharePct / 100))).toFixed(2));
-              nextCombined[code] = {
-                ...(nextCombined[code] || {}),
-                ...nextLead[code],
-                score: weightedScore
-              };
-            }
-          });
-          return nextCombined;
-        });
-        return nextLead;
-      });
-    } else if (activeEvaluationEntity === 'jv_partner') {
-      setPartnerEvaluations(prev => {
-        const nextPartner = typeof updater === 'function' ? updater(prev) : updater;
-        // Bidirectionally auto-link to combined JV evaluations
-        setCombinedEvaluations(prevCombined => {
-          const nextCombined = { ...prevCombined };
-          Object.keys(nextPartner).forEach(code => {
-            const partnerScore = nextPartner[code]?.score;
-            if (partnerScore !== undefined) {
-              const leadScore = leadEvaluations[code]?.score !== undefined ? leadEvaluations[code].score : partnerScore;
-              const weightedScore = Number(((leadScore * (leadSharePct / 100)) + (partnerScore * (partnerSharePct / 100))).toFixed(2));
-              nextCombined[code] = {
-                ...(nextCombined[code] || {}),
-                ...nextPartner[code],
-                score: weightedScore
-              };
-            }
-          });
-          return nextCombined;
-        });
-        return nextPartner;
-      });
-    } else {
-      setCombinedEvaluations(prev => {
-        const nextCombined = typeof updater === 'function' ? updater(prev) : updater;
-        // Bidirectionally auto-link to both lead and partner evaluations
-        setLeadEvaluations(prevLead => {
-          const nextLead = { ...prevLead };
-          Object.keys(nextCombined).forEach(code => {
-            if (nextCombined[code] !== undefined) {
-              nextLead[code] = { ...(nextLead[code] || {}), ...nextCombined[code] };
-            }
-          });
-          return nextLead;
-        });
-        setPartnerEvaluations(prevPartner => {
-          const nextPartner = { ...prevPartner };
-          Object.keys(nextCombined).forEach(code => {
-            if (nextCombined[code] !== undefined) {
-              nextPartner[code] = { ...(nextPartner[code] || {}), ...nextCombined[code] };
-            }
-          });
-          return nextPartner;
-        });
-        return nextCombined;
-      });
-    }
-  };
+  // Active evaluations dictionary based on selected stakeholder tab
+  const evaluations = useMemo(() => {
+    if (activeStakeholder === 'era') return eraEvaluations;
+    if (activeStakeholder === 'contractor') return contractorEvaluations;
+    return averagedEvaluations;
+  }, [activeStakeholder, eraEvaluations, contractorEvaluations, averagedEvaluations]);
+
+  const manualOverrides = useMemo(() => {
+    if (activeStakeholder === 'era') return eraOverrides;
+    if (activeStakeholder === 'contractor') return contractorOverrides;
+    const merged: Record<string, boolean> = {};
+    Object.keys(eraOverrides).forEach(k => { if (eraOverrides[k]) merged[k] = true; });
+    Object.keys(contractorOverrides).forEach(k => { if (contractorOverrides[k]) merged[k] = true; });
+    return merged;
+  }, [activeStakeholder, eraOverrides, contractorOverrides]);
 
   // Source categorization filter: All, Auto-Calculated, Submittal, Project DB, User Evaluation Option, Overridden
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'AUTO_ALL' | 'AUTO_SUBMITTAL' | 'AUTO_DATABASE' | 'USER_EVALUATION' | 'OVERRIDDEN'>('ALL');
@@ -643,27 +609,22 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     setTimeout(() => setSaveSuccessMsg(null), 4000);
   };
 
-  // Calculate comprehensive evaluation metrics combining Submittal SLA Turnaround and 5-Dimension Matrix
-  const evaluationResult = useMemo(() => {
-    const result = calculateComprehensiveEvaluationScore(evaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds);
+  // Helper to build comprehensive score summary from any evaluation map
+  const buildEvaluationSummary = (evalMap: Record<string, any>) => {
+    const result = calculateComprehensiveEvaluationScore(evalMap, activeContractTypeCriteria, customCriterionWeights, customThresholds);
     let totalEvaluated = 0;
     let likertSum = 0;
     activeContractTypeCriteria.forEach(c => {
-      const ev = evaluations[c.code];
+      const ev = evalMap[c.code];
       if (ev?.score !== undefined) {
         totalEvaluated++;
         likertSum += ev.score;
       }
     });
     const averageLikert = totalEvaluated > 0 ? likertSum / totalEvaluated : 4.0;
-    
-    // Submittal Log & Operational SLA Turnaround score (on-time rate)
     const slaTurnaroundScore = Number((quantitativeMetrics.overallOnTimeRate || 0).toFixed(1));
-    // 5-Dimension Performance Evaluation score (matrix)
     const fiveDimScore = Number((result.overallScore || 0).toFixed(1));
-    // Composite combined score (50% SLA turnaround + 50% 5-dimension matrix)
     const compositeScore = Number(((fiveDimScore * 0.5) + (slaTurnaroundScore * 0.5)).toFixed(1));
-
     const matchedThreshold = evaluateQualitativeGrade(compositeScore, customThresholds);
     const officialGrade = matchedThreshold.grade;
     const gradeBadgeStyle = matchedThreshold.badgeStyle || (
@@ -673,7 +634,6 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       matchedThreshold.color === 'orange' ? 'bg-orange-500/20 text-orange-300 border-orange-400/40' :
       'bg-rose-500/20 text-rose-300 border-rose-400/40'
     );
-
     const gradeLabel = `${officialGrade} (${matchedThreshold.label})`;
 
     return {
@@ -698,78 +658,72 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       totalCriteriaEvaluated: totalEvaluated || activeContractTypeCriteria.length,
       averageLikert
     };
-  }, [evaluations, activeContractTypeCriteria, customCriterionWeights, quantitativeMetrics, customThresholds]);
+  };
 
-  // Separate score calculation for Combined JV
-  const combinedScoreResult = useMemo(() => {
-    const res = calculateComprehensiveEvaluationScore(combinedEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds);
-    const slaTurnaroundScore = Number((quantitativeMetrics.overallOnTimeRate || 0).toFixed(1));
-    const fiveDimScore = Number((res.overallScore || 0).toFixed(1));
-    const compositeScore = Number(((fiveDimScore * 0.5) + (slaTurnaroundScore * 0.5)).toFixed(1));
-    const matched = evaluateQualitativeGrade(compositeScore, customThresholds);
-    return { ...res, fiveDimScore, slaTurnaroundScore, compositeScore, totalScore: compositeScore, officialGrade: matched.grade };
-  }, [combinedEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds, quantitativeMetrics]);
+  // Stakeholder 1: ERA Evaluation Score Summary
+  const eraScoreResult = useMemo(() => {
+    return buildEvaluationSummary(eraEvaluations);
+  }, [eraEvaluations, activeContractTypeCriteria, customCriterionWeights, quantitativeMetrics, customThresholds]);
 
-  // Separate score calculation for Lead Partner
-  const leadScoreResult = useMemo(() => {
-    const res = calculateComprehensiveEvaluationScore(leadEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds);
-    const slaTurnaroundScore = Number((quantitativeMetrics.overallOnTimeRate || 0).toFixed(1));
-    const fiveDimScore = Number((res.overallScore || 0).toFixed(1));
-    const compositeScore = Number(((fiveDimScore * 0.5) + (slaTurnaroundScore * 0.5)).toFixed(1));
-    const matched = evaluateQualitativeGrade(compositeScore, customThresholds);
-    return { ...res, fiveDimScore, slaTurnaroundScore, compositeScore, totalScore: compositeScore, officialGrade: matched.grade };
-  }, [leadEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds, quantitativeMetrics]);
+  // Stakeholder 2: Contractor Evaluation Score Summary
+  const contractorScoreResult = useMemo(() => {
+    return buildEvaluationSummary(contractorEvaluations);
+  }, [contractorEvaluations, activeContractTypeCriteria, customCriterionWeights, quantitativeMetrics, customThresholds]);
 
-  // Separate score calculation for Associate Partner
-  const partnerScoreResult = useMemo(() => {
-    const res = calculateComprehensiveEvaluationScore(partnerEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds);
-    const slaTurnaroundScore = Number((quantitativeMetrics.overallOnTimeRate || 0).toFixed(1));
-    const fiveDimScore = Number((res.overallScore || 0).toFixed(1));
-    const compositeScore = Number(((fiveDimScore * 0.5) + (slaTurnaroundScore * 0.5)).toFixed(1));
-    const matched = evaluateQualitativeGrade(compositeScore, customThresholds);
-    return { ...res, fiveDimScore, slaTurnaroundScore, compositeScore, totalScore: compositeScore, officialGrade: matched.grade };
-  }, [partnerEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds, quantitativeMetrics]);
+  // Official Combined Average = Exact Arithmetic Average (ERA + Contractor) / 2
+  const averagedScoreResult = useMemo(() => {
+    const raw = buildEvaluationSummary(averagedEvaluations);
+    const avgFiveDim = Number(((eraScoreResult.fiveDimScore + contractorScoreResult.fiveDimScore) / 2).toFixed(1));
+    const avgComposite = Number(((avgFiveDim * 0.5) + (raw.slaTurnaroundScore * 0.5)).toFixed(1));
+    const matchedThreshold = evaluateQualitativeGrade(avgComposite, customThresholds);
+    const officialGrade = matchedThreshold.grade;
+    const gradeBadgeStyle = matchedThreshold.badgeStyle || raw.gradeBadgeStyle;
+    return {
+      ...raw,
+      fiveDimScore: avgFiveDim,
+      compositeScore: avgComposite,
+      totalScore: avgComposite,
+      officialGrade,
+      officialTitle: `${officialGrade}: ${matchedThreshold.label}`,
+      officialStanding: matchedThreshold.standing,
+      matchedThreshold,
+      gradeBadgeStyle,
+      gradeLabel: `${officialGrade} (${matchedThreshold.label})`
+    };
+  }, [averagedEvaluations, eraScoreResult.fiveDimScore, contractorScoreResult.fiveDimScore, activeContractTypeCriteria, customCriterionWeights, quantitativeMetrics, customThresholds]);
 
-  // Separate score calculation for Sole Consultant
-  const soleScoreResult = useMemo(() => {
-    const res = calculateComprehensiveEvaluationScore(soleEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds);
-    const slaTurnaroundScore = Number((quantitativeMetrics.overallOnTimeRate || 0).toFixed(1));
-    const fiveDimScore = Number((res.overallScore || 0).toFixed(1));
-    const compositeScore = Number(((fiveDimScore * 0.5) + (slaTurnaroundScore * 0.5)).toFixed(1));
-    const matched = evaluateQualitativeGrade(compositeScore, customThresholds);
-    return { ...res, fiveDimScore, slaTurnaroundScore, compositeScore, totalScore: compositeScore, officialGrade: matched.grade };
-  }, [soleEvaluations, activeContractTypeCriteria, customCriterionWeights, customThresholds, quantitativeMetrics]);
+  // Active score summary shown in Section 2 based on selected stakeholder view
+  const evaluationResult = useMemo(() => {
+    if (activeStakeholder === 'era') return eraScoreResult;
+    if (activeStakeholder === 'contractor') return contractorScoreResult;
+    return averagedScoreResult;
+  }, [activeStakeholder, eraScoreResult, contractorScoreResult, averagedScoreResult]);
+
+  // Preserve Executive Card JV / Sole compatibility bound to official averaged score
+  const combinedScoreResult = averagedScoreResult;
+  const leadScoreResult = averagedScoreResult;
+  const partnerScoreResult = averagedScoreResult;
+  const soleScoreResult = averagedScoreResult;
 
   // Partner Share Percentages & Weighted Average Total JV Performance Score
   const leadSharePct = consultant.leadSharePct !== undefined ? consultant.leadSharePct : 60;
   const partnerSharePct = consultant.partnerSharePct !== undefined ? consultant.partnerSharePct : 40;
 
-  const weightedJvScore = useMemo(() => {
-    if (isSoleConsultant) return soleScoreResult.totalScore;
-    const leadScore = leadScoreResult.totalScore;
-    const partnerScore = partnerScoreResult.totalScore;
-    const weighted = (leadScore * (leadSharePct / 100)) + (partnerScore * (partnerSharePct / 100));
-    return Number(weighted.toFixed(1));
-  }, [isSoleConsultant, soleScoreResult.totalScore, leadScoreResult.totalScore, partnerScoreResult.totalScore, leadSharePct, partnerSharePct]);
-
-  const weightedJvGradeMatched = useMemo(() => {
-    return evaluateQualitativeGrade(weightedJvScore, customThresholds);
-  }, [weightedJvScore, customThresholds]);
+  const weightedJvScore = averagedScoreResult.totalScore;
+  const weightedJvGradeMatched = averagedScoreResult.matchedThreshold;
 
   const lastScoreRef = useRef<number | null>(null);
 
-  // Synchronize live Section 2 evaluation score to the parent component in real-time
+  // Always synchronize the Official Section 2 Score (ERA & Contractor Average) to the parent component
   useEffect(() => {
     if (onScoreChange) {
-      const activeFiveDimScore = !isSoleConsultant
-        ? Number(((leadScoreResult.fiveDimScore * (leadSharePct / 100)) + (partnerScoreResult.fiveDimScore * (partnerSharePct / 100))).toFixed(1))
-        : evaluationResult.fiveDimScore;
-      if (lastScoreRef.current !== activeFiveDimScore) {
-        lastScoreRef.current = activeFiveDimScore;
-        onScoreChange(activeFiveDimScore);
+      const officialFiveDimAvg = averagedScoreResult.fiveDimScore;
+      if (lastScoreRef.current !== officialFiveDimAvg) {
+        lastScoreRef.current = officialFiveDimAvg;
+        onScoreChange(officialFiveDimAvg);
       }
     }
-  }, [isSoleConsultant, leadScoreResult.fiveDimScore, partnerScoreResult.fiveDimScore, leadSharePct, partnerSharePct, evaluationResult.fiveDimScore, onScoreChange]);
+  }, [averagedScoreResult.fiveDimScore, onScoreChange]);
 
   // Real-time total weightage sum calculation
   const totalCustomWeightSum = useMemo(() => {
@@ -859,61 +813,94 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     return groups;
   }, [filteredCriteria]);
 
-  // Handle score update for an individual criterion:
-  // - If it is an auto-calculated criterion, marks it as a manual override
-  // - If it is a user evaluation option criterion, records the user's qualitative rating
-  const handleScoreChange = (criterionId: string, newScore: number) => {
-    if (isReadonly || !isAdmin) return;
+  // Handle score update for an individual criterion under a specific stakeholder ('era' | 'contractor')
+  const handleScoreChange = (criterionId: string, newScore: number, targetStakeholder?: 'era' | 'contractor') => {
+    const target: 'era' | 'contractor' | null =
+      targetStakeholder || (activeStakeholder === 'era' || activeStakeholder === 'contractor' ? activeStakeholder : null);
+    if (!target) return;
+    if (target === 'era' && !canEditEra) return;
+    if (target === 'contractor' && !canEditContractor) return;
+
     const sourceInfo = getCriterionSourceInfo({ code: criterionId });
     const isAuto = sourceInfo.source !== 'user_evaluation';
+    const currentMap = target === 'era' ? eraEvaluations : contractorEvaluations;
+    const oldScore = currentMap[criterionId]?.score || 0;
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || (target === 'era' ? 'ERA Evaluator' : 'Contractor Evaluator');
+    const nowIso = new Date().toISOString();
+
     if (isAuto) {
-      setManualOverrides(prev => ({ ...prev, [criterionId]: true }));
+      if (target === 'era') setEraOverrides(prev => ({ ...prev, [criterionId]: true }));
+      else setContractorOverrides(prev => ({ ...prev, [criterionId]: true }));
     }
-    
-    // Add to Change Log
-    const oldScore = evaluations[criterionId]?.score || 0;
+
     if (oldScore !== newScore) {
       setChangeLog(prev => [...prev, {
         criterionCode: criterionId,
         oldScore,
         newScore,
-        changedBy: currentUser?.fullName || currentUser?.name || currentUser?.username || 'Authorized Evaluator',
-        timestamp: new Date().toISOString(),
-        comment: evaluations[criterionId]?.notes || (sourceInfo.source === 'user_evaluation'
-          ? `Qualitative score adjusted to ${newScore}/5`
-          : `Manual score override adjusted to ${newScore}/5`)
+        changedBy: actorName,
+        timestamp: nowIso,
+        stakeholder: target,
+        comment: currentMap[criterionId]?.notes || (sourceInfo.source === 'user_evaluation'
+          ? `[${target === 'era' ? 'ERA' : 'Contractor'}] Qualitative score adjusted to ${newScore}/5`
+          : `[${target === 'era' ? 'ERA' : 'Contractor'}] Manual score override adjusted to ${newScore}/5`)
       }]);
     }
-    
-    setEvaluations(prev => ({
+
+    const updater = (prev: Record<string, any>) => ({
       ...prev,
       [criterionId]: {
         ...(prev[criterionId] || {}),
         score: newScore,
-        autoEvaluated: isAuto ? false : false,
+        autoEvaluated: false,
         isUserEvaluated: true,
         calculationSource: sourceInfo.source,
-        evaluatedAt: new Date().toISOString(),
+        evaluatedAt: nowIso,
+        evaluator: actorName,
         notes: prev[criterionId]?.notes || (sourceInfo.source === 'user_evaluation'
-          ? `User qualitative performance rating: ${newScore}/5`
-          : `Manual score override (${newScore}/5) set by evaluator.`)
+          ? `${target === 'era' ? 'ERA' : 'Contractor'} qualitative rating: ${newScore}/5`
+          : `${target === 'era' ? 'ERA' : 'Contractor'} override (${newScore}/5).`)
       }
-    }));
+    });
+
+    if (target === 'era') {
+      setEraEvaluations(updater);
+      setEraMeta({ evaluatedBy: actorName, evaluatedAt: nowIso });
+    } else {
+      setContractorEvaluations(updater);
+      setContractorMeta({ evaluatedBy: actorName, evaluatedAt: nowIso });
+    }
   };
 
-  // Handle evaluator notes or observation remarks update
-  const handleNotesChange = (criterionId: string, newNotes: string) => {
-    if (isReadonly || !isAdmin) return;
-    setEvaluations(prev => ({
+  // Handle evaluator notes or observation remarks update per stakeholder
+  const handleNotesChange = (criterionId: string, newNotes: string, targetStakeholder?: 'era' | 'contractor') => {
+    const target: 'era' | 'contractor' | null =
+      targetStakeholder || (activeStakeholder === 'era' || activeStakeholder === 'contractor' ? activeStakeholder : null);
+    if (!target) return;
+    if (target === 'era' && !canEditEra) return;
+    if (target === 'contractor' && !canEditContractor) return;
+
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || (target === 'era' ? 'ERA Evaluator' : 'Contractor Evaluator');
+    const nowIso = new Date().toISOString();
+
+    const updater = (prev: Record<string, any>) => ({
       ...prev,
       [criterionId]: {
         ...(prev[criterionId] || {}),
         score: prev[criterionId]?.score || 4,
         notes: newNotes,
-        evaluatedAt: new Date().toISOString(),
-        evaluator: currentUser?.fullName || currentUser?.name || currentUser?.username || 'ERA Evaluator'
+        evaluatedAt: nowIso,
+        evaluator: actorName
       }
-    }));
+    });
+
+    if (target === 'era') {
+      setEraEvaluations(updater);
+      setEraMeta({ evaluatedBy: actorName, evaluatedAt: nowIso });
+    } else {
+      setContractorEvaluations(updater);
+      setContractorMeta({ evaluatedBy: actorName, evaluatedAt: nowIso });
+    }
   };
 
   // Toggle individual comment card expansion
@@ -924,7 +911,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
     }));
   };
 
-  // Combined historical evaluation records (combining change log with criteria observations)
+  // Combined historical evaluation records (combining change log with stakeholder observations)
   const combinedHistoryRecords = useMemo(() => {
     const logItems = changeLog.map((entry, idx) => ({
       id: `log-${idx}-${entry.timestamp}`,
@@ -933,24 +920,31 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       newScore: entry.newScore,
       changedBy: entry.changedBy,
       timestamp: entry.timestamp,
+      stakeholder: (entry as any).stakeholder as 'era' | 'contractor' | 'combined' | undefined,
       comment: (entry as any).comment || (entry as any).notes || (evaluations[entry.criterionCode]?.notes),
       type: 'score_change' as const
     }));
 
-    const criteriaNotes = (Object.entries(evaluations) as [string, { score?: number; notes?: string; evaluatedAt?: string; evaluator?: string }][])
-      .filter(([code, val]) => val.notes && val.notes.trim().length > 0 && !logItems.some(l => l.criterionCode === code && l.comment === val.notes))
-      .map(([code, val], idx) => ({
-        id: `note-${code}-${idx}`,
-        criterionCode: code,
-        oldScore: val.score || 4,
-        newScore: val.score || 4,
-        changedBy: val.evaluator || currentUser?.fullName || currentUser?.name || currentUser?.username || 'ERA Evaluator',
-        timestamp: val.evaluatedAt || new Date().toISOString(),
-        comment: val.notes,
-        type: 'evaluator_note' as const
-      }));
+    const buildStakeholderNotes = (map: Record<string, any>, stakeholder: 'era' | 'contractor') =>
+      (Object.entries(map) as [string, { score?: number; notes?: string; evaluatedAt?: string; evaluator?: string }][])
+        .filter(([code, val]) => val?.notes && val.notes.trim().length > 0 && !logItems.some(l => l.criterionCode === code && l.comment === val.notes))
+        .map(([code, val], idx) => ({
+          id: `note-${stakeholder}-${code}-${idx}`,
+          criterionCode: code,
+          oldScore: val.score || 4,
+          newScore: val.score || 4,
+          changedBy: val.evaluator || (stakeholder === 'era' ? 'ERA Evaluator' : 'Contractor Evaluator'),
+          timestamp: val.evaluatedAt || new Date().toISOString(),
+          stakeholder,
+          comment: val.notes,
+          type: 'evaluator_note' as const
+        }));
 
-    const combined = [...logItems, ...criteriaNotes].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    const combined = [
+      ...logItems,
+      ...buildStakeholderNotes(eraEvaluations, 'era'),
+      ...buildStakeholderNotes(contractorEvaluations, 'contractor')
+    ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
     return combined.filter(item => {
       if (historyFilterType === 'with_comments' && (!item.comment || item.comment.trim() === '')) {
@@ -967,68 +961,91 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       }
       return true;
     });
-  }, [changeLog, evaluations, historyFilterType, historySearchTerm, criterionMetadataMap, currentUser]);
+  }, [changeLog, eraEvaluations, contractorEvaluations, evaluations, historyFilterType, historySearchTerm, criterionMetadataMap]);
 
   // Handle adding an official audit remark
   const handleAddOfficialRemark = () => {
-    if (isReadonly || !isAdmin) return;
+    if (isReadonly || !canEditAnyStakeholder) return;
     if (!newRemarkText.trim()) return;
     const criterionCode = newRemarkCriterion;
-    const currentScore = evaluations[criterionCode]?.score || 4;
+    const targetStakeholder: 'era' | 'contractor' =
+      activeStakeholder === 'era' && canEditEra
+        ? 'era'
+        : activeStakeholder === 'contractor' && canEditContractor
+          ? 'contractor'
+          : canEditEra
+            ? 'era'
+            : 'contractor';
+    const currentScore = (targetStakeholder === 'era' ? eraEvaluations : contractorEvaluations)[criterionCode]?.score || 4;
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || (targetStakeholder === 'era' ? 'ERA Evaluator' : 'Contractor Evaluator');
     const newEntry = {
       criterionCode,
       oldScore: currentScore,
       newScore: currentScore,
-      changedBy: currentUser?.fullName || currentUser?.name || currentUser?.username || 'ERA Evaluator',
+      changedBy: actorName,
       timestamp: new Date().toISOString(),
+      stakeholder: targetStakeholder,
       comment: newRemarkText.trim()
     };
     setChangeLog(prev => [newEntry, ...prev]);
-    handleNotesChange(criterionCode, newRemarkText.trim());
+    handleNotesChange(criterionCode, newRemarkText.trim(), targetStakeholder);
     setNewRemarkText('');
     setIsAddingRemark(false);
   };
 
   // Reset a specific criterion back to automatic quantitative evaluation
-  const handleResetCriterionToAuto = (criterion: ConsultantEvaluationCriterion) => {
-    if (isReadonly || !isAdmin) return;
+  const handleResetCriterionToAuto = (criterion: ConsultantEvaluationCriterion, targetStakeholder?: 'era' | 'contractor') => {
+    const target: 'era' | 'contractor' | null =
+      targetStakeholder || (activeStakeholder === 'era' || activeStakeholder === 'contractor' ? activeStakeholder : null);
+    if (!target) return;
+    if (target === 'era' && !canEditEra) return;
+    if (target === 'contractor' && !canEditContractor) return;
+
     const auto = autoEvaluateProjectCriterion(criterion, project, consultant, submittalsList, quantitativeMetrics);
-    setManualOverrides(prev => {
-      const next = { ...prev };
-      delete next[criterion.code];
-      return next;
-    });
-    setEvaluations(prev => ({
-      ...prev,
-      [criterion.code]: {
-        score: auto.score,
-        actualValue: auto.actualValue,
-        notes: auto.notes,
-        formulaEvidence: auto.formulaEvidence,
-        autoEvaluated: true,
-        calculationSource: auto.calculationSource,
-        isAutoCalculated: true,
-        isUserEvaluated: false,
-        evaluatedAt: new Date().toISOString()
-      }
-    }));
+    const resetEntry = {
+      score: auto.score,
+      actualValue: auto.actualValue,
+      notes: auto.notes,
+      formulaEvidence: auto.formulaEvidence,
+      autoEvaluated: true,
+      calculationSource: auto.calculationSource,
+      isAutoCalculated: true,
+      isUserEvaluated: false,
+      evaluatedAt: new Date().toISOString()
+    };
+
+    if (target === 'era') {
+      setEraOverrides(prev => { const next = { ...prev }; delete next[criterion.code]; return next; });
+      setEraEvaluations(prev => ({ ...prev, [criterion.code]: resetEntry }));
+    } else {
+      setContractorOverrides(prev => { const next = { ...prev }; delete next[criterion.code]; return next; });
+      setContractorEvaluations(prev => ({ ...prev, [criterion.code]: resetEntry }));
+    }
   };
 
-  // Recalculate auto-calculated criteria (submittals & project DB) from live data,
-  // without touching qualitative user evaluations
+  // Recalculate auto-calculated criteria (submittals & project DB) for editable stakeholder(s)
   const handleRecalculateAutoCriteria = () => {
-    if (isReadonly || !isAdmin) return;
+    if (isReadonly || !canEditAnyStakeholder) return;
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    setEvaluations(prev => {
+
+    const applyAuto = (prev: Record<string, any>, overridesMap: Record<string, boolean>) => {
       const next = { ...prev };
       Object.entries(autoResults).forEach(([code, autoData]) => {
         const sourceInfo = getCriterionSourceInfo({ code });
-        if (sourceInfo.source !== 'user_evaluation' && !manualOverrides[code]) {
+        if (sourceInfo.source !== 'user_evaluation' && !overridesMap[code]) {
           next[code] = autoData;
         }
       });
       return next;
-    });
+    };
+
+    if ((activeStakeholder === 'era' || activeStakeholder === 'combined') && canEditEra) {
+      setEraEvaluations(prev => applyAuto(prev, eraOverrides));
+    }
+    if ((activeStakeholder === 'contractor' || activeStakeholder === 'combined') && canEditContractor) {
+      setContractorEvaluations(prev => applyAuto(prev, contractorOverrides));
+    }
+
     setAutoEvaluatedCount(autoCounts.autoTotal);
     setSaveSuccessMsg(`Recalculated ${autoCounts.autoTotal} auto-criteria from live submittals & project database metrics!`);
     setTimeout(() => {
@@ -1039,8 +1056,10 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   // Quick baseline assigner for qualitative user evaluation criteria
   const handleSetBaselineUserCriteria = (targetScore = 4) => {
-    if (isReadonly || !isAdmin) return;
-    setEvaluations(prev => {
+    if (isReadonly || !canEditAnyStakeholder) return;
+    const nowIso = new Date().toISOString();
+
+    const applyBaseline = (prev: Record<string, any>) => {
       const next = { ...prev };
       dynamicCriteriaList.forEach(c => {
         const sourceInfo = getCriterionSourceInfo(c);
@@ -1051,70 +1070,97 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
             isUserEvaluated: true,
             autoEvaluated: false,
             calculationSource: 'user_evaluation',
-            evaluatedAt: new Date().toISOString(),
+            evaluatedAt: nowIso,
             notes: next[c.code]?.notes || `Standard benchmark baseline evaluation: ${targetScore}/5`
           };
         }
       });
       return next;
-    });
+    };
+
+    if ((activeStakeholder === 'era' || activeStakeholder === 'combined') && canEditEra) {
+      setEraEvaluations(applyBaseline);
+    }
+    if ((activeStakeholder === 'contractor' || activeStakeholder === 'combined') && canEditContractor) {
+      setContractorEvaluations(applyBaseline);
+    }
     setSaveSuccessMsg(`Assigned benchmark baseline (${targetScore}/5 - Good) across ${autoCounts.userEval} qualitative user criteria!`);
     setTimeout(() => setSaveSuccessMsg(null), 4000);
   };
 
   // Auto-evaluate all criteria from current project and submittal records
   const handleAutoEvaluateAll = () => {
-    if (isReadonly || !isAdmin) return;
+    if (isReadonly || !canEditAnyStakeholder) return;
     const autoResults = autoEvaluateAllCriteria(project, consultant, submittalsList);
-    setEvaluations(autoResults);
-    setManualOverrides({});
+    if ((activeStakeholder === 'era' || activeStakeholder === 'combined') && canEditEra) {
+      setEraEvaluations(autoResults);
+      setEraOverrides({});
+    }
+    if ((activeStakeholder === 'contractor' || activeStakeholder === 'combined') && canEditContractor) {
+      setContractorEvaluations(autoResults);
+      setContractorOverrides({});
+    }
     setAutoEvaluatedCount(Object.keys(autoResults).length);
     setTimeout(() => setAutoEvaluatedCount(null), 5000);
   };
 
-  // Save official evaluation into the consultant record
+  // Save official evaluation (including both ERA & Contractor evaluations and their average) into the consultant record
   const handleSaveEvaluation = () => {
-    if (isReadonly || !isAdmin) {
-      alert('This month’s Supervision Consultant Performance Evaluation is approved and locked. Only Master Admin can unlock it before saving edits.');
+    if (isReadonly || !canEditAnyStakeholder) {
+      alert('This month’s Supervision Consultant Performance Evaluation is approved and locked (or read-only for your role). Only Master Admin can unlock a locked month.');
       return;
     }
     if (!onUpdateConsultant && !onSaveMonthlyEvaluation) return;
     const nowIso = new Date().toISOString();
     const isJv = consultant.associationType !== 'Sole Consultant';
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || 'Authorized Evaluator';
+
+    const nextEraMeta = canEditEra && (activeStakeholder === 'era' || activeStakeholder === 'combined')
+      ? { evaluatedBy: eraMeta.evaluatedBy || actorName, evaluatedAt: eraMeta.evaluatedAt || nowIso }
+      : eraMeta;
+    const nextContractorMeta = canEditContractor && (activeStakeholder === 'contractor' || activeStakeholder === 'combined')
+      ? { evaluatedBy: contractorMeta.evaluatedBy || actorName, evaluatedAt: contractorMeta.evaluatedAt || nowIso }
+      : contractorMeta;
 
     const updatedConsultant: SupervisionConsultantInfo = {
       ...consultant,
       customCriterionWeights,
-      detailedEvaluations: soleEvaluations,
-      soleEvaluations: soleEvaluations,
-      jvLeadEvaluations: soleEvaluations,
-      jvPartnerEvaluations: soleEvaluations,
+      detailedEvaluations: averagedEvaluations,
+      eraEvaluations,
+      contractorEvaluations,
+      eraEvaluationScore: eraScoreResult.fiveDimScore,
+      contractorEvaluationScore: contractorScoreResult.fiveDimScore,
+      eraEvaluationMeta: nextEraMeta,
+      contractorEvaluationMeta: nextContractorMeta,
+      soleEvaluations: averagedEvaluations,
+      jvLeadEvaluations: averagedEvaluations,
+      jvPartnerEvaluations: averagedEvaluations,
       activeEvaluationTarget: activeEvaluationEntity,
       enableMemberBreakdown: enableMemberBreakdown,
       evaluationChangeLog: changeLog,
-      dimensionScores: evaluationResult.dimensionScores,
-      overallEvaluationScore: evaluationResult.totalScore,
-      officialEvaluationGrade: evaluationResult.officialGrade as any,
-      performanceRating: evaluationResult.totalScore as any,
+      dimensionScores: averagedScoreResult.dimensionScores,
+      overallEvaluationScore: averagedScoreResult.totalScore,
+      officialEvaluationGrade: averagedScoreResult.officialGrade as any,
+      performanceRating: averagedScoreResult.totalScore as any,
       leadSharePct,
       partnerSharePct,
       leadFirmName: parsedJv.leadName,
       partnerFirmName: parsedJv.partnerName,
-      leadFirmScore: evaluationResult.totalScore,
-      leadFirmGrade: evaluationResult.officialGrade,
-      partnerFirmScore: evaluationResult.totalScore,
-      partnerFirmGrade: evaluationResult.officialGrade,
+      leadFirmScore: averagedScoreResult.totalScore,
+      leadFirmGrade: averagedScoreResult.officialGrade,
+      partnerFirmScore: averagedScoreResult.totalScore,
+      partnerFirmGrade: averagedScoreResult.officialGrade,
       individualFirmScores: isJv ? {
         leadFirm: {
           name: parsedJv.leadName,
-          score: evaluationResult.totalScore,
-          grade: evaluationResult.officialGrade,
+          score: averagedScoreResult.totalScore,
+          grade: averagedScoreResult.officialGrade,
           evaluatedAt: nowIso
         },
         partnerFirm: {
           name: parsedJv.partnerName,
-          score: evaluationResult.totalScore,
-          grade: evaluationResult.officialGrade,
+          score: averagedScoreResult.totalScore,
+          grade: averagedScoreResult.officialGrade,
           evaluatedAt: nowIso
         }
       } : undefined
@@ -1134,14 +1180,14 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
               hist.push({
                 projectName: project.name || 'Project',
                 role: isLead ? 'Lead Firm' : 'JV Partner',
-                score: evaluationResult.totalScore,
-                grade: evaluationResult.officialGrade,
+                score: averagedScoreResult.totalScore,
+                grade: averagedScoreResult.officialGrade,
                 evaluatedAt: nowIso
               });
               return {
                 ...f,
-                lastEvaluationGrade: evaluationResult.officialGrade,
-                lastEvaluationScore: evaluationResult.totalScore,
+                lastEvaluationGrade: averagedScoreResult.officialGrade,
+                lastEvaluationScore: averagedScoreResult.totalScore,
                 evaluationHistory: hist
               };
             }
@@ -1152,14 +1198,14 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
             hist.push({
               projectName: project.name || 'Project',
               role: 'Sole Consultant',
-              score: evaluationResult.totalScore,
-              grade: evaluationResult.officialGrade,
+              score: averagedScoreResult.totalScore,
+              grade: averagedScoreResult.officialGrade,
               evaluatedAt: nowIso
             });
             return {
               ...f,
-              lastEvaluationGrade: evaluationResult.officialGrade,
-              lastEvaluationScore: evaluationResult.totalScore,
+              lastEvaluationGrade: averagedScoreResult.officialGrade,
+              lastEvaluationScore: averagedScoreResult.totalScore,
               evaluationHistory: hist
             };
           }
@@ -1171,30 +1217,23 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       console.warn('Failed to sync evaluation grade to registered firms', e);
     }
 
-    const targetLabel = isSoleConsultant || activeEvaluationEntity === 'sole'
-      ? 'Sole Consultant'
-      : activeEvaluationEntity === 'jv_lead'
-        ? `Lead Partner (${parsedJv.leadName})`
-        : activeEvaluationEntity === 'jv_partner'
-          ? `Associate Partner (${parsedJv.partnerName})`
-          : 'Joint Venture Combined';
-
     if (selectedEvalMonthYYYYMM && onSaveMonthlyEvaluation) {
       onSaveMonthlyEvaluation({
         monthYYYYMM: selectedEvalMonthYYYYMM,
         updatedConsultant,
-        slaScore: evaluationResult.slaTurnaroundScore,
-        fiveDimScore: evaluationResult.fiveDimScore,
-        overallScore: evaluationResult.totalScore,
-        officialGrade: evaluationResult.officialGrade,
-        officialStanding: evaluationResult.officialStanding,
+        slaScore: averagedScoreResult.slaTurnaroundScore,
+        fiveDimScore: averagedScoreResult.fiveDimScore,
+        overallScore: averagedScoreResult.totalScore,
+        officialGrade: averagedScoreResult.officialGrade,
+        officialStanding: averagedScoreResult.officialStanding,
       });
     } else if (onUpdateConsultant) {
-      onUpdateConsultant(updatedConsultant, `Recorded ${targetLabel} performance evaluation: ${evaluationResult.totalScore}% (${evaluationResult.officialGrade}) — Grade added to JV and individual firms`);
+      onUpdateConsultant(
+        updatedConsultant,
+        `Recorded Dual-Stakeholder Section 2 Evaluation (ERA: ${eraScoreResult.fiveDimScore.toFixed(1)}% · Contractor: ${contractorScoreResult.fiveDimScore.toFixed(1)}% · Avg: ${averagedScoreResult.fiveDimScore.toFixed(1)}%)`
+      );
     }
-    const msg = !isSoleConsultant
-      ? `Joint Evaluation Recorded${selectedEvalMonthLabel ? ` for ${selectedEvalMonthLabel}` : ''}! JV Consortium Grade: ${combinedScoreResult.totalScore}% (${combinedScoreResult.officialGrade}) • Lead (${parsedJv.leadName}): ${leadScoreResult.officialGrade} (${leadScoreResult.totalScore}%) • Partner (${parsedJv.partnerName}): ${partnerScoreResult.officialGrade} (${partnerScoreResult.totalScore}%) — Individual Grades Updated!`
-      : `Evaluation for ${targetLabel}${selectedEvalMonthLabel ? ` (${selectedEvalMonthLabel})` : ''} successfully recorded! Overall Score: ${evaluationResult.totalScore}% (${evaluationResult.officialGrade})`;
+    const msg = `Saved Section 2 Evaluation${selectedEvalMonthLabel ? ` (${selectedEvalMonthLabel})` : ''}! ERA: ${eraScoreResult.fiveDimScore.toFixed(1)}% • Contractor: ${contractorScoreResult.fiveDimScore.toFixed(1)}% • Official Average: ${averagedScoreResult.fiveDimScore.toFixed(1)}%`;
     setSaveSuccessMsg(msg);
     setTimeout(() => setSaveSuccessMsg(null), 5000);
   };
@@ -1330,7 +1369,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                   )}
                 </button>
 
-                {!isReadonly && isAdmin && (
+                {!isReadonly && canEditAnyStakeholder && (
                   <button
                     type="button"
                     onClick={() => setIsAddingRemark(!isAddingRemark)}
@@ -1479,6 +1518,16 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                               <span className="font-mono font-black text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/80 px-2 py-0.5 rounded-md text-[11px] border border-indigo-200/60 dark:border-indigo-800">
                                 {entry.criterionCode}
                               </span>
+                              {entry.stakeholder === 'era' && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                  ERA
+                                </span>
+                              )}
+                              {entry.stakeholder === 'contractor' && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                  Contractor
+                                </span>
+                              )}
                               <span className="font-bold text-slate-800 dark:text-slate-100">
                                 {meta?.name || `Criterion ${entry.criterionCode}`}
                               </span>
@@ -1579,7 +1628,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
           className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-slate-800 text-indigo-300 hover:text-white border border-indigo-500/30 transition flex items-center gap-2 cursor-pointer shadow-xs"
         >
           <ShieldCheck className="w-4 h-4 text-indigo-400" />
-          <span>{showExecutiveCard ? "Hide Master Evaluation Executive Scorecard" : `📊 Master Evaluation Summary (Overall Score: ${evaluationResult.overallScore.toFixed(1)}% - Grade ${evaluationResult.officialGrade}) — Click to View`}</span>
+          <span>{showExecutiveCard ? "Hide Master Evaluation Executive Scorecard" : `Master Evaluation Summary (Avg Section 2: ${averagedScoreResult.fiveDimScore.toFixed(1)}% · ERA ${eraScoreResult.fiveDimScore.toFixed(1)}% · Contr. ${contractorScoreResult.fiveDimScore.toFixed(1)}% — Grade ${averagedScoreResult.officialGrade})`}</span>
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1845,6 +1894,129 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
         </div>
       </div>
       )}
+
+      {/* DUAL-STAKEHOLDER EVALUATION SELECTOR & AVERAGE BAR (ERA + CONTRACTOR) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div>
+            <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white flex items-center gap-2">
+              <Users className="w-4 h-4 text-indigo-500 shrink-0" />
+              Section 2 Dual-Stakeholder Evaluation (ERA &amp; Contractor Average)
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              ERA and the Contractor each conduct an independent Section 2 performance evaluation; the official Section 2 score is the arithmetic average (ERA + Contractor) &divide; 2.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono shrink-0">
+            <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold border border-slate-200 dark:border-slate-700">
+              Active View: {activeStakeholder === 'era' ? 'ERA Evaluation' : activeStakeholder === 'contractor' ? 'Contractor Evaluation' : 'Combined Average'}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Card 1: ERA Evaluation */}
+          <button
+            type="button"
+            onClick={() => setActiveStakeholder('era')}
+            className={`text-left p-3.5 rounded-xl border transition cursor-pointer min-w-0 ${
+              activeStakeholder === 'era'
+                ? 'bg-blue-50/90 dark:bg-blue-950/50 border-blue-500 ring-2 ring-blue-500/30'
+                : 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-blue-700 dark:text-blue-300 truncate">
+                1. ERA Evaluation
+              </span>
+              <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                canEditEra
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+              }`}>
+                {canEditEra ? 'Editable' : 'Read-Only'}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 mt-2">
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                {eraScoreResult.fiveDimScore.toFixed(1)}%
+              </span>
+              <span className="text-xs font-bold text-blue-700 dark:text-blue-300 font-mono">
+                Likert {eraScoreResult.averageLikert.toFixed(2)}/5
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+              {eraMeta.evaluatedBy ? `Last updated by ${eraMeta.evaluatedBy}` : 'Employer / ERA Engineering Assessment'}
+            </p>
+          </button>
+
+          {/* Card 2: Contractor Evaluation */}
+          <button
+            type="button"
+            onClick={() => setActiveStakeholder('contractor')}
+            className={`text-left p-3.5 rounded-xl border transition cursor-pointer min-w-0 ${
+              activeStakeholder === 'contractor'
+                ? 'bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-500 ring-2 ring-emerald-500/30'
+                : 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 truncate">
+                2. Contractor Evaluation
+              </span>
+              <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                canEditContractor
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+              }`}>
+                {canEditContractor ? 'Editable' : 'Read-Only'}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 mt-2">
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                {contractorScoreResult.fiveDimScore.toFixed(1)}%
+              </span>
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 font-mono">
+                Likert {contractorScoreResult.averageLikert.toFixed(2)}/5
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+              {contractorMeta.evaluatedBy ? `Last updated by ${contractorMeta.evaluatedBy}` : 'Contractor Site Supervision Feedback'}
+            </p>
+          </button>
+
+          {/* Card 3: Combined Official Average */}
+          <button
+            type="button"
+            onClick={() => setActiveStakeholder('combined')}
+            className={`text-left p-3.5 rounded-xl border transition cursor-pointer min-w-0 ${
+              activeStakeholder === 'combined'
+                ? 'bg-indigo-50/90 dark:bg-indigo-950/60 border-indigo-500 ring-2 ring-indigo-500/30'
+                : 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 truncate">
+                3. Official Average (ERA + Contr.)
+              </span>
+              <span className="px-2 py-0.5 rounded text-[10px] font-black bg-indigo-600 text-white shrink-0">
+                Section 2 Score
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 mt-2">
+              <span className="text-2xl font-black font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
+                {averagedScoreResult.fiveDimScore.toFixed(1)}%
+              </span>
+              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 font-mono">
+                Grade {averagedScoreResult.officialGrade}
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums mt-1 truncate">
+              ({eraScoreResult.fiveDimScore.toFixed(1)}% + {contractorScoreResult.fiveDimScore.toFixed(1)}%) &divide; 2 = {averagedScoreResult.fiveDimScore.toFixed(1)}%
+            </p>
+          </button>
+        </div>
+      </div>
 
       {/* TOP: Multi-Tab Performance Segment Controller (5 Options) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded-2xl border border-slate-200/60 dark:border-slate-800/80">
@@ -2400,7 +2572,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-center lg:justify-end">
-              {!isReadonly && isAdmin && (
+              {!isReadonly && canEditActiveView && (
                 <>
                   <button
                     type="button"
@@ -2457,14 +2629,18 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 </>
               )}
 
-              {!isReadonly && isAdmin && (
+              {!isReadonly && canEditAnyStakeholder && (
                 <button
                   type="button"
                   onClick={handleSaveEvaluation}
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5 text-indigo-200" />
-                  Save & Record Official Score
+                  {activeStakeholder === 'era'
+                    ? 'Save ERA Evaluation'
+                    : activeStakeholder === 'contractor'
+                      ? 'Save Contractor Evaluation'
+                      : 'Save & Record Official Average'}
                 </button>
               )}
 
@@ -2492,9 +2668,16 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 {renderDimensionIcon(selectedDimension, "w-5 h-5")}
               </div>
               <div className="space-y-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="px-2 py-0.5 rounded bg-indigo-500/40 text-indigo-100 font-mono text-[10px] uppercase font-bold">
                     Dimension {selectedDimension}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white/15 text-white font-mono text-[10px] uppercase font-bold">
+                    {activeStakeholder === 'era'
+                      ? 'ERA Stakeholder View'
+                      : activeStakeholder === 'contractor'
+                        ? 'Contractor Stakeholder View'
+                        : 'Combined Average View'}
                   </span>
                   <span className="text-xs text-indigo-200 font-medium">Weight: {DIMENSIONS_META[selectedDimension].weight}%</span>
                 </div>
@@ -2505,10 +2688,15 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
               </div>
             </div>
 
-            <div className="bg-indigo-700 dark:bg-indigo-900/60 p-3 rounded-xl text-center border border-indigo-500/20 shrink-0 font-mono">
-              <span className="text-[10px] text-indigo-200 block font-bold uppercase">Earned Points</span>
+            <div className="bg-indigo-700 dark:bg-indigo-900/60 p-3 rounded-xl text-center border border-indigo-500/20 shrink-0 font-mono tabular-nums">
+              <span className="text-[10px] text-indigo-200 block font-bold uppercase">
+                {activeStakeholder === 'combined' ? 'Combined Avg Points' : activeStakeholder === 'era' ? 'ERA Points' : 'Contractor Points'}
+              </span>
               <span className="text-lg font-black text-white">
                 {evaluationResult.dimensionScores[selectedDimension].toFixed(1)} / {DIMENSIONS_META[selectedDimension].weight} pts
+              </span>
+              <span className="text-[10px] text-indigo-200 block mt-0.5">
+                ERA {eraScoreResult.dimensionScores[selectedDimension].toFixed(1)} · Contr. {contractorScoreResult.dimensionScores[selectedDimension].toFixed(1)}
               </span>
             </div>
           </div>
@@ -2736,8 +2924,15 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                       <div className="divide-y divide-slate-100 dark:divide-slate-800">
                         {group.items.map((criterion, critIdx) => {
                           const evalItem = evaluations[criterion.code] || { score: 4 };
+                          const eraItem = eraEvaluations[criterion.code] || { score: 4 };
+                          const contractorItem = contractorEvaluations[criterion.code] || { score: 4 };
+                          const eraScore = eraItem.score || 1;
+                          const contractorScore = contractorItem.score || 1;
+                          const avgCriterionScore = (eraScore + contractorScore) / 2;
                           const currentScore = evalItem.score || 1;
                           const isOverridden = !!manualOverrides[criterion.code];
+                          const isEraOverridden = !!eraOverrides[criterion.code];
+                          const isContractorOverridden = !!contractorOverrides[criterion.code];
                           
                           const sourceInfo = getCriterionSourceInfo(criterion);
                           const isSubmittal = sourceInfo.source === 'auto_submittal';
@@ -2820,11 +3015,11 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
                                     {/* Evaluation Status & Override Indicator */}
                                     {isOverridden ? (
-                                      <div className="flex items-center gap-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300">
-                                          ✍ Manual Override
+                                          Manual Override
                                         </span>
-                                        {!isReadonly && isAdmin && (
+                                        {!isReadonly && activeStakeholder !== 'combined' && canEditActiveView && (
                                           <button
                                             type="button"
                                             onClick={() => handleResetCriterionToAuto(criterion)}
@@ -2833,6 +3028,26 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                                           >
                                             <RotateCcw className="w-2.5 h-2.5" />
                                             Reset to Auto
+                                          </button>
+                                        )}
+                                        {!isReadonly && activeStakeholder === 'combined' && isEraOverridden && canEditEra && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleResetCriterionToAuto(criterion, 'era')}
+                                            className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                                          >
+                                            <RotateCcw className="w-2.5 h-2.5" />
+                                            Reset ERA
+                                          </button>
+                                        )}
+                                        {!isReadonly && activeStakeholder === 'combined' && isContractorOverridden && canEditContractor && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleResetCriterionToAuto(criterion, 'contractor')}
+                                            className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                                          >
+                                            <RotateCcw className="w-2.5 h-2.5" />
+                                            Reset Contr.
                                           </button>
                                         )}
                                       </div>
@@ -2923,21 +3138,54 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
                                     {/* Optional Evaluator Qualitative Notes Input for User Evaluated criteria */}
                                     {isUserEval && (
-                                      <div className="pt-2 mt-2 border-t border-slate-200/60 dark:border-slate-700/60 space-y-1">
+                                      <div className="pt-2 mt-2 border-t border-slate-200/60 dark:border-slate-700/60 space-y-1.5">
                                         <div className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-[10px] font-bold">
                                           <Award className="w-3 h-3" />
-                                          <span>Qualitative Supervisory Assessment (User Input Required)</span>
+                                          <span>
+                                            {activeStakeholder === 'combined'
+                                              ? 'Stakeholder Observations (ERA & Contractor)'
+                                              : activeStakeholder === 'era'
+                                                ? 'ERA Qualitative Supervisory Observation'
+                                                : 'Contractor Qualitative Supervision Observation'}
+                                          </span>
                                         </div>
-                                        <div className="flex items-center gap-2">
-                                          <input
-                                            type="text"
-                                            disabled={isReadonly || !isAdmin}
-                                            value={evalItem.notes || ''}
-                                            onChange={(e) => handleNotesChange(criterion.code, e.target.value)}
-                                            placeholder="Add evaluator assessment notes, evidence, or observation..."
-                                            className="w-full px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-750 text-slate-800 dark:text-slate-200 focus:ring-1 focus:ring-amber-500 outline-none placeholder:text-slate-400 disabled:opacity-60"
-                                          />
-                                        </div>
+                                        {activeStakeholder === 'combined' ? (
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            <div>
+                                              <label className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block mb-0.5">ERA Note</label>
+                                              <input
+                                                type="text"
+                                                disabled={isReadonly || !canEditEra}
+                                                value={eraItem.notes || ''}
+                                                onChange={(e) => handleNotesChange(criterion.code, e.target.value, 'era')}
+                                                placeholder="ERA assessment observation..."
+                                                className="w-full px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-slate-800 dark:text-slate-200 focus:ring-1 focus:ring-blue-500 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                                              />
+                                            </div>
+                                            <div>
+                                              <label className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block mb-0.5">Contractor Note</label>
+                                              <input
+                                                type="text"
+                                                disabled={isReadonly || !canEditContractor}
+                                                value={contractorItem.notes || ''}
+                                                onChange={(e) => handleNotesChange(criterion.code, e.target.value, 'contractor')}
+                                                placeholder="Contractor assessment observation..."
+                                                className="w-full px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-slate-800 dark:text-slate-200 focus:ring-1 focus:ring-emerald-500 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                                              />
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div className="flex items-center gap-2">
+                                            <input
+                                              type="text"
+                                              disabled={isReadonly || !canEditActiveView}
+                                              value={evalItem.notes || ''}
+                                              onChange={(e) => handleNotesChange(criterion.code, e.target.value)}
+                                              placeholder={`Add ${activeStakeholder === 'era' ? 'ERA' : 'Contractor'} evaluator notes, evidence, or observation...`}
+                                              className="w-full px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-750 text-slate-800 dark:text-slate-200 focus:ring-1 focus:ring-amber-500 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                                            />
+                                          </div>
+                                        )}
                                       </div>
                                     )}
                                   </div>
@@ -2969,52 +3217,128 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                                   )}
                                 </div>
 
-                                {/* Right: Likert scale 1 to 5 selector */}
-                                <div className="flex flex-col items-start lg:items-end gap-1.5 shrink-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-[10px] font-bold text-slate-400">
-                                      {isAuto ? 'Score (Click to Override):' : 'Evaluator Rating (1–5):'}
-                                    </span>
-                                    <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-                                      {[1, 2, 3, 4, 5].map((val) => {
-                                        const isActive = currentScore === val;
-                                        return (
-                                          <button
-                                            key={val}
-                                            type="button"
-                                            disabled={isReadonly || !isAdmin}
-                                            onClick={() => handleScoreChange(criterion.code, val)}
-                                            title={`Score ${val} — ${val === 5 ? 'Superior' : val === 4 ? 'Good' : val === 3 ? 'Acceptable' : val === 2 ? 'Marginal' : 'Deficient'}`}
-                                            className={`w-7 h-7 rounded-lg text-xs font-black transition flex items-center justify-center cursor-pointer ${
-                                              isActive
-                                                ? val >= 4
-                                                  ? 'bg-emerald-600 text-white shadow-2xs'
-                                                  : val === 3
-                                                  ? 'bg-amber-500 text-white shadow-2xs'
-                                                  : 'bg-rose-600 text-white shadow-2xs'
-                                                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
-                                            } disabled:opacity-50 disabled:cursor-not-allowed`}
-                                          >
-                                            {val}
-                                          </button>
-                                        );
-                                      })}
+                                {/* Right: Likert scale 1 to 5 selector (Per-Stakeholder or Dual Combined) */}
+                                {activeStakeholder === 'combined' ? (
+                                  <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
+                                    {/* ERA Row */}
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[10px] font-black uppercase text-blue-700 dark:text-blue-300 w-16 lg:text-right">
+                                        ERA:
+                                      </span>
+                                      <div className="flex items-center gap-1 bg-blue-50/70 dark:bg-blue-950/40 p-1 rounded-xl border border-blue-200 dark:border-blue-800">
+                                        {[1, 2, 3, 4, 5].map((val) => {
+                                          const isActive = eraScore === val;
+                                          return (
+                                            <button
+                                              key={`era-${val}`}
+                                              type="button"
+                                              disabled={isReadonly || !canEditEra}
+                                              onClick={() => handleScoreChange(criterion.code, val, 'era')}
+                                              title={`ERA Score ${val}`}
+                                              className={`w-6 h-6 rounded-lg text-[11px] font-black transition flex items-center justify-center cursor-pointer ${
+                                                isActive
+                                                  ? val >= 4
+                                                    ? 'bg-emerald-600 text-white shadow-2xs'
+                                                    : val === 3
+                                                    ? 'bg-amber-500 text-white shadow-2xs'
+                                                    : 'bg-rose-600 text-white shadow-2xs'
+                                                  : 'text-slate-600 dark:text-slate-400 hover:bg-blue-100 dark:hover:bg-blue-900'
+                                              } disabled:opacity-50 disabled:cursor-not-allowed`}
+                                            >
+                                              {val}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+
+                                    {/* Contractor Row */}
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[10px] font-black uppercase text-emerald-700 dark:text-emerald-300 w-16 lg:text-right">
+                                        Contractor:
+                                      </span>
+                                      <div className="flex items-center gap-1 bg-emerald-50/70 dark:bg-emerald-950/40 p-1 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                                        {[1, 2, 3, 4, 5].map((val) => {
+                                          const isActive = contractorScore === val;
+                                          return (
+                                            <button
+                                              key={`contr-${val}`}
+                                              type="button"
+                                              disabled={isReadonly || !canEditContractor}
+                                              onClick={() => handleScoreChange(criterion.code, val, 'contractor')}
+                                              title={`Contractor Score ${val}`}
+                                              className={`w-6 h-6 rounded-lg text-[11px] font-black transition flex items-center justify-center cursor-pointer ${
+                                                isActive
+                                                  ? val >= 4
+                                                    ? 'bg-emerald-600 text-white shadow-2xs'
+                                                    : val === 3
+                                                    ? 'bg-amber-500 text-white shadow-2xs'
+                                                    : 'bg-rose-600 text-white shadow-2xs'
+                                                  : 'text-slate-600 dark:text-slate-400 hover:bg-emerald-100 dark:hover:bg-emerald-900'
+                                              } disabled:opacity-50 disabled:cursor-not-allowed`}
+                                            >
+                                              {val}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+
+                                    {/* Combined Average Readout */}
+                                    <div className="text-[10px] font-bold font-mono tabular-nums px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                      Avg: ({eraScore} + {contractorScore}) &divide; 2 = <strong className="font-black">{avgCriterionScore.toFixed(1)} / 5</strong>
                                     </div>
                                   </div>
+                                ) : (
+                                  <div className="flex flex-col items-start lg:items-end gap-1.5 shrink-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-[10px] font-bold text-slate-400">
+                                        {activeStakeholder === 'era' ? 'ERA Rating (1–5):' : 'Contractor Rating (1–5):'}
+                                      </span>
+                                      <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                                        {[1, 2, 3, 4, 5].map((val) => {
+                                          const isActive = currentScore === val;
+                                          return (
+                                            <button
+                                              key={val}
+                                              type="button"
+                                              disabled={isReadonly || !canEditActiveView}
+                                              onClick={() => handleScoreChange(criterion.code, val)}
+                                              title={`Score ${val} — ${val === 5 ? 'Superior' : val === 4 ? 'Good' : val === 3 ? 'Acceptable' : val === 2 ? 'Marginal' : 'Deficient'}`}
+                                              className={`w-7 h-7 rounded-lg text-xs font-black transition flex items-center justify-center cursor-pointer ${
+                                                isActive
+                                                  ? val >= 4
+                                                    ? 'bg-emerald-600 text-white shadow-2xs'
+                                                    : val === 3
+                                                    ? 'bg-amber-500 text-white shadow-2xs'
+                                                    : 'bg-rose-600 text-white shadow-2xs'
+                                                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                              } disabled:opacity-50 disabled:cursor-not-allowed`}
+                                            >
+                                              {val}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
 
-                                  <div className="text-[10px] font-bold font-mono">
-                                    <span className={
-                                      currentScore >= 4 ? 'text-emerald-600 dark:text-emerald-400' :
-                                      currentScore === 3 ? 'text-amber-600 dark:text-amber-400' :
-                                      'text-rose-600 dark:text-rose-400'
-                                    }>
-                                      {currentScore === 5 ? '5 - Superior' :
-                                       currentScore === 4 ? '4 - Good' :
-                                       currentScore === 3 ? '3 - Acceptable' :
-                                       currentScore === 2 ? '2 - Marginal' : '1 - Deficient'}
-                                    </span>
+                                    <div className="text-[10px] font-bold font-mono tabular-nums flex flex-wrap items-center gap-2">
+                                      <span className={
+                                        currentScore >= 4 ? 'text-emerald-600 dark:text-emerald-400' :
+                                        currentScore === 3 ? 'text-amber-600 dark:text-amber-400' :
+                                        'text-rose-600 dark:text-rose-400'
+                                      }>
+                                        {currentScore === 5 ? '5 - Superior' :
+                                         currentScore === 4 ? '4 - Good' :
+                                         currentScore === 3 ? '3 - Acceptable' :
+                                         currentScore === 2 ? '2 - Marginal' : '1 - Deficient'}
+                                      </span>
+                                      <span className="text-slate-400">
+                                        • {activeStakeholder === 'era' ? `Contr: ${contractorScore}/5` : `ERA: ${eraScore}/5`} • Avg: {avgCriterionScore.toFixed(1)}/5
+                                      </span>
+                                    </div>
                                   </div>
-                                </div>
+                                )}
                               </div>
                             </div>
                           );
@@ -3030,7 +3354,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
           {/* Footer Save / Auto-Evaluate Options */}
           <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              {!isReadonly && isAdmin && (
+              {!isReadonly && canEditActiveView && (
                 <>
                   <button
                     type="button"
@@ -3078,13 +3402,17 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 Print All Section 2 PDF
               </button>
 
-              {!isReadonly && isAdmin && (
+              {!isReadonly && canEditAnyStakeholder && (
                 <button
                   onClick={handleSaveEvaluation}
                   className="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5 text-indigo-200" />
-                  Save & Record Official Score
+                  {activeStakeholder === 'era'
+                    ? 'Save ERA Evaluation'
+                    : activeStakeholder === 'contractor'
+                      ? 'Save Contractor Evaluation'
+                      : 'Save & Record Official Average'}
                 </button>
               )}
             </div>
@@ -3539,13 +3867,19 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 type="button"
                 onClick={() => {
                   const resolvedContractMode = pdfContractScope === 'CURRENT' ? contractTypeFilter : pdfContractScope;
-                  const entityLabel = isSoleConsultant
+                  const stakeholderLabel = activeStakeholder === 'era'
+                    ? 'ERA Stakeholder Evaluation'
+                    : activeStakeholder === 'contractor'
+                      ? 'Contractor Stakeholder Evaluation'
+                      : 'Combined Official Average (ERA + Contractor)';
+                  const baseEntityLabel = isSoleConsultant
                     ? `Sole Consultant (${consultant.firmName || 'Primary Firm'})`
                     : activeEvaluationEntity === 'jv_lead'
                       ? `JV Lead Partner: ${parsedJv.leadName} (${leadSharePct}%)`
                       : activeEvaluationEntity === 'jv_partner'
                         ? `JV Associate Partner: ${parsedJv.partnerName} (${partnerSharePct}%)`
                         : `Consolidated JV (${parsedJv.leadName} ${leadSharePct}% + ${parsedJv.partnerName} ${partnerSharePct}%)`;
+                  const entityLabel = `${baseEntityLabel} — ${stakeholderLabel}`;
 
                   const fname = downloadSection2EvaluationPdf({
                     project,

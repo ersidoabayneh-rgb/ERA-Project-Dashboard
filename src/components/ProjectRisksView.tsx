@@ -20,11 +20,104 @@ import {
   RotateCcw,
   ShieldCheck,
   Lock,
-  X
+  X,
+  BookOpen,
+  ChevronUp
 } from 'lucide-react';
 import { Project, RiskItem, KpiAllocatedItem, User } from '../types';
 import { getIntegratedKpiAllocated, buildKpiHierarchy } from '../data/defaultProject';
 import { isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
+
+interface ScaleDefinition {
+  level: number;
+  label: string;
+  shortMetric: string;
+  description: string;
+  badgeClass: string;
+}
+
+// International Standard Risk Scales aligned with ISO 31000:2018, PMI PMBOK, and FIDIC Highway Construction Guidelines
+const PROBABILITY_SCALE: ScaleDefinition[] = [
+  {
+    level: 1,
+    label: 'Rare',
+    shortMetric: '< 10% likelihood',
+    description: 'Exceptional event; may occur only in extreme circumstances (> 10-year return or minimal chance during project life).',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/60'
+  },
+  {
+    level: 2,
+    label: 'Unlikely',
+    shortMetric: '10% – 30% likelihood',
+    description: 'Not expected under normal conditions, though possible once in 3–10 years or under unusual site constraints.',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/30 dark:text-teal-300 dark:border-teal-800/60'
+  },
+  {
+    level: 3,
+    label: 'Possible',
+    shortMetric: '31% – 60% likelihood',
+    description: 'Moderate chance; may occur occasionally (1–3 year frequency) or has occurred on comparable road corridors.',
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/60'
+  },
+  {
+    level: 4,
+    label: 'Likely',
+    shortMetric: '61% – 85% likelihood',
+    description: 'High likelihood; expected to occur in most circumstances or seasonally during construction.',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/30 dark:text-orange-300 dark:border-orange-800/60'
+  },
+  {
+    level: 5,
+    label: 'Almost Certain',
+    shortMetric: '> 85% likelihood',
+    description: 'Expected to occur repeatedly or continuously on active work fronts unless proactive controls are enforced.',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800/60'
+  }
+];
+
+const IMPACT_SCALE: ScaleDefinition[] = [
+  {
+    level: 1,
+    label: 'Negligible',
+    shortMetric: '< 1% cost · < 1 wk delay',
+    description: 'Minimal cost variance (< 1% contract sum), non-critical delay (< 1 week), or routine minor rework within tolerance.',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/60'
+  },
+  {
+    level: 2,
+    label: 'Minor',
+    shortMetric: '1% – 3% cost · 1–4 wks',
+    description: 'Limited cost impact (1%–3% contract sum), 1–4 weeks recoverable schedule slip, or localized remedial works.',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/30 dark:text-teal-300 dark:border-teal-800/60'
+  },
+  {
+    level: 3,
+    label: 'Moderate',
+    shortMetric: '3% – 7% cost · 1–3 mos',
+    description: 'Noticeable cost increase (3%–7%), 1–3 months critical path delay (potential EOT/VO), or section redesign.',
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/60'
+  },
+  {
+    level: 4,
+    label: 'Major',
+    shortMetric: '7% – 15% cost · 3–6 mos',
+    description: 'Substantial cost overrun (7%–15%), 3–6 months major disruption (FIDIC Sub-Clause 8.4 claim), or major ROW/structural failure.',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/30 dark:text-orange-300 dark:border-orange-800/60'
+  },
+  {
+    level: 5,
+    label: 'Catastrophic',
+    shortMetric: '> 15% cost · > 6 mos',
+    description: 'Severe cost overrun (> 15% contract sum), > 6 months delay, safety fatality/irreversible environmental harm, or termination risk.',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800/60'
+  }
+];
+
+const getProbabilityScale = (val: number): ScaleDefinition =>
+  PROBABILITY_SCALE.find(s => s.level === Number(val)) || PROBABILITY_SCALE[2];
+
+const getImpactScale = (val: number): ScaleDefinition =>
+  IMPACT_SCALE.find(s => s.level === Number(val)) || IMPACT_SCALE[2];
 
 interface ProjectRisksViewProps {
   project: Project;
@@ -54,6 +147,7 @@ export default function ProjectRisksView({
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [showScaleGuide, setShowScaleGuide] = useState(true);
 
   // New Risk Form State
   const [newCategory, setNewCategory] = useState('Technical');
@@ -520,7 +614,7 @@ export default function ProjectRisksView({
         className={`relative flex flex-col items-center justify-center h-12 w-full rounded-xl border text-xs font-bold transition-all duration-150 ${cellBg} ${
           isSelected ? 'ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-slate-900 scale-[1.03] z-10 shadow-md' : 'shadow-2xs'
         }`}
-        title={`Probability: ${prob}, Impact: ${imp} (Exposure: ${score}) | ${count} Risks`}
+        title={`Probability: ${prob} (${getProbabilityScale(prob).label}, ${getProbabilityScale(prob).shortMetric}), Impact: ${imp} (${getImpactScale(imp).label}) | Exposure: ${score} | ${count} Risks`}
       >
         <span className="text-[9px] text-slate-400/85 block absolute top-1 left-1.5 font-mono">
           {score}
@@ -1202,33 +1296,37 @@ export default function ProjectRisksView({
                 />
               </div>
 
-              <div className="md:col-span-2 space-y-1">
-                <label className="text-[10px] text-slate-400 uppercase tracking-wide">Probability (1-5)</label>
+              <div className="md:col-span-3 space-y-1.5">
+                <label className="text-[10px] text-slate-400 uppercase tracking-wide">Probability (1–5 ISO/PMI Scale)</label>
                 <select
                   value={newProbability}
-                  onChange={(e) => setNewProbability(parseInt(e.target.value))}
+                  onChange={(e) => setNewProbability(parseInt(e.target.value, 10))}
                   className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-705 py-2 px-3 rounded-xl text-slate-700 dark:text-slate-300 font-bold outline-none font-mono"
                 >
-                  {[1, 2, 3, 4, 5].map(v => (
-                    <option key={v} value={v}>{v} - {v === 1 ? 'Rare' : v === 2 ? 'Unlikely' : v === 3 ? 'Possible' : v === 4 ? 'Likely' : 'Almost Certain'}</option>
+                  {PROBABILITY_SCALE.map(s => (
+                    <option key={s.level} value={s.level}>
+                      {s.level} — {s.label} ({s.shortMetric})
+                    </option>
                   ))}
                 </select>
               </div>
 
-              <div className="md:col-span-2 space-y-1">
-                <label className="text-[10px] text-slate-400 uppercase tracking-wide">Impact Severity (1-5)</label>
+              <div className="md:col-span-3 space-y-1.5">
+                <label className="text-[10px] text-slate-400 uppercase tracking-wide">Impact Severity (1–5 ISO/FIDIC Scale)</label>
                 <select
                   value={newImpact}
-                  onChange={(e) => setNewImpact(parseInt(e.target.value))}
+                  onChange={(e) => setNewImpact(parseInt(e.target.value, 10))}
                   className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-705 py-2 px-3 rounded-xl text-slate-700 dark:text-slate-300 font-bold outline-none font-mono"
                 >
-                  {[1, 2, 3, 4, 5].map(v => (
-                    <option key={v} value={v}>{v} - {v === 1 ? 'Negligible' : v === 2 ? 'Minor' : v === 3 ? 'Moderate' : v === 4 ? 'Major' : 'Catastrophic'}</option>
+                  {IMPACT_SCALE.map(s => (
+                    <option key={s.level} value={s.level}>
+                      {s.level} — {s.label} ({s.shortMetric})
+                    </option>
                   ))}
                 </select>
               </div>
 
-              <div className="md:col-span-4 space-y-1">
+              <div className="md:col-span-3 space-y-1">
                 <label className="text-[10px] text-slate-400 uppercase tracking-wide">Mitigation Protocol / Plan</label>
                 <input
                   type="text"
@@ -1239,7 +1337,7 @@ export default function ProjectRisksView({
                 />
               </div>
 
-              <div className="md:col-span-4 space-y-1">
+              <div className="md:col-span-3 space-y-1">
                 <label className="text-[10px] text-slate-400 uppercase tracking-wide">Mitigation Action</label>
                 <input
                   type="text"
@@ -1250,17 +1348,28 @@ export default function ProjectRisksView({
                 />
               </div>
 
-              <div className="md:col-span-2 space-y-1">
-                <label className="text-[10px] text-slate-400 uppercase tracking-wide">Status</label>
-                <select
-                  value={newStatus}
-                  onChange={(e) => setNewStatus(e.target.value as any)}
-                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-705 py-2 px-3 rounded-xl text-slate-700 dark:text-slate-300 font-bold outline-none"
-                >
-                  <option value="Active">Active (1.0)</option>
-                  <option value="Mitigated">Mitigated (0.5)</option>
-                  <option value="Retired">Retired (0.0)</option>
-                </select>
+              <div className="md:col-span-12 flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <label className="text-[10px] text-slate-400 uppercase tracking-wide">Status:</label>
+                  <select
+                    value={newStatus}
+                    onChange={(e) => setNewStatus(e.target.value as any)}
+                    className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-705 py-1.5 px-3 rounded-xl text-slate-700 dark:text-slate-300 font-bold outline-none"
+                  >
+                    <option value="Active">Active (1.0)</option>
+                    <option value="Mitigated">Mitigated (0.5)</option>
+                    <option value="Retired">Retired (0.0)</option>
+                  </select>
+                </div>
+                {(() => {
+                  const previewScore = newProbability * newImpact;
+                  const exp = getExposureLevel(previewScore);
+                  return (
+                    <span className={`text-[10px] font-mono font-extrabold px-2.5 py-1 rounded-lg border ${exp.color}`}>
+                      Calculated Risk Exposure: {newProbability} × {newImpact} = {previewScore} ({exp.label})
+                    </span>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1370,7 +1479,22 @@ export default function ProjectRisksView({
                 Road Construction Hazards Log ({filteredRisks.length})
               </h3>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowScaleGuide(prev => !prev)}
+                  className={`text-[10px] font-extrabold py-1 px-2.5 rounded-lg border transition flex items-center gap-1 cursor-pointer ${
+                    showScaleGuide
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                  }`}
+                  title="Show or hide ISO 31000 / PMI / FIDIC Probability & Impact scale definitions"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  <span>{showScaleGuide ? 'Hide Scale Guide' : 'Scale Guide (1–5)'}</span>
+                  {showScaleGuide ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+
                 {/* Category select */}
                 <select
                   value={categoryFilter}
@@ -1420,12 +1544,72 @@ export default function ProjectRisksView({
               </div>
             </div>
 
+            {/* International Standard Probability & Impact Scale Definitions (ISO 31000 / PMI / FIDIC) */}
+            {showScaleGuide && (
+              <div className="bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800 pb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
+                    International Standard Rating Scale (ISO 31000 / PMI / FIDIC Highway Guidelines)
+                  </span>
+                  <span className="text-[9px] font-semibold text-slate-400">
+                    Exposure Score = Probability (1–5) × Impact (1–5)
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Probability 1-5 Scale */}
+                  <div className="space-y-1">
+                    <div className="text-[9px] font-black uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                      Probability Scale (Likelihood of Occurrence)
+                    </div>
+                    <div className="space-y-1">
+                      {PROBABILITY_SCALE.map(s => (
+                        <div key={`p-guide-${s.level}`} className="flex items-start gap-2 text-[10px] bg-white dark:bg-slate-950/60 border border-slate-150 dark:border-slate-800 rounded-lg px-2 py-1">
+                          <span className={`px-1.5 py-0.5 rounded font-mono font-black border shrink-0 text-[9px] ${s.badgeClass}`}>
+                            {s.level}
+                          </span>
+                          <div className="min-w-0 leading-snug">
+                            <span className="font-extrabold text-slate-800 dark:text-slate-100">{s.label}</span>
+                            <span className="text-slate-400 font-mono text-[9px] ml-1">({s.shortMetric})</span>
+                            <p className="text-[9.5px] text-slate-500 dark:text-slate-400">{s.description}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Impact 1-5 Scale */}
+                  <div className="space-y-1">
+                    <div className="text-[9px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                      Impact Severity Scale (Cost, Schedule, Safety &amp; Quality)
+                    </div>
+                    <div className="space-y-1">
+                      {IMPACT_SCALE.map(s => (
+                        <div key={`i-guide-${s.level}`} className="flex items-start gap-2 text-[10px] bg-white dark:bg-slate-950/60 border border-slate-150 dark:border-slate-800 rounded-lg px-2 py-1">
+                          <span className={`px-1.5 py-0.5 rounded font-mono font-black border shrink-0 text-[9px] ${s.badgeClass}`}>
+                            {s.level}
+                          </span>
+                          <div className="min-w-0 leading-snug">
+                            <span className="font-extrabold text-slate-800 dark:text-slate-100">{s.label}</span>
+                            <span className="text-slate-400 font-mono text-[9px] ml-1">({s.shortMetric})</span>
+                            <p className="text-[9.5px] text-slate-500 dark:text-slate-400">{s.description}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {selectedCell && (
-              <div className="bg-blue-50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/50 rounded-xl p-2 px-3 text-[10px] font-extrabold text-blue-600 dark:text-blue-400 flex justify-between items-center">
-                <span>Filtering Matrix cell where Probability = {selectedCell.prob} and Impact = {selectedCell.imp} (Exposure: {selectedCell.prob * selectedCell.imp})</span>
+              <div className="bg-blue-50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/50 rounded-xl p-2 px-3 text-[10px] font-extrabold text-blue-600 dark:text-blue-400 flex justify-between items-center gap-2">
+                <span>
+                  Filtering Matrix cell: Probability = {selectedCell.prob} ({getProbabilityScale(selectedCell.prob).label} · {getProbabilityScale(selectedCell.prob).shortMetric}) &amp; Impact = {selectedCell.imp} ({getImpactScale(selectedCell.imp).label}) · Exposure: {selectedCell.prob * selectedCell.imp}
+                </span>
                 <button
                   onClick={() => setSelectedCell(null)}
-                  className="bg-blue-100 hover:bg-blue-200 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 px-1.5 py-0.5 rounded"
+                  className="bg-blue-100 hover:bg-blue-200 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 px-1.5 py-0.5 rounded shrink-0"
                 >
                   Reset Filter
                 </button>
@@ -1433,7 +1617,7 @@ export default function ProjectRisksView({
             )}
 
             {/* List container */}
-            <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
               {filteredRisks.length === 0 ? (
                 <div className="text-center py-12 text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
                   <Info className="w-8 h-8 mx-auto opacity-40 mb-2" />
@@ -1536,9 +1720,9 @@ export default function ProjectRisksView({
                       </div>
 
                       {/* Mitigation / Matrix Score adjustments */}
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-3 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                         
-                        <div className="md:col-span-4 flex flex-col gap-0.5">
+                        <div className="md:col-span-6 flex flex-col gap-0.5 min-w-0">
                           <span className="text-[8px] text-slate-400 font-mono uppercase tracking-wide">Mitigation Protocol</span>
                           {isReadonly ? (
                             <p className="text-slate-700 dark:text-slate-300 font-medium">
@@ -1554,7 +1738,7 @@ export default function ProjectRisksView({
                           )}
                         </div>
 
-                        <div className="md:col-span-4 flex flex-col gap-0.5">
+                        <div className="md:col-span-6 flex flex-col gap-0.5 min-w-0">
                           <span className="text-[8px] text-slate-400 font-mono uppercase tracking-wide">Mitigation Action</span>
                           {isReadonly ? (
                             <p className="text-slate-700 dark:text-slate-300 font-medium">
@@ -1571,38 +1755,62 @@ export default function ProjectRisksView({
                           )}
                         </div>
 
-                        <div className="md:col-span-2 flex flex-col gap-0.5 font-mono">
-                          <span className="text-[8px] text-slate-400 uppercase tracking-wide">Probability</span>
-                          {isReadonly ? (
-                            <span className="text-slate-700 dark:text-slate-300 font-bold">{r.probability}</span>
-                          ) : (
-                            <select
-                              value={r.probability}
-                              onChange={(e) => handleUpdateField(r.id, 'probability', parseInt(e.target.value))}
-                              className="bg-slate-50 dark:bg-slate-800 border rounded px-1 py-0.5 font-bold text-slate-600 dark:text-slate-300 outline-none"
-                            >
-                              {[1, 2, 3, 4, 5].map(v => (
-                                <option key={v} value={v}>{v}</option>
-                              ))}
-                            </select>
-                          )}
+                        <div className="md:col-span-6 flex flex-col gap-1 font-mono min-w-0">
+                          <span className="text-[8px] text-slate-400 uppercase tracking-wide">Probability (1–5 ISO/PMI Scale)</span>
+                          {(() => {
+                            const pScale = getProbabilityScale(r.probability);
+                            return (
+                              <>
+                                {isReadonly ? (
+                                  <span className={`text-[10px] font-bold px-2 py-1 rounded border w-fit ${pScale.badgeClass}`}>
+                                    {pScale.level} — {pScale.label} ({pScale.shortMetric})
+                                  </span>
+                                ) : (
+                                  <select
+                                    value={r.probability}
+                                    onChange={(e) => handleUpdateField(r.id, 'probability', parseInt(e.target.value, 10))}
+                                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 font-bold text-slate-700 dark:text-slate-200 outline-none text-[10px]"
+                                    title={`${pScale.level} — ${pScale.label} (${pScale.shortMetric}): ${pScale.description}`}
+                                  >
+                                    {PROBABILITY_SCALE.map(s => (
+                                      <option key={s.level} value={s.level}>
+                                        {s.level} — {s.label} ({s.shortMetric})
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
 
-                        <div className="md:col-span-2 flex flex-col gap-0.5 font-mono">
-                          <span className="text-[8px] text-slate-400 uppercase tracking-wide">Impact</span>
-                          {isReadonly ? (
-                            <span className="text-slate-700 dark:text-slate-300 font-bold">{r.impact}</span>
-                          ) : (
-                            <select
-                              value={r.impact}
-                              onChange={(e) => handleUpdateField(r.id, 'impact', parseInt(e.target.value))}
-                              className="bg-slate-50 dark:bg-slate-800 border rounded px-1 py-0.5 font-bold text-slate-600 dark:text-slate-300 outline-none"
-                            >
-                              {[1, 2, 3, 4, 5].map(v => (
-                                <option key={v} value={v}>{v}</option>
-                              ))}
-                            </select>
-                          )}
+                        <div className="md:col-span-6 flex flex-col gap-1 font-mono min-w-0">
+                          <span className="text-[8px] text-slate-400 uppercase tracking-wide">Impact Severity (1–5 ISO/FIDIC Scale)</span>
+                          {(() => {
+                            const iScale = getImpactScale(r.impact);
+                            return (
+                              <>
+                                {isReadonly ? (
+                                  <span className={`text-[10px] font-bold px-2 py-1 rounded border w-fit ${iScale.badgeClass}`}>
+                                    {iScale.level} — {iScale.label} ({iScale.shortMetric})
+                                  </span>
+                                ) : (
+                                  <select
+                                    value={r.impact}
+                                    onChange={(e) => handleUpdateField(r.id, 'impact', parseInt(e.target.value, 10))}
+                                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 font-bold text-slate-700 dark:text-slate-200 outline-none text-[10px]"
+                                    title={`${iScale.level} — ${iScale.label} (${iScale.shortMetric}): ${iScale.description}`}
+                                  >
+                                    {IMPACT_SCALE.map(s => (
+                                      <option key={s.level} value={s.level}>
+                                        {s.level} — {s.label} ({s.shortMetric})
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
 
                       </div>

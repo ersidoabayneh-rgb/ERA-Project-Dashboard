@@ -36,11 +36,15 @@ const adminApp = getApps().length
 const db = configuredDbId ? getFirestore(adminApp, configuredDbId) : getFirestore(adminApp);
 
 const BACKUP_DIR = path.resolve(__dirname, '.data', 'progress_plan_backups');
-if (!fs.existsSync(BACKUP_DIR)) {
-  try {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  } catch (e) {}
+const ATTACHMENTS_DIR = path.resolve(__dirname, '.data', 'attachments');
+for (const dir of [BACKUP_DIR, ATTACHMENTS_DIR]) {
+  if (!fs.existsSync(dir)) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (e) {}
+  }
 }
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // Strictly less than 10 MB
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -463,6 +467,104 @@ app.post('/api/projects/:projectId/supervision-consultant-contracts/:contractId/
     res.status(500).json({ error: 'Failed to approve contract' });
   }
 });
+// Variation & Claim Binary Attachment Endpoints (< 10 MB per file)
+function resolveAttachmentPaths(rawId: string): { binPath: string; metaPath: string } | null {
+  const safeId = path.basename(String(rawId || ''));
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(safeId)) return null;
+  const binPath = path.resolve(ATTACHMENTS_DIR, `${safeId}.bin`);
+  const metaPath = path.resolve(ATTACHMENTS_DIR, `${safeId}.meta.json`);
+  if (!binPath.startsWith(ATTACHMENTS_DIR + path.sep) || !metaPath.startsWith(ATTACHMENTS_DIR + path.sep)) {
+    return null;
+  }
+  return { binPath, metaPath };
+}
+
+app.post(
+  '/api/attachments/:attachmentId',
+  express.raw({ type: 'application/octet-stream', limit: '10mb' }),
+  (req: Request, res: Response): void => {
+    const paths = resolveAttachmentPaths(req.params.attachmentId);
+    if (!paths) {
+      res.status(400).json({ error: 'Invalid attachment identifier.' });
+      return;
+    }
+
+    const body = req.body;
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      res.status(400).json({ error: 'Empty or invalid attachment binary payload.' });
+      return;
+    }
+    if (body.length >= MAX_ATTACHMENT_BYTES) {
+      res.status(413).json({ error: 'Attachment size must be less than 10 MB.' });
+      return;
+    }
+
+    const rawName = String(req.headers['x-attachment-name'] || req.params.attachmentId);
+    let fileName = rawName;
+    try {
+      fileName = decodeURIComponent(rawName);
+    } catch {}
+    fileName = path.basename(fileName).replace(/[\r\n"]/g, '_').slice(0, 200) || 'attachment';
+    const fileType = String(req.headers['x-attachment-type'] || 'application/octet-stream').slice(0, 120);
+
+    try {
+      fs.writeFileSync(paths.binPath, body);
+      fs.writeFileSync(
+        paths.metaPath,
+        JSON.stringify({ fileName, fileType, sizeBytes: body.length, uploadedAt: new Date().toISOString() }),
+        'utf-8'
+      );
+      res.json({
+        success: true,
+        id: req.params.attachmentId,
+        storageUrl: `/api/attachments/${encodeURIComponent(req.params.attachmentId)}`,
+        sizeBytes: body.length
+      });
+    } catch (err: any) {
+      console.error('[ERA Attachments] Failed to save attachment:', err);
+      res.status(500).json({ error: 'Failed to store attachment on server.' });
+    }
+  }
+);
+
+app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
+  const paths = resolveAttachmentPaths(req.params.attachmentId);
+  if (!paths || !fs.existsSync(paths.binPath)) {
+    res.status(404).json({ error: 'Attachment not found.' });
+    return;
+  }
+
+  let fileName = `${req.params.attachmentId}.bin`;
+  let fileType = 'application/octet-stream';
+  if (fs.existsSync(paths.metaPath)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(paths.metaPath, 'utf-8'));
+      if (meta?.fileName) fileName = String(meta.fileName).replace(/[\r\n"]/g, '_');
+      if (meta?.fileType) fileType = String(meta.fileType);
+    } catch {}
+  }
+
+  res.setHeader('Content-Type', fileType);
+  res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.sendFile(paths.binPath);
+});
+
+app.delete('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
+  const paths = resolveAttachmentPaths(req.params.attachmentId);
+  if (!paths) {
+    res.status(400).json({ error: 'Invalid attachment identifier.' });
+    return;
+  }
+  try {
+    if (fs.existsSync(paths.binPath)) fs.unlinkSync(paths.binPath);
+    if (fs.existsSync(paths.metaPath)) fs.unlinkSync(paths.metaPath);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to delete attachment.' });
+  }
+});
+
 async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });

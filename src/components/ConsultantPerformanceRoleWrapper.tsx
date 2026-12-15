@@ -38,22 +38,25 @@ export function getRoleVisibilityFlags(
     r === 'era editor' ||
     r === 'era approver';
 
-  // Master Admin role check: CPM Admin, Directorate Admin, PMO Admin, and ERA users are NEVER Master Admin
+  const isContractorUser = r.includes('contractor');
+
+  // Master Admin role check: CPM Admin, Directorate Admin, PMO Admin, ERA, and Contractor users are NEVER Master Admin
   const isMasterAdminRole =
     !isCpmOrDirectorateAdmin &&
     !isPmoAdmin &&
     !isEraUser &&
+    !isContractorUser &&
     (isMasterAdminOverride === true ||
       r === 'master_admin' ||
       r === 'master admin' ||
       (r === 'admin' && !r.includes('cpm') && !r.includes('pmo') && !r.includes('directorate')));
 
-  // Executive Summary Header & Scorecards visibility: Hidden for PMO Admin; Visible for Master Admin, CPM Admin, Directorate Admin, ERA
+  // Executive Summary Header & Scorecards visibility: Hidden for PMO Admin; Visible for Master Admin, CPM Admin, Directorate Admin, ERA, Contractor
   const showHeaderAndScorecards = !isPmoAdmin;
 
-  // Section 1: Submittal Log & SLA Turnaround (Pillar I): Visible for Master Admin and PMO Admin; Hidden for CPM, Directorate Admin, and ERA
+  // Section 1: Submittal Log & SLA Turnaround (Pillar I): Visible for Master Admin and PMO Admin; Hidden for CPM, Directorate Admin, ERA, and Contractor
   const showSection1SubmittalLog =
-    isMasterAdminRole || isPmoAdmin || (!isCpmOrDirectorateAdmin && !isEraUser && !r.includes('directorate'));
+    isMasterAdminRole || isPmoAdmin || (!isCpmOrDirectorateAdmin && !isEraUser && !isContractorUser && !r.includes('directorate'));
 
   // Section 2: Supervision Consultant Performance Evaluation Criteria (Pillar II): Visible for all roles
   const showSection2EvaluationMatrix = true;

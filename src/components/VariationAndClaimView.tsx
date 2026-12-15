@@ -32,6 +32,11 @@ import {
   FileCheck
 } from 'lucide-react';
 import { Project, VariationClaimAttachment } from '../types';
+import {
+  saveAttachmentBlobToIdb,
+  getAttachmentBlobFromIdb,
+  deleteAttachmentBlobFromIdb
+} from '../lib/storage';
 
 export interface AuditLogEntry {
   timestamp: string;
@@ -297,8 +302,13 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
   const [attachmentManagerTarget, setAttachmentManagerTarget] = useState<{ type: 'vo' | 'claim'; id: string } | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<VariationClaimAttachment | null>(null);
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [previewTextContent, setPreviewTextContent] = useState<string | null>(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isProcessingAttachment, setIsProcessingAttachment] = useState(false);
+
+  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // Strictly less than 10 MB
+  const INLINE_DATAURL_MAX_BYTES = 350 * 1024; // Inline base64 threshold to keep Firestore doc < 1 MiB
 
   const getAttachmentKind = (att: VariationClaimAttachment) => {
     const lowerName = (att.name || '').toLowerCase();
@@ -322,106 +332,176 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     return { isImage, isPdf, isCsv, isText };
   };
 
+  const dataUrlToBlob = (dataUrl: string, overrideMime?: string): Blob | null => {
+    try {
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1 || !dataUrl.startsWith('data:')) return null;
+      const header = dataUrl.slice(5, commaIdx);
+      const rawBody = dataUrl.slice(commaIdx + 1);
+      const headerMime = header.split(';')[0] || 'application/octet-stream';
+      const effectiveMime = overrideMime || headerMime;
+
+      let bytes: Uint8Array;
+      if (header.includes(';base64')) {
+        const binaryString = atob(rawBody);
+        bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+      } else {
+        const decoded = decodeURIComponent(rawBody);
+        bytes = new TextEncoder().encode(decoded);
+      }
+      return new Blob([bytes.buffer as ArrayBuffer], { type: effectiveMime });
+    } catch {
+      return null;
+    }
+  };
+
   useEffect(() => {
-    if (!previewAttachment?.dataUrl) {
+    if (!previewAttachment) {
       setPreviewBlobUrl(null);
+      setPreviewTextContent(null);
+      setIsLoadingPreview(false);
       return;
     }
 
-    const { isPdf, isImage } = getAttachmentKind(previewAttachment);
-    const dataUrl = previewAttachment.dataUrl;
+    let cancelled = false;
     let objectUrl: string | null = null;
+    const { isPdf, isImage, isText } = getAttachmentKind(previewAttachment);
 
-    try {
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx !== -1 && dataUrl.startsWith('data:')) {
-        const header = dataUrl.slice(5, commaIdx);
-        const rawBody = dataUrl.slice(commaIdx + 1);
-        const headerMime = header.split(';')[0] || previewAttachment.fileType || 'application/octet-stream';
-        const effectiveMime = isPdf ? 'application/pdf' : headerMime;
+    const resolvePreview = async () => {
+      setIsLoadingPreview(true);
+      setPreviewBlobUrl(null);
+      setPreviewTextContent(null);
 
-        let bytes: Uint8Array;
-        if (header.includes(';base64')) {
-          const binaryString = atob(rawBody);
-          bytes = new Uint8Array(binaryString.length);
-          for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
+      try {
+        let blob: Blob | null = null;
+
+        if (previewAttachment.dataUrl) {
+          blob = dataUrlToBlob(
+            previewAttachment.dataUrl,
+            isPdf ? 'application/pdf' : previewAttachment.fileType || undefined
+          );
+        }
+
+        if (!blob) {
+          const idbBlob = await getAttachmentBlobFromIdb(previewAttachment.id);
+          if (idbBlob) {
+            blob = isPdf
+              ? new Blob([idbBlob], { type: 'application/pdf' })
+              : idbBlob;
           }
-        } else {
-          const decoded = decodeURIComponent(rawBody);
-          bytes = new TextEncoder().encode(decoded);
+        }
+
+        if (!blob && previewAttachment.storageUrl) {
+          const res = await fetch(previewAttachment.storageUrl);
+          if (res.ok) {
+            const fetchedBlob = await res.blob();
+            void saveAttachmentBlobToIdb(previewAttachment.id, fetchedBlob, {
+              name: previewAttachment.name,
+              fileType: previewAttachment.fileType
+            });
+            blob = isPdf
+              ? new Blob([fetchedBlob], { type: 'application/pdf' })
+              : fetchedBlob;
+          }
+        }
+
+        if (cancelled) return;
+
+        if (!blob) {
+          setIsLoadingPreview(false);
+          return;
         }
 
         if (isPdf || isImage) {
-          const blob = new Blob([bytes.buffer as ArrayBuffer], { type: effectiveMime });
           objectUrl = URL.createObjectURL(blob);
           setPreviewBlobUrl(objectUrl);
-        } else {
-          setPreviewBlobUrl(null);
+        } else if (isText) {
+          const maxTextPreviewBytes = 2 * 1024 * 1024;
+          const sliced = blob.size > maxTextPreviewBytes ? blob.slice(0, maxTextPreviewBytes) : blob;
+          const text = await sliced.text();
+          if (!cancelled) {
+            setPreviewTextContent(
+              blob.size > maxTextPreviewBytes
+                ? `${text}\n\n... [Preview truncated at 2 MB of ${formatAttachmentSize(blob.size)}. Use Download for the full file.]`
+                : text
+            );
+          }
         }
-      } else {
-        setPreviewBlobUrl(null);
+      } catch {
+        // Fallback handled in render
+      } finally {
+        if (!cancelled) {
+          setIsLoadingPreview(false);
+        }
       }
-    } catch {
-      setPreviewBlobUrl(null);
-    }
+    };
+
+    void resolvePreview();
 
     return () => {
+      cancelled = true;
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);
       }
     };
   }, [previewAttachment]);
 
-  const decodedPreviewText = useMemo(() => {
-    if (!previewAttachment?.dataUrl) return null;
-    const { isText } = getAttachmentKind(previewAttachment);
-    if (!isText) return null;
-
-    const dataUrl = previewAttachment.dataUrl;
-    const commaIdx = dataUrl.indexOf(',');
-    if (commaIdx === -1) return null;
-
+  const handleDownloadAttachment = async (att: VariationClaimAttachment) => {
     try {
-      const header = dataUrl.slice(5, commaIdx);
-      const rawBody = dataUrl.slice(commaIdx + 1);
-      if (header.includes(';base64')) {
-        const binaryString = atob(rawBody);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      let blob: Blob | null = null;
+      if (att.dataUrl) {
+        blob = dataUrlToBlob(att.dataUrl, att.fileType || undefined);
       }
-      return decodeURIComponent(rawBody);
+      if (!blob) {
+        blob = await getAttachmentBlobFromIdb(att.id);
+      }
+      if (!blob && att.storageUrl) {
+        const res = await fetch(att.storageUrl);
+        if (res.ok) {
+          blob = await res.blob();
+        }
+      }
+      if (!blob) {
+        setAttachmentError(`Unable to locate binary data for "${att.name}". Please re-attach the file.`);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = att.name || 'attachment';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch {
-      return null;
+      setAttachmentError(`Failed to download "${att.name}".`);
     }
-  }, [previewAttachment]);
+  };
 
   const renderInlinePreviewContent = (att: VariationClaimAttachment, heightClass = 'h-[420px]') => {
-    if (!att.dataUrl) {
+    const { isImage, isPdf, isCsv, isText } = getAttachmentKind(att);
+
+    if (isLoadingPreview) {
       return (
-        <div className="p-8 text-center space-y-2">
-          <FileText className="w-10 h-10 mx-auto text-slate-400" />
+        <div className="p-10 text-center space-y-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+          <Clock className="w-7 h-7 mx-auto text-blue-500 animate-spin" />
           <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
-            Preview unavailable from local cache
-          </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            This attachment&apos;s binary data was compacted to stay within browser storage limits. Please re-attach the file to preview it inline.
+            Loading preview for {att.name}...
           </p>
         </div>
       );
     }
 
-    const { isImage, isPdf, isCsv, isText } = getAttachmentKind(att);
-    const activeSrc = previewBlobUrl || att.dataUrl;
+    const activeMediaSrc = previewBlobUrl || att.dataUrl || '';
 
-    if (isImage) {
+    if (isImage && activeMediaSrc) {
       return (
         <div className="flex items-center justify-center p-2 bg-slate-100/70 dark:bg-slate-950 rounded-xl">
           <img
-            src={activeSrc}
+            src={activeMediaSrc}
             alt={att.name}
             className="max-w-full max-h-[420px] object-contain rounded-lg shadow-xs"
           />
@@ -429,11 +509,11 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
       );
     }
 
-    if (isPdf) {
+    if (isPdf && (previewBlobUrl || att.dataUrl)) {
       return (
         <div className="w-full">
           <iframe
-            src={activeSrc}
+            src={previewBlobUrl || att.dataUrl}
             title={att.name}
             className={`w-full ${heightClass} rounded-xl bg-white border border-slate-200 dark:border-slate-700`}
           />
@@ -441,9 +521,9 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
       );
     }
 
-    if (isText && decodedPreviewText !== null) {
+    if (isText && previewTextContent !== null) {
       if (isCsv) {
-        const rows = decodedPreviewText
+        const rows = previewTextContent
           .split(/\r?\n/)
           .filter((line) => line.trim().length > 0)
           .slice(0, 120)
@@ -476,8 +556,23 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
 
       return (
         <pre className="w-full max-h-[420px] overflow-auto p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
-          {decodedPreviewText}
+          {previewTextContent}
         </pre>
+      );
+    }
+
+    const hasSource = Boolean(att.dataUrl || att.blobStoredInIdb || att.storageUrl);
+    if (!hasSource) {
+      return (
+        <div className="p-8 text-center space-y-2">
+          <FileText className="w-10 h-10 mx-auto text-slate-400" />
+          <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+            Preview unavailable from local cache
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            This attachment&apos;s binary data is no longer stored on this device. Please re-attach the file to preview it inline.
+          </p>
+        </div>
       );
     }
 
@@ -499,14 +594,14 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
           Browsers support direct inline preview for PDF, images, and text/CSV files. Office files (.doc, .docx, .xls, .xlsx) cannot be rendered natively without downloading.
         </p>
         <div>
-          <a
-            href={att.dataUrl}
-            download={att.name}
-            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1.5 transition"
+          <button
+            type="button"
+            onClick={() => void handleDownloadAttachment(att)}
+            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Download File</span>
-          </a>
+          </button>
         </div>
       </div>
     );
@@ -692,91 +787,75 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     } as any, 'Variation Orders and Claims Updated');
   };
 
-  // Attachment File Reader & Compressor Helper (keeps cloud sync under Firestore 1 MiB document threshold)
+  // Attachment File Reader & Persistent Blob Store (< 10 MB per attachment)
   const formatAttachmentSize = (bytes: number) => {
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   };
 
-  const processAttachmentFile = (file: File): Promise<VariationClaimAttachment> => {
-    return new Promise((resolve, reject) => {
-      const uploaderName = currentUserObj?.fullName || currentUserObj?.name || currentUserObj?.username || currentUserObj?.email || 'User';
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error(`Unable to read "${file.name}".`));
-      reader.onload = () => {
-        const rawDataUrl = (reader.result as string) || '';
-        if (file.type.startsWith('image/')) {
-          const img = new Image();
-          img.onerror = () => {
-            if (rawDataUrl.length > 760_000) {
-              reject(new Error(`"${file.name}" exceeds the 550 KB attachment size limit.`));
-              return;
-            }
-            resolve({
-              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-              name: file.name,
-              size: formatAttachmentSize(file.size),
-              dataUrl: rawDataUrl,
-              fileType: file.type || 'image/jpeg',
-              uploadedAt: new Date().toISOString(),
-              uploadedBy: uploaderName
-            });
-          };
-          img.onload = () => {
-            try {
-              const maxWidth = 1400;
-              const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-              const targetW = Math.max(1, Math.round(img.width * scale));
-              const targetH = Math.max(1, Math.round(img.height * scale));
-              const canvas = document.createElement('canvas');
-              canvas.width = targetW;
-              canvas.height = targetH;
-              const ctx = canvas.getContext('2d');
-              const finalDataUrl = ctx ? (ctx.drawImage(img, 0, 0, targetW, targetH), canvas.toDataURL('image/jpeg', 0.78)) : rawDataUrl;
-              if (finalDataUrl.length > 760_000) {
-                reject(new Error(`"${file.name}" is still too large after compression. Please use a smaller file (under 550 KB).`));
-                return;
-              }
-              resolve({
-                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                name: file.name,
-                size: formatAttachmentSize(Math.round((finalDataUrl.length * 3) / 4)),
-                dataUrl: finalDataUrl,
-                fileType: 'image/jpeg',
-                uploadedAt: new Date().toISOString(),
-                uploadedBy: uploaderName
-              });
-            } catch {
-              resolve({
-                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                name: file.name,
-                size: formatAttachmentSize(file.size),
-                dataUrl: rawDataUrl,
-                fileType: file.type,
-                uploadedAt: new Date().toISOString(),
-                uploadedBy: uploaderName
-              });
-            }
-          };
-          img.src = rawDataUrl;
-        } else {
-          if (rawDataUrl.length > 760_000) {
-            reject(new Error(`"${file.name}" (${formatAttachmentSize(file.size)}) exceeds the 550 KB cloud sync limit per attachment.`));
-            return;
-          }
-          resolve({
-            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            name: file.name,
-            size: formatAttachmentSize(file.size),
-            dataUrl: rawDataUrl,
-            fileType: file.type || 'application/octet-stream',
-            uploadedAt: new Date().toISOString(),
-            uploadedBy: uploaderName
-          });
-        }
-      };
-      reader.readAsDataURL(file);
+  const processAttachmentFile = async (file: File): Promise<VariationClaimAttachment> => {
+    if (file.size >= MAX_ATTACHMENT_BYTES) {
+      throw new Error(`"${file.name}" (${formatAttachmentSize(file.size)}) must be less than 10 MB.`);
+    }
+
+    const uploaderName =
+      currentUserObj?.fullName || currentUserObj?.name || currentUserObj?.username || currentUserObj?.email || 'User';
+    const attId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const inferredMime =
+      file.type ||
+      (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+
+    // 1. Store original binary Blob in IndexedDB (handles files up to < 10 MB smoothly without base64 bloat)
+    const idbSaved = await saveAttachmentBlobToIdb(attId, file, {
+      name: file.name,
+      fileType: inferredMime
     });
+
+    // 2. Also upload raw binary to backend server disk when available
+    let storageUrl: string | undefined;
+    try {
+      const uploadRes = await fetch(`/api/attachments/${encodeURIComponent(attId)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Attachment-Name': encodeURIComponent(file.name),
+          'X-Attachment-Type': inferredMime
+        },
+        body: file
+      });
+      if (uploadRes.ok) {
+        const resJson = await uploadRes.json().catch(() => null);
+        if (resJson?.storageUrl) {
+          storageUrl = resJson.storageUrl;
+        }
+      }
+    } catch {
+      // Static/offline mode relies on IndexedDB + inline small dataUrl
+    }
+
+    // 3. For small files (<= 350 KB), also keep inline dataUrl for cross-device Firestore sync
+    let inlineDataUrl = '';
+    if (file.size <= INLINE_DATAURL_MAX_BYTES) {
+      inlineDataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onerror = () => resolve('');
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.readAsDataURL(file);
+      });
+    }
+
+    return {
+      id: attId,
+      name: file.name,
+      size: formatAttachmentSize(file.size),
+      sizeBytes: file.size,
+      dataUrl: inlineDataUrl,
+      storageUrl,
+      blobStoredInIdb: idbSaved,
+      fileType: inferredMime,
+      uploadedAt: new Date().toISOString(),
+      uploadedBy: uploaderName
+    };
   };
 
   const handleOpenAttachmentManager = (
@@ -862,6 +941,8 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
     if (previewAttachment?.id === attachmentId) {
       setPreviewAttachment(null);
     }
+    void deleteAttachmentBlobFromIdb(attachmentId);
+    void fetch(`/api/attachments/${encodeURIComponent(attachmentId)}`, { method: 'DELETE' }).catch(() => {});
   };
 
   const handleModalFormAttachmentUpload = async (
@@ -2149,7 +2230,7 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                     <Paperclip className="w-3.5 h-3.5 text-orange-500" />
-                    <span>Reference Attachments (VO-{voNumber})</span>
+                    <span>Reference Attachments (VO-{voNumber}) · &lt; 10 MB</span>
                   </span>
                   <label className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800/60 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition">
                     <Upload className="w-3 h-3" />
@@ -2446,7 +2527,7 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                     <Paperclip className="w-3.5 h-3.5 text-indigo-500" />
-                    <span>Reference Attachments (CLM-{claimNo})</span>
+                    <span>Reference Attachments (CLM-{claimNo}) · &lt; 10 MB</span>
                   </span>
                   <label className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition">
                     <Upload className="w-3 h-3" />
@@ -2749,16 +2830,14 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                         </span>
                       </span>
                       <div className="flex items-center gap-2 shrink-0">
-                        {previewAttachment.dataUrl && (
-                          <a
-                            href={previewAttachment.dataUrl}
-                            download={previewAttachment.name}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 transition"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>Download</span>
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadAttachment(previewAttachment)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Download</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => setPreviewAttachment(null)}
@@ -2798,10 +2877,10 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                       </div>
                       <div className="min-w-0">
                         <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                          {isProcessingAttachment ? 'Uploading & compressing attachment...' : `Attach files to ${refLabel}`}
+                          {isProcessingAttachment ? 'Uploading & storing attachment...' : `Attach files to ${refLabel}`}
                         </p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Click to browse or drag &amp; drop PDFs, images, letters, or spreadsheets (up to 550 KB per document).
+                          Click to browse or drag &amp; drop PDFs, images, letters, or spreadsheets (size must be less than 10 MB per document).
                         </p>
                       </div>
                     </div>
@@ -2900,17 +2979,17 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                                 <Eye className="w-3 h-3" />
                                 <span>{isSelectedPreview ? 'Hide Preview' : 'Preview'}</span>
                               </button>
-                              {att.dataUrl && (
-                                <a
-                                  href={att.dataUrl}
-                                  download={att.name}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-[10px] font-bold inline-flex items-center gap-1 transition"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  <span>Download</span>
-                                </a>
-                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDownloadAttachment(att);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Download</span>
+                              </button>
                               {!isViewer && (
                                 <button
                                   type="button"
@@ -2977,16 +3056,14 @@ export default function VariationAndClaimView({ project, onProjectUpdate, curren
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {previewAttachment.dataUrl && (
-                  <a
-                    href={previewAttachment.dataUrl}
-                    download={previewAttachment.name}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 transition"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download</span>
-                  </a>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadAttachment(previewAttachment)}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setPreviewAttachment(null)}

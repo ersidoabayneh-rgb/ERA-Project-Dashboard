@@ -148,6 +148,13 @@ export default function SupervisionConsultantView({
     return r === 'era_editor' || r === 'era_approver' || r === 'era editor' || r === 'era approver';
   }, [currentUser]);
 
+  // Check whether current user is a Contractor Evaluator/Editor
+  const isContractorUser = useMemo(() => {
+    if (!currentUser) return false;
+    const r = (currentUser.role || '').toLowerCase();
+    return r.includes('contractor');
+  }, [currentUser]);
+
   // Check whether current user is Master Admin
   const isMasterAdmin = useMemo(() => {
     if (!currentUser) return false;
@@ -241,8 +248,11 @@ export default function SupervisionConsultantView({
     };
   }, [project.supervisionConsultant, project.consultant, project.signDate, project.startDate, project.id]);
 
-  // Active view subtab - Defaults to Contract Data (merged baseline & profile)
-  const [activeTab, setActiveTab] = useState<'contract_data' | 'personnel' | 'invoices' | 'kpis' | 'history' | 'personnel_audit'>('contract_data');
+  // Active view subtab - Contractor users default directly to Section 2 Evaluation Matrix
+  const [activeTab, setActiveTab] = useState<'contract_data' | 'personnel' | 'invoices' | 'kpis' | 'history' | 'personnel_audit'>(() => {
+    const r = (currentUser?.role || '').toLowerCase();
+    return r.includes('contractor') ? 'kpis' : 'contract_data';
+  });
 
   // JV Partner Individual Performance Toggle State
   const [isJvPerformanceExpanded, setIsJvPerformanceExpanded] = useState<boolean>(true);
@@ -317,11 +327,15 @@ export default function SupervisionConsultantView({
   const isConsultantUser = currentUser?.role === 'consultant_approver' || currentUser?.role === 'consultant_editor';
 
   useEffect(() => {
-    const canAccessKpis = isAdmin || isEraUser;
+    if (isContractorUser && activeTab !== 'kpis') {
+      setActiveTab('kpis');
+      return;
+    }
+    const canAccessKpis = isAdmin || isEraUser || isContractorUser;
     if ((!canAccessKpis || isConsultantUser) && (activeTab === 'personnel_audit' || activeTab === 'kpis' || activeTab === 'history')) {
       setActiveTab('personnel');
     }
-  }, [isAdmin, isEraUser, isConsultantUser, activeTab]);
+  }, [isAdmin, isEraUser, isContractorUser, isConsultantUser, activeTab]);
 
   // Search & Filter States for Personnel
   const [personnelSearch, setPersonnelSearch] = useState('');
@@ -3216,53 +3230,59 @@ export default function SupervisionConsultantView({
 
       {/* Internal Navigation Subtabs - Interlinked primary workflows first */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-        <button
-          onClick={() => setActiveTab('contract_data')}
-          className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
-            activeTab === 'contract_data'
-              ? 'bg-emerald-600 text-white shadow-sm'
-              : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-          }`}
-        >
-          <Briefcase className="w-4 h-4" />
-          Contract Data
-        </button>
+        {!isContractorUser && (
+          <button
+            onClick={() => setActiveTab('contract_data')}
+            className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
+              activeTab === 'contract_data'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <Briefcase className="w-4 h-4" />
+            Contract Data
+          </button>
+        )}
 
-        <button
-          onClick={() => setActiveTab('invoices')}
-          className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
-            activeTab === 'invoices'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-          }`}
-        >
-          <Receipt className="w-4 h-4" />
-          Fee Invoices & Payments
-          <span className={`px-2 py-0.5 rounded-full text-xs font-mono ${
-            activeTab === 'invoices' ? 'bg-blue-700 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
-          }`}>
-            {consultant.invoices?.length || 0}
-          </span>
-        </button>
+        {!isContractorUser && (
+          <button
+            onClick={() => setActiveTab('invoices')}
+            className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
+              activeTab === 'invoices'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <Receipt className="w-4 h-4" />
+            Fee Invoices & Payments
+            <span className={`px-2 py-0.5 rounded-full text-xs font-mono ${
+              activeTab === 'invoices' ? 'bg-blue-700 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+            }`}>
+              {consultant.invoices?.length || 0}
+            </span>
+          </button>
+        )}
 
-        <button
-          onClick={() => setActiveTab('personnel')}
-          className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
-            activeTab === 'personnel'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          Assigned Personnel Directory
-          <span className={`px-2 py-0.5 rounded-full text-xs font-mono ${
-            activeTab === 'personnel' ? 'bg-indigo-700 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
-          }`}>
-            {consultant.personnel?.length || 0}
-          </span>
-        </button>
+        {!isContractorUser && (
+          <button
+            onClick={() => setActiveTab('personnel')}
+            className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
+              activeTab === 'personnel'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            Assigned Personnel Directory
+            <span className={`px-2 py-0.5 rounded-full text-xs font-mono ${
+              activeTab === 'personnel' ? 'bg-indigo-700 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+            }`}>
+              {consultant.personnel?.length || 0}
+            </span>
+          </button>
+        )}
 
-        {(isAdmin || isEraUser) && !isConsultantUser && (
+        {(isAdmin || isEraUser || isContractorUser) && !isConsultantUser && (
           <button
             onClick={() => setActiveTab('kpis')}
             className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
@@ -3276,7 +3296,7 @@ export default function SupervisionConsultantView({
           </button>
         )}
 
-        {!isConsultantUser && (
+        {!isConsultantUser && !isContractorUser && (
           <button
             onClick={() => setActiveTab('history')}
             className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
@@ -3297,7 +3317,7 @@ export default function SupervisionConsultantView({
           </button>
         )}
 
-        {isAdmin && !isConsultantUser && (
+        {isAdmin && !isConsultantUser && !isContractorUser && (
           <button
             onClick={() => setActiveTab('personnel_audit')}
             className={`px-4 py-2 rounded-2xl text-xs md:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
@@ -5234,15 +5254,15 @@ export default function SupervisionConsultantView({
         </div>
       )}
 
-      {/* TAB: PERFORMANCE KPIS & RFI SLA EVALUATION (ADMIN & ERA ROLES) */}
-      {(isAdmin || isEraUser) && activeTab === 'kpis' && (
+      {/* TAB: PERFORMANCE KPIS & RFI SLA EVALUATION (ADMIN, ERA, & CONTRACTOR ROLES) */}
+      {(isAdmin || isEraUser || isContractorUser) && activeTab === 'kpis' && (
         <ConsultantPerformanceKpiWidget
           project={project}
           consultant={consultant}
           onUpdateConsultant={saveConsultantData}
           onUpdateProject={onUpdateProject}
           isReadonly={isReadonly}
-          isAdmin={isAdmin || isEraUser}
+          isAdmin={isAdmin || isEraUser || isContractorUser}
           isMasterAdmin={isMasterAdmin}
           currentUser={currentUser}
         />

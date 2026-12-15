@@ -88,6 +88,98 @@ export async function idbGetItem(key: string): Promise<string | null> {
   });
 }
 
+const ATTACHMENT_BLOB_DB_NAME = 'ERA_Attachment_Blobs_v1';
+const ATTACHMENT_BLOB_DB_VERSION = 1;
+const ATTACHMENT_BLOB_STORE = 'attachment_blobs';
+const memoryAttachmentBlobs = new Map<string, Blob>();
+
+function openAttachmentBlobDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !window.indexedDB) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(ATTACHMENT_BLOB_DB_NAME, ATTACHMENT_BLOB_DB_VERSION);
+      req.onupgradeneeded = (ev) => {
+        const db = (ev.target as IDBOpenDBRequest).result;
+        if (!db.objectStoreNames.contains(ATTACHMENT_BLOB_STORE)) {
+          db.createObjectStore(ATTACHMENT_BLOB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveAttachmentBlobToIdb(
+  id: string,
+  blob: Blob,
+  meta?: { name?: string; fileType?: string }
+): Promise<boolean> {
+  memoryAttachmentBlobs.set(id, blob);
+  const idb = await openAttachmentBlobDb();
+  if (!idb) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(ATTACHMENT_BLOB_STORE, 'readwrite');
+      tx.objectStore(ATTACHMENT_BLOB_STORE).put({
+        id,
+        blob,
+        name: meta?.name || '',
+        fileType: meta?.fileType || blob.type || 'application/octet-stream',
+        updatedAt: Date.now()
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function getAttachmentBlobFromIdb(id: string): Promise<Blob | null> {
+  if (memoryAttachmentBlobs.has(id)) {
+    return memoryAttachmentBlobs.get(id) || null;
+  }
+  const idb = await openAttachmentBlobDb();
+  if (!idb) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(ATTACHMENT_BLOB_STORE, 'readonly');
+      const req = tx.objectStore(ATTACHMENT_BLOB_STORE).get(id);
+      req.onsuccess = () => {
+        const blob = req.result?.blob;
+        if (blob instanceof Blob) {
+          memoryAttachmentBlobs.set(id, blob);
+          resolve(blob);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteAttachmentBlobFromIdb(id: string): Promise<void> {
+  memoryAttachmentBlobs.delete(id);
+  const idb = await openAttachmentBlobDb();
+  if (!idb) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(ATTACHMENT_BLOB_STORE, 'readwrite');
+      tx.objectStore(ATTACHMENT_BLOB_STORE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export function reclaimFirestoreWebStorageKeys(): number {
   if (typeof window === 'undefined' || !window.localStorage) return 0;
   let removed = 0;

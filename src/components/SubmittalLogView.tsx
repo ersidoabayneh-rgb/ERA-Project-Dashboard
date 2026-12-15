@@ -260,9 +260,7 @@ export default function SubmittalLogView({
 
   const [sortField, setSortField] = useState<SortField>('submittedDate');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
-
-  // Table scrolling height state
-  const [tableScrollHeight, setTableScrollHeight] = useState<'450px' | '650px' | '850px' | 'full'>('650px');
+  const [addSubmittalError, setAddSubmittalError] = useState<string | null>(null);
 
   // Metrics summary for Technical Submittals tab (excludes RFIs)
   const metricsSummary = useMemo(() => {
@@ -559,19 +557,52 @@ export default function SubmittalLogView({
     onProjectUpdate(updatePayload, `Submittal Log: ${actionDesc} (Pillar I SLA: ${evalSummary.slaTurnaroundScore.toFixed(1)}% | 5-Dim: ${evalSummary.fiveDimScore.toFixed(1)}% | Grade: ${evalSummary.officialGrade})`);
   };
 
+  const handleOpenAddSubmittalModal = () => {
+    const defaultCategory = submittalCategories[0] || 'Material Approval';
+    const nextNo = getNextUniqueSubmittalNo(submittalsList);
+    setNewSubmittalForm({
+      submittalNo: nextNo,
+      type: defaultCategory,
+      title: '',
+      submittedDate: new Date().toISOString().split('T')[0],
+      respondedDate: '',
+      targetDays: targetOverrides[defaultCategory] || 7,
+      actualDays: undefined,
+      status: 'Under Review',
+      priority: 'Medium',
+      assignedEngineer: consultant.residentEngineerName || 'Resident Engineer',
+      notes: ''
+    });
+    setAddSubmittalError(null);
+    setIsAddSubmittalModalOpen(true);
+  };
+
   const handleSaveNewSubmittal = () => {
     const trimmedTitle = (newSubmittalForm.title || '').trim();
     const trimmedNo = (newSubmittalForm.submittalNo || '').trim();
-    if (!trimmedTitle || !trimmedNo) return;
-    if (/^rfi[-_\s#0-9]/i.test(trimmedNo) || /^rfi$/i.test(trimmedNo)) return;
+    if (!trimmedNo) {
+      setAddSubmittalError('Submittal Reference # is required.');
+      return;
+    }
+    if (!trimmedTitle) {
+      setAddSubmittalError('Subject / Description is required.');
+      return;
+    }
+    if (/^rfi[-_\s#0-9]/i.test(trimmedNo) || /^rfi$/i.test(trimmedNo)) {
+      setAddSubmittalError('RFI reference numbers must be logged on the RFI Correspondence Log tab.');
+      return;
+    }
 
     const normNo = trimmedNo.toUpperCase();
     const isDuplicateNo = technicalSubmittalsList.some(
       s => String(s.submittalNo || '').trim().toUpperCase() === normNo
     );
-    if (isDuplicateNo) return;
+    if (isDuplicateNo) {
+      setAddSubmittalError(`Submittal Reference "${trimmedNo}" already exists.`);
+      return;
+    }
 
-    let actualDays = Number(newSubmittalForm.actualDays);
+    let actualDays: number | undefined = undefined;
     if (newSubmittalForm.respondedDate && newSubmittalForm.submittedDate) {
       const diff = Math.round((new Date(newSubmittalForm.respondedDate).getTime() - new Date(newSubmittalForm.submittedDate).getTime()) / (1000 * 60 * 60 * 24));
       if (!isNaN(diff) && diff >= 0) {
@@ -581,7 +612,7 @@ export default function SubmittalLogView({
 
     const submittalType = newSubmittalForm.type && String(newSubmittalForm.type).trim().toLowerCase() !== 'rfi'
       ? newSubmittalForm.type
-      : 'Material Approval';
+      : (submittalCategories[0] || 'Material Approval');
     const target = Number(newSubmittalForm.targetDays) || targetOverrides[submittalType] || 7;
 
     const newRecord: ConsultantSubmittalKpi = {
@@ -592,16 +623,50 @@ export default function SubmittalLogView({
       submittedDate: newSubmittalForm.submittedDate || new Date().toISOString().split('T')[0],
       respondedDate: newSubmittalForm.respondedDate || undefined,
       targetDays: target,
-      actualDays: actualDays >= 0 ? actualDays : undefined,
-      status: (newSubmittalForm.status as any) || 'Approved / Closed',
-      priority: (newSubmittalForm.priority as any) || 'High',
+      actualDays,
+      status: (newSubmittalForm.status as any) || 'Under Review',
+      priority: (newSubmittalForm.priority as any) || 'Medium',
       assignedEngineer: newSubmittalForm.assignedEngineer || consultant.residentEngineerName || '',
       notes: newSubmittalForm.notes || ''
     };
 
     const updatedList = [newRecord, ...submittalsList];
     commitSubmittals(updatedList, `Added technical submittal ${newRecord.submittalNo}`);
+    setAddSubmittalError(null);
     setIsAddSubmittalModalOpen(false);
+  };
+
+  const handleQuickStatusChange = (item: ConsultantSubmittalKpi, newStatus: string) => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const isPendingStatus = newStatus === 'Under Review';
+    let nextRespondedDate = item.respondedDate;
+    let nextActualDays = item.actualDays;
+
+    if (isPendingStatus) {
+      nextRespondedDate = undefined;
+      nextActualDays = undefined;
+    } else if (!nextRespondedDate) {
+      nextRespondedDate = todayStr;
+      if (item.submittedDate) {
+        const subTime = new Date(item.submittedDate).getTime();
+        const resTime = new Date(todayStr).getTime();
+        if (!isNaN(subTime) && !isNaN(resTime)) {
+          nextActualDays = Math.max(0, Math.round((resTime - subTime) / (1000 * 60 * 60 * 24)));
+        }
+      }
+    }
+
+    const updatedList = submittalsList.map(s =>
+      s.id === item.id
+        ? {
+            ...s,
+            status: newStatus as any,
+            respondedDate: nextRespondedDate,
+            actualDays: nextActualDays
+          }
+        : s
+    );
+    commitSubmittals(updatedList, `Updated status for ${item.submittalNo} to "${newStatus}"`);
   };
 
   // Attachment upload modal state
@@ -1403,68 +1468,161 @@ export default function SubmittalLogView({
     doc.save(filename);
   };
 
-  return (
-    <div className="space-y-6 max-w-7xl mx-auto px-4 py-6">
-      {/* View Switcher: Technical Submittals Register vs Dedicated RFI & Clarifications Log */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setActiveViewTab('submittals')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
-              activeViewTab === 'submittals'
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <FileText className="w-4 h-4" />
-            <span>Technical Submittals Register</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-              activeViewTab === 'submittals'
-                ? 'bg-white/20 text-white dark:text-slate-900 dark:bg-slate-900/20'
-                : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-            }`}>
-              {technicalSubmittalsList.length}
-            </span>
-          </button>
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    technicalSubmittalsList.forEach(item => {
+      const key = item.type || 'Other';
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [technicalSubmittalsList]);
 
-          <button
-            onClick={() => setActiveViewTab('rfi_log')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer relative ${
-              activeViewTab === 'rfi_log'
-                ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <MessageSquare className="w-4 h-4 text-blue-300" />
-            <span>RFI Log (Contractor ⇄ Consultant Correspondence)</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-              activeViewTab === 'rfi_log'
-                ? 'bg-white/20 text-white'
-                : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
-            }`}>
-              {rfiCount} RFIs
-            </span>
-            {pendingRfiCount > 0 && (
-              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title={`${pendingRfiCount} RFIs awaiting consultant response`} />
-            )}
-          </button>
+  const hasActiveFilters =
+    submittalSearch.trim() !== '' ||
+    selectedTypeFilter !== 'ALL' ||
+    selectedStatusFilter !== 'ALL';
+
+  const handleResetFilters = () => {
+    setSubmittalSearch('');
+    setSelectedTypeFilter('ALL');
+    setSelectedStatusFilter('ALL');
+  };
+
+  const allVisibleExpanded =
+    sortedSubmittals.length > 0 &&
+    sortedSubmittals.every(item => expandedRowIds.includes(item.id));
+
+  const handleToggleExpandAll = () => {
+    if (allVisibleExpanded) {
+      setExpandedRowIds([]);
+    } else {
+      setExpandedRowIds(sortedSubmittals.map(item => item.id));
+    }
+  };
+
+  return (
+    <div id="submittal-log-top" className="space-y-5 max-w-7xl mx-auto px-3 sm:px-4 py-5">
+      {/* Unified Header & Workspace Switcher */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+              Submittal &amp; RFI Control Log
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-medium text-slate-700 dark:text-slate-300">{project.name || 'Current Project'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{consultant.firmName}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{technicalSubmittalsList.length} Technical Submittals</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{rfiCount} RFIs</span>
+            </div>
+          </div>
+
+          {activeViewTab === 'submittals' && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!isReadonly && !isContractorEditor && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddSubmittalModal}
+                  className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>New Submittal</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleOpenPrintModal()}
+                className="px-3.5 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                title="Print or export technical submittals by date and month"
+              >
+                <Printer className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Print Register</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="px-3.5 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Export CSV</span>
+              </button>
+              {isAuthorizedAuditAdmin && (
+                <>
+                  <select
+                    value={pdfWatermark}
+                    onChange={(e) => setPdfWatermark(e.target.value as 'NONE' | 'DRAFT' | 'CONFIDENTIAL')}
+                    aria-label="PDF Watermark"
+                    className="px-2.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 rounded-xl outline-none cursor-pointer"
+                    title="PDF Watermark setting"
+                  >
+                    <option value="NONE">Watermark: None</option>
+                    <option value="DRAFT">Watermark: DRAFT</option>
+                    <option value="CONFIDENTIAL">Watermark: CONFIDENTIAL</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleExportPdf(selectedSubmittalNos.length > 0 ? 'selected' : 'all')}
+                    className="px-3.5 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                    title="Export technical submittals to official PDF"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedSubmittalNos.length > 0
+                        ? `Export Selected (${selectedSubmittalNos.length})`
+                        : 'Export PDF'}
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
-        {activeViewTab === 'submittals' ? (
-          <div className="flex items-center gap-2 px-2 text-xs text-slate-500">
-            <span className="hidden md:inline">Separate RFI Registry:</span>
+        {/* Workspace Switcher Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
             <button
-              onClick={() => setActiveViewTab('rfi_log')}
-              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer flex items-center gap-1"
+              type="button"
+              onClick={() => setActiveViewTab('submittals')}
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+                activeViewTab === 'submittals'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
             >
-              Open Dedicated RFI Log ({rfiCount}) →
+              <FileText className="w-3.5 h-3.5" />
+              <span>Technical Submittals</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-75">
+                ({technicalSubmittalsList.length})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveViewTab('rfi_log')}
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+                activeViewTab === 'rfi_log'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>RFI Correspondence Log</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-75">
+                ({rfiCount}{pendingRfiCount > 0 ? ` · ${pendingRfiCount} open` : ''})
+              </span>
             </button>
           </div>
-        ) : (
-          <div className="flex items-center gap-2 px-2 text-xs text-slate-500">
-            <span>Tracking design inquiries & technical directives</span>
-          </div>
-        )}
+
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            {activeViewTab === 'submittals'
+              ? 'Click any summary card or category below to filter, or click a row to inspect timeline and comments.'
+              : 'Contractor to Supervision Consultant formal requests for information and clarifications.'}
+          </span>
+        </div>
       </div>
 
       {activeViewTab === 'rfi_log' ? (
@@ -1491,1082 +1649,1073 @@ export default function SubmittalLogView({
         />
       ) : (
         <>
-          {/* Header Banner - Under Technical Submittal Button Only */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
+          {/* Interactive KPI Quick-Filter Strip */}
+          {!isContractorEditor && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedStatusFilter('ALL')}
+                className={`text-left bg-white dark:bg-slate-900 border p-4 rounded-2xl transition cursor-pointer ${
+                  selectedStatusFilter === 'ALL'
+                    ? 'border-indigo-500 ring-1 ring-indigo-500/30'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>All Submittals</span>
+                  <FileText className="w-4 h-4 text-indigo-500" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono tabular-nums mt-1">
+                  {metricsSummary.total}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                  {metricsSummary.closedCount} resolved / closed
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedStatusFilter(prev => (prev === 'PENDING' ? 'ALL' : 'PENDING'))}
+                className={`text-left bg-white dark:bg-slate-900 border p-4 rounded-2xl transition cursor-pointer ${
+                  selectedStatusFilter === 'PENDING'
+                    ? 'border-amber-500 ring-1 ring-amber-500/30'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>Awaiting Review</span>
+                  <Clock className="w-4 h-4 text-amber-500" />
+                </div>
+                <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 font-mono tabular-nums mt-1">
+                  {metricsSummary.pendingCount}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {selectedStatusFilter === 'PENDING' ? 'Showing open items · Click to clear' : 'Click to filter open items'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedStatusFilter(prev => (prev === 'OVERDUE' ? 'ALL' : 'OVERDUE'))}
+                className={`text-left bg-white dark:bg-slate-900 border p-4 rounded-2xl transition cursor-pointer ${
+                  selectedStatusFilter === 'OVERDUE'
+                    ? 'border-rose-500 ring-1 ring-rose-500/30'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>Overdue SLA</span>
+                  <AlertTriangle className="w-4 h-4 text-rose-500" />
+                </div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                  metricsSummary.delayedCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'
+                }`}>
+                  {metricsSummary.delayedCount}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {selectedStatusFilter === 'OVERDUE' ? 'Showing overdue · Click to clear' : 'Click to filter overdue'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedStatusFilter(prev => (prev === 'ON_TIME' ? 'ALL' : 'ON_TIME'))}
+                className={`text-left bg-white dark:bg-slate-900 border p-4 rounded-2xl transition cursor-pointer ${
+                  selectedStatusFilter === 'ON_TIME'
+                    ? 'border-emerald-500 ring-1 ring-emerald-500/30'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>SLA Compliance</span>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                </div>
+                <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-1 flex items-baseline gap-2">
+                  <span>{metricsSummary.complianceRate}%</span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    ({metricsSummary.avgDays}d avg)
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {selectedStatusFilter === 'ON_TIME' ? 'Showing on-time · Click to clear' : `${metricsSummary.onTimeCount} on-time · Click to filter`}
+                </div>
+              </button>
+            </div>
+          )}
+
+          {/* Category Tabs & Search/Filter Toolbar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl space-y-3">
+            {/* Interactive Category Quick-Filter Bar */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedTypeFilter('ALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  selectedTypeFilter === 'ALL'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                All Categories ({technicalSubmittalsList.length})
+              </button>
+              {submittalCategories.map(cat => {
+                const count = categoryCounts[cat] || 0;
+                const isActive = selectedTypeFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedTypeFilter(prev => (prev === cat ? 'ALL' : cat))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {cat} <span className="font-mono tabular-nums opacity-75">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search, Sort, Status & Expand All Controls */}
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={submittalSearch}
+                  onChange={(e) => setSubmittalSearch(e.target.value)}
+                  placeholder="Search by submittal #, subject, engineer, or notes..."
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                />
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
-                <span className="px-3 py-1 bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 rounded-full text-xs font-bold border border-purple-200 dark:border-purple-800 flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5" /> Technical Submittals Register
-                </span>
-                <span className="px-2.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-full text-xs font-bold border border-slate-200 dark:border-slate-700 flex items-center gap-1">
-                  <Building2 className="w-3 h-3 text-purple-500" /> {project.name || 'Current Project'}
-                </span>
-                <span className="text-xs font-bold text-slate-500 font-mono">
-                  {technicalSubmittalsList.length} Technical Submittals
-                </span>
-              </div>
-              <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-                Supervision Consultant Technical Submittals Register
-              </h1>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {!isReadonly && !isContractorEditor && (
-                <button
-                  onClick={handleInsertQuickRow}
-                  className="px-4 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Technical Submittal
-                </button>
-              )}
-              <button
-                onClick={() => handleOpenPrintModal()}
-                className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition cursor-pointer"
-                title="Print or export selected technical submittals by date and month"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Print Register (By Date/Month)</span>
-              </button>
-              <button
-                onClick={handleExportCsv}
-                className="px-4 py-2 text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-emerald-600" />
-                Export CSV
-              </button>
-              {/* Configurable PDF Watermark Setting */}
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                <span className="px-2 py-1 text-[11px] font-bold text-slate-500 flex items-center gap-1">
-                  <ShieldAlert className="w-3.5 h-3.5 text-purple-600" />
-                  <span>Watermark:</span>
-                </span>
                 <select
-                  value={pdfWatermark}
-                  onChange={(e) => setPdfWatermark(e.target.value as 'NONE' | 'DRAFT' | 'CONFIDENTIAL')}
-                  className="bg-white dark:bg-slate-700 text-xs font-bold text-slate-800 dark:text-white px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 focus:outline-none cursor-pointer"
-                  title="Apply DRAFT or CONFIDENTIAL watermark to exported PDF files"
+                  value={selectedStatusFilter}
+                  onChange={(e) => setSelectedStatusFilter(e.target.value)}
+                  aria-label="Filter by status"
+                  className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-semibold cursor-pointer outline-none"
                 >
-                  <option value="NONE">None</option>
-                  <option value="DRAFT">DRAFT</option>
-                  <option value="CONFIDENTIAL">CONFIDENTIAL</option>
+                  <option value="ALL">Status: All</option>
+                  {submittalStatuses.map(st => (
+                    <option key={st} value={st}>{st}</option>
+                  ))}
+                  <option value="PENDING">Pending Review</option>
+                  <option value="OVERDUE">Overdue SLA</option>
+                  <option value="PENDING_OVERDUE">Pending Overdue</option>
+                  <option value="ON_TIME">On-Time SLA</option>
                 </select>
+
+                <select
+                  value={`${sortField}-${sortDirection}`}
+                  onChange={(e) => {
+                    const [f, d] = e.target.value.split('-') as [SortField, SortDirection];
+                    setSortField(f);
+                    setSortDirection(d);
+                  }}
+                  aria-label="Sort submittals"
+                  className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white outline-none cursor-pointer"
+                >
+                  <option value="submittedDate-desc">Sort: Submitted (Newest)</option>
+                  <option value="submittedDate-asc">Sort: Submitted (Oldest)</option>
+                  <option value="respondedDate-desc">Sort: Responded (Newest)</option>
+                  <option value="submittalNo-asc">Sort: Submittal # (A-Z)</option>
+                  <option value="submittalNo-desc">Sort: Submittal # (Z-A)</option>
+                  <option value="actualDays-desc">Sort: Turnaround (Longest)</option>
+                  <option value="actualDays-asc">Sort: Turnaround (Shortest)</option>
+                  <option value="attachmentsCount-desc">Sort: Most Attachments</option>
+                  <option value="status-asc">Sort: Status</option>
+                </select>
+
+                {sortedSubmittals.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleExpandAll}
+                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {allVisibleExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    <span>{allVisibleExpanded ? 'Collapse All' : 'Expand All'}</span>
+                  </button>
+                )}
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
               </div>
-              {isAuthorizedAuditAdmin && (
-                selectedSubmittalNos.length > 0 ? (
-                  <button
-                    onClick={() => handleExportPdf('selected')}
-                    className="px-4 py-2 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition cursor-pointer"
-                    title="Export selected technical submittals directly to official PDF"
-                  >
-                    <FileText className="w-4 h-4 text-rose-200" />
-                    <span>
-                      Export Selected ({selectedSubmittalNos.length}) PDF
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleExportPdf('all')}
-                    className="px-4 py-2 text-xs font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer border border-indigo-200 dark:border-indigo-800"
-                    title="Export all technical submittal records to a formatted PDF document."
-                  >
-                    <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>Export All PDF</span>
-                  </button>
-                )
-              )}
             </div>
           </div>
 
-      {/* KPI & Evaluation Live Metrics Strip */}
-      {!isContractorEditor && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-xs">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-bold uppercase tracking-wider">
-              <span>Total Submittals</span>
-              <FileText className="w-4 h-4 text-purple-500" />
-            </div>
-            <div className="text-2xl font-black text-slate-900 dark:text-white font-mono mt-1">
-              {metricsSummary.total}
-            </div>
-            <div className="text-[11px] text-slate-500 font-semibold mt-0.5">
-              {metricsSummary.closedCount} resolved / closed
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-xs">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-bold uppercase tracking-wider">
-              <span>SLA Compliance</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-            </div>
-            <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-1">
-              {metricsSummary.complianceRate}%
-            </div>
-            <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
-              {metricsSummary.onTimeCount} on-time vs target SLA
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-xs">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-bold uppercase tracking-wider">
-              <span>Avg Turnaround</span>
-              <Clock className="w-4 h-4 text-blue-500" />
-            </div>
-            <div className="text-2xl font-black text-blue-600 dark:text-blue-400 font-mono mt-1">
-              {metricsSummary.avgDays} <span className="text-xs font-normal text-slate-400">days</span>
-            </div>
-            <div className="text-[11px] text-slate-500 font-semibold mt-0.5">
-              Average response time
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-xs">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-bold uppercase tracking-wider">
-              <span>Pending & Overdue</span>
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
-            </div>
-            <div className="text-2xl font-black font-mono mt-1 flex items-baseline gap-1.5">
-              <span className={metricsSummary.delayedCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}>
-                {metricsSummary.delayedCount}
-              </span>
-              <span className="text-xs font-normal text-slate-400">
-                delayed / {metricsSummary.pendingCount} open
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 font-semibold mt-0.5">
-              Active SLA monitoring
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Search & Filter Toolbar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
-        <div className="relative flex-1">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            value={submittalSearch}
-            onChange={(e) => setSubmittalSearch(e.target.value)}
-            placeholder="Search by submittal #, subject, assigned engineer, or notes..."
-            className="w-full pl-10 pr-4 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-500 font-medium flex items-center gap-1">
-              <ArrowUpDown className="w-3.5 h-3.5 text-purple-500" /> Sort By:
-            </span>
-            <select
-              value={`${sortField}-${sortDirection}`}
-              onChange={(e) => {
-                const [f, d] = e.target.value.split('-') as [SortField, SortDirection];
-                setSortField(f);
-                setSortDirection(d);
-              }}
-              className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
-            >
-              <option value="submittedDate-desc">Submitted Date (Newest First)</option>
-              <option value="submittedDate-asc">Submitted Date (Oldest First)</option>
-              <option value="respondedDate-desc">Responded Date (Newest First)</option>
-              <option value="respondedDate-asc">Responded Date (Oldest First)</option>
-              <option value="submittalNo-asc">Submittal No (Ascending A-Z)</option>
-              <option value="submittalNo-desc">Submittal No (Descending Z-A)</option>
-              <option value="attachmentsCount-desc">Attachments (Most First)</option>
-              <option value="attachmentsCount-asc">Attachments (Fewest First)</option>
-              <option value="actualDays-desc">Turnaround Days (Longest First)</option>
-              <option value="actualDays-asc">Turnaround Days (Shortest First)</option>
-              <option value="type-asc">Category / Type (A-Z)</option>
-              <option value="status-asc">Status</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-500 font-medium">Type:</span>
-            <select
-              value={selectedTypeFilter}
-              onChange={(e) => setSelectedTypeFilter(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-medium cursor-pointer"
-            >
-              <option value="ALL">All Categories</option>
-              {submittalCategories.map(cat => (
-                <option key={cat} value={cat}>{cat}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-500 font-medium">Status:</span>
-            <select
-              value={selectedStatusFilter}
-              onChange={(e) => setSelectedStatusFilter(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-medium cursor-pointer"
-            >
-              <option value="ALL">All Statuses</option>
-              {submittalStatuses.map(st => (
-                <option key={st} value={st}>{st}</option>
-              ))}
-              <option value="PENDING">Pending Review</option>
-              <option value="PENDING_OVERDUE">Pending Overdue</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs border-l border-slate-200 dark:border-slate-700 pl-3">
-            <span className="text-slate-500 font-medium flex items-center gap-1">
-              <MoveVertical className="w-3.5 h-3.5 text-indigo-500" /> Height / Scroll:
-            </span>
-            <select
-              value={tableScrollHeight}
-              onChange={(e) => setTableScrollHeight(e.target.value as any)}
-              className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400 outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-            >
-              <option value="650px">Standard Scroll (650px)</option>
-              <option value="450px">Compact Scroll (450px)</option>
-              <option value="850px">Tall Scroll (850px)</option>
-              <option value="full">Full Height (No Scroll Limit)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* SELECTION ACTION BAR FOR TECHNICAL SUBMITTALS */}
-      {selectedSubmittalNos.length > 0 && (
-        <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white p-3.5 rounded-2xl shadow-md border border-purple-700/60 flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-purple-600 flex items-center justify-center font-black text-sm shadow-xs border border-purple-400/40">
-              {selectedSubmittalNos.length}
-            </div>
-            <div>
-              <div className="font-bold text-sm flex items-center gap-2">
-                <span>{selectedSubmittalNos.length} Technical Submittal{selectedSubmittalNos.length > 1 ? 's' : ''} Selected</span>
-                <span className="px-2 py-0.5 rounded-full bg-purple-500/30 text-purple-200 text-[10px] font-semibold border border-purple-500/40">
-                  Ready for Print / Export
+          {/* Selection Action Bar */}
+          {selectedSubmittalNos.length > 0 && (
+            <div className="bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 rounded-2xl border border-slate-700 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs font-semibold flex items-center gap-2">
+                <span className="font-mono tabular-nums font-bold px-2 py-0.5 rounded-md bg-indigo-600 text-white">
+                  {selectedSubmittalNos.length}
+                </span>
+                <span>
+                  technical submittal{selectedSubmittalNos.length > 1 ? 's' : ''} selected for print or PDF export
                 </span>
               </div>
-              <p className="text-[11px] text-purple-200">
-                Print or export selected records organized by date and month as per your settings
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center flex-wrap gap-2">
-            <button
-              onClick={() => handleOpenPrintModal('selected')}
-              className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-              title="Print selected submittals by date and month"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print Selected ({selectedSubmittalNos.length})</span>
-            </button>
-            {isAuthorizedAuditAdmin && (
-              <button
-                onClick={() => handleExportPdf('selected')}
-                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                title="Export selected technical submittals directly to official PDF"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Export to PDF ({selectedSubmittalNos.length})</span>
-              </button>
-            )}
-            <button
-              onClick={() => setSelectedSubmittalNos([])}
-              className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold transition cursor-pointer"
-            >
-              Deselect All
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Submittals Data Table Container */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm flex flex-col">
-        {/* Scrollable Table Area */}
-        <div 
-          id="submittals-table-scroll-container"
-          className="overflow-x-auto overflow-y-auto relative scroll-smooth"
-          style={{ 
-            maxHeight: tableScrollHeight === 'full' ? 'none' : tableScrollHeight 
-          }}
-        >
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="sticky top-0 z-20 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold select-none shadow-2xs">
-              <tr className="border-b border-slate-200 dark:border-slate-700">
-                <th className="p-3.5 w-12 text-center">
-                  <input
-                    type="checkbox"
-                    checked={sortedSubmittals.length > 0 && selectedSubmittalNos.length === sortedSubmittals.length}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedSubmittalNos(sortedSubmittals.map(s => s.submittalNo));
-                      } else {
-                        setSelectedSubmittalNos([]);
-                      }
-                    }}
-                    className="w-4 h-4 text-indigo-600 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer accent-indigo-600"
-                    title={selectedSubmittalNos.length === sortedSubmittals.length ? "Deselect All" : "Select All"}
-                  />
-                </th>
-                <th 
-                  onClick={() => handleToggleHeaderSort('submittalNo')}
-                  className="p-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                  title="Click to sort by Submittal #"
+              <div className="flex items-center flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenPrintModal('selected')}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <div className="flex items-center gap-1">
-                    <span>Submittal #</span>
-                    {sortField === 'submittalNo' ? (
-                      sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                    )}
-                  </div>
-                </th>
-                <th 
-                  onClick={() => handleToggleHeaderSort('type')}
-                  className="p-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                  title="Click to sort by Category"
-                >
-                  <div className="flex items-center gap-1">
-                    <span>Category</span>
-                    {sortField === 'type' ? (
-                      sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                    )}
-                  </div>
-                </th>
-                <th className="p-3.5">Subject / Description</th>
-                <th 
-                  onClick={() => handleToggleHeaderSort('attachmentsCount')}
-                  className="p-3.5 text-center cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                  title="Click to sort by Attachments"
-                >
-                  <div className="flex items-center justify-center gap-1">
-                    <Paperclip className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                    <span>Attachments</span>
-                    {sortField === 'attachmentsCount' ? (
-                      sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                    )}
-                  </div>
-                </th>
-                <th 
-                  onClick={() => handleToggleHeaderSort('submittedDate')}
-                  className="p-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                  title="Click to sort by Contractor Submitted Date (Linked with Financial Data for IPCs)"
-                >
-                  <div className="flex items-center gap-1">
-                    <span>Submitted (Contractor)</span>
-                    {sortField === 'submittedDate' ? (
-                      sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                    )}
-                  </div>
-                </th>
-                <th 
-                  onClick={() => handleToggleHeaderSort('respondedDate')}
-                  className="p-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                  title="Click to sort by Supervision Consultant Responded Date to submit to Employer (Linked with Financial Data for IPCs)"
-                >
-                  <div className="flex items-center gap-1">
-                    <span>Responded (To Employer)</span>
-                    {sortField === 'respondedDate' ? (
-                      sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                    )}
-                  </div>
-                </th>
-                {!isContractorEditor && <th className="p-3.5 text-center">Target SLA</th>}
-                {!isContractorEditor && (
-                  <th 
-                    onClick={() => handleToggleHeaderSort('actualDays')}
-                    className="p-3.5 text-center cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                    title="Click to sort by Actual Turnaround"
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Selected</span>
+                </button>
+                {isAuthorizedAuditAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => handleExportPdf('selected')}
+                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <div className="flex items-center justify-center gap-1">
-                      <span>Actual Turnaround</span>
-                      {sortField === 'actualDays' ? (
-                        sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                      ) : (
-                        <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                      )}
-                    </div>
-                  </th>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Export PDF</span>
+                  </button>
                 )}
-                <th 
-                  onClick={() => handleToggleHeaderSort('status')}
-                  className="p-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/60 transition group"
-                  title="Click to sort by Status"
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubmittalNos([])}
+                  className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <div className="flex items-center gap-1">
-                    <span>Status & Delay</span>
-                    {sortField === 'status' ? (
-                      sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-purple-600 dark:text-purple-400" /> : <ArrowDown className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition" />
-                    )}
-                  </div>
-                </th>
-                <th className="p-3.5">Assigned Engineer</th>
-                {isConsultantApproverOrMasterAdmin && <th className="p-3.5 text-right">Actions</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-              {sortedSubmittals.length === 0 ? (
-                <tr>
-                  <td colSpan={9 + (!isContractorEditor ? 2 : 0) + (isConsultantApproverOrMasterAdmin ? 1 : 0)} className="p-8 text-center text-slate-400">
-                    No submittal records match your filter criteria.
-                  </td>
-                </tr>
-              ) : (
-                sortedSubmittals.map((item, idx) => {
-                  const target = item.targetDays || targetOverrides[item.type] || 7;
-                  const delayInfo = checkSubmittalDelay(item, target);
-                  const fileCount = item.attachmentsCount ?? item.attachments?.length ?? 0;
-                  const isExpanded = expandedRowIds.includes(item.id);
+                  Clear Selection
+                </button>
+              </div>
+            </div>
+          )}
 
-                  return (
-                    <React.Fragment key={`sublog-frag-${item.id}-${idx}`}>
-                      <tr 
-                        key={`sublog-${item.id}-${idx}`}
-                        onClick={(e) => {
-                          const targetEl = e.target as HTMLElement;
-                          if (targetEl.closest('button') || targetEl.closest('input') || targetEl.closest('a') || targetEl.closest('select')) {
-                            return;
+          {/* Horizontal-Fit Submittals Register Table (Zero Horizontal Scroll) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+            <div id="submittals-table-scroll-container" className="w-full">
+              <table className="w-full table-fixed text-left border-collapse text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold select-none">
+                  <tr>
+                    <th className="py-3 px-2 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={sortedSubmittals.length > 0 && selectedSubmittalNos.length === sortedSubmittals.length}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedSubmittalNos(sortedSubmittals.map(s => s.submittalNo));
+                          } else {
+                            setSelectedSubmittalNos([]);
                           }
-                          toggleRowExpanded(item.id);
                         }}
-                        className={`transition-all duration-150 cursor-pointer ${
-                          selectedSubmittalNos.includes(item.submittalNo)
-                            ? 'bg-indigo-50/80 dark:bg-indigo-950/50'
-                            : isExpanded
-                            ? 'bg-indigo-50/50 dark:bg-indigo-950/30'
-                            : idx % 2 === 1
-                            ? 'bg-slate-50/70 dark:bg-slate-800/35 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
-                            : 'bg-white dark:bg-slate-900 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
-                        }`}
-                        title="Click row to expand status history and reviewer comments"
+                        className="w-4 h-4 text-indigo-600 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer accent-indigo-600"
+                        title={selectedSubmittalNos.length === sortedSubmittals.length ? 'Deselect All' : 'Select All'}
+                      />
+                    </th>
+                    <th
+                      onClick={() => handleToggleHeaderSort('submittalNo')}
+                      className="py-3 px-2.5 w-[16%] cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition"
+                      title="Sort by Submittal #"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Submittal &amp; Type</span>
+                        {sortField === 'submittalNo' && (
+                          sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-indigo-600" /> : <ArrowDown className="w-3 h-3 text-indigo-600" />
+                        )}
+                      </div>
+                    </th>
+                    <th className="py-3 px-2.5 w-[26%]">Subject &amp; Engineer</th>
+                    <th
+                      onClick={() => handleToggleHeaderSort('submittedDate')}
+                      className="py-3 px-2.5 w-[15%] cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition"
+                      title="Sort by Contractor Submitted Date"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Dates (In / Out)</span>
+                        {sortField === 'submittedDate' && (
+                          sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-indigo-600" /> : <ArrowDown className="w-3 h-3 text-indigo-600" />
+                        )}
+                      </div>
+                    </th>
+                    {!isContractorEditor && (
+                      <th
+                        onClick={() => handleToggleHeaderSort('actualDays')}
+                        className="py-3 px-2.5 w-[12%] cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition"
+                        title="Sort by Turnaround Time"
                       >
-                        <td className="p-3.5 text-center">
-                          <input
-                            type="checkbox"
-                            checked={selectedSubmittalNos.includes(item.submittalNo)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedSubmittalNos(prev => [...prev, item.submittalNo]);
-                              } else {
-                                setSelectedSubmittalNos(prev => prev.filter(no => no !== item.submittalNo));
-                              }
-                            }}
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-4 h-4 text-indigo-600 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer accent-indigo-600"
-                          />
-                        </td>
-                        <td className="p-3.5 font-mono font-bold text-slate-900 dark:text-white">
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1">
+                          <span>Turnaround</span>
+                          {sortField === 'actualDays' && (
+                            sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-indigo-600" /> : <ArrowDown className="w-3 h-3 text-indigo-600" />
+                          )}
+                        </div>
+                      </th>
+                    )}
+                    <th
+                      onClick={() => handleToggleHeaderSort('status')}
+                      className="py-3 px-2.5 w-[15%] cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition"
+                      title="Sort by Status"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Status</span>
+                        {sortField === 'status' && (
+                          sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-indigo-600" /> : <ArrowDown className="w-3 h-3 text-indigo-600" />
+                        )}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => handleToggleHeaderSort('attachmentsCount')}
+                      className="py-3 px-2 w-[8%] text-center cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition"
+                      title="Sort by Attachments"
+                    >
+                      <span>Files</span>
+                    </th>
+                    <th className="py-3 px-2.5 w-[8%] text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {sortedSubmittals.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={isContractorEditor ? 7 : 8}
+                        className="py-12 px-4 text-center space-y-3"
+                      >
+                        <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                          {technicalSubmittalsList.length === 0
+                            ? 'No technical submittals have been logged yet.'
+                            : 'No submittals match your active search or filter criteria.'}
+                        </p>
+                        <div className="flex items-center justify-center gap-2">
+                          {hasActiveFilters && (
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleRowExpanded(item.id);
-                              }}
-                              className={`p-1 rounded-md transition cursor-pointer ${
-                                isExpanded
-                                  ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-300'
-                                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-150 dark:hover:bg-slate-800'
-                              }`}
-                              title={isExpanded ? "Collapse row details" : "Expand status history and reviewer comments"}
+                              onClick={handleResetFilters}
+                              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                             >
-                              {isExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              ) : (
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              )}
+                              Clear Filters
                             </button>
-                            <span>{item.submittalNo}</span>
-                          </div>
-                        </td>
-                        <td className="p-3.5">
-                          <div className="flex flex-col gap-1">
-                            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold block w-max">
-                              {item.type}
-                            </span>
-                            {item.type === 'IPC Review' && (
-                              <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1" title="IPC Submission date is dynamically linked with the Financial Data page">
-                                <LinkIcon className="w-2.5 h-2.5" /> Financial IPC
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3.5 max-w-xs">
-                          <div className="font-bold text-slate-900 dark:text-white truncate" title={item.title}>
-                            {item.title}
-                          </div>
-                          {item.notes && (
-                            <div className="text-[10px] text-slate-400 truncate mt-0.5" title={item.notes}>
-                              {item.notes}
-                            </div>
                           )}
-                        </td>
-                        {/* Attachments Column */}
-                        <td className="p-3.5 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            {fileCount > 0 ? (
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenAttachmentModal(item);
-                                }}
-                                className="relative group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-bold text-xs shadow-2xs hover:bg-indigo-100 dark:hover:bg-indigo-900/80 transition cursor-pointer"
-                                title="Click to view or upload PDF attachments"
-                              >
-                                <Paperclip className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                <span>{fileCount}</span>
-                                <Upload className="w-3 h-3 text-indigo-400 opacity-60 group-hover:opacity-100 ml-0.5" />
+                          {!isReadonly && !isContractorEditor && (
+                            <button
+                              type="button"
+                              onClick={handleOpenAddSubmittalModal}
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              + Log First Submittal
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    sortedSubmittals.map((item, idx) => {
+                      const target = item.targetDays || targetOverrides[item.type] || 7;
+                      const delayInfo = checkSubmittalDelay(item, target);
+                      const fileCount = item.attachmentsCount ?? item.attachments?.length ?? 0;
+                      const isExpanded = expandedRowIds.includes(item.id);
+                      const isSelected = selectedSubmittalNos.includes(item.submittalNo);
 
-                                {/* Floating Rich Tooltip / Popover on Hover */}
-                                <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover:flex flex-col gap-1.5 z-40 w-64 p-3 bg-slate-900 dark:bg-slate-800 text-white rounded-2xl shadow-xl text-[11px] border border-slate-700/80 pointer-events-none transition-all text-left">
-                                  <div className="flex items-center justify-between font-bold border-b border-slate-700/80 pb-1.5 text-indigo-300">
-                                    <span className="flex items-center gap-1.5">
-                                      <Paperclip className="w-3.5 h-3.5 text-indigo-400" />
-                                      {fileCount} Attached PDF{fileCount > 1 ? 's' : ''}
-                                    </span>
-                                    <span className="text-[9px] font-mono text-slate-400 uppercase tracking-wider">Click to Manage</span>
-                                  </div>
-                                  {item.attachments && item.attachments.length > 0 ? (
-                                    <ul className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                                      {item.attachments.map((att, i) => (
-                                        <li key={att.id || i} className="flex items-center justify-between text-slate-200 truncate gap-1.5 bg-slate-800/80 dark:bg-slate-900/80 px-2 py-1 rounded-lg border border-slate-700/50">
-                                          <span className="truncate flex items-center gap-1.5">
-                                            <FileText className="w-3 h-3 text-indigo-400 shrink-0" />
-                                            <span className="truncate font-medium text-xs" title={att.name}>{att.name}</span>
-                                          </span>
-                                          {att.size && <span className="text-[9px] font-mono text-slate-400 shrink-0">{att.size}</span>}
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  ) : (
-                                    <div className="text-slate-300 text-[10px] italic py-1">
-                                      {fileCount} attachment document(s) uploaded. Click to view or add PDF files.
-                                    </div>
-                                  )}
-                                  <div className="absolute left-1/2 -translate-x-1/2 top-full w-0 h-0 border-x-4 border-x-transparent border-t-4 border-t-slate-900 dark:border-t-slate-800"></div>
-                                </div>
-                              </button>
-                            ) : (
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenAttachmentModal(item);
+                      const statusSelectClass =
+                        item.status === 'Approved' || item.status === 'Approved / Closed'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70'
+                          : item.status === 'Closed'
+                          ? 'bg-slate-100 text-slate-800 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+                          : item.status === 'Approved with Comment' || item.status === 'Approved with Comments'
+                          ? 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800/70'
+                          : item.status === 'Rejected' || item.status === 'Rejected / Resubmit' || item.status === 'Resubmit' || item.status === 'Overdue'
+                          ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/70'
+                          : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70';
+
+                      return (
+                        <React.Fragment key={`sublog-frag-${item.id}-${idx}`}>
+                          <tr
+                            onClick={(e) => {
+                              const targetEl = e.target as HTMLElement;
+                              if (targetEl.closest('button') || targetEl.closest('input') || targetEl.closest('a') || targetEl.closest('select')) {
+                                return;
+                              }
+                              toggleRowExpanded(item.id);
+                            }}
+                            className={`transition-colors cursor-pointer align-top ${
+                              isSelected
+                                ? 'bg-indigo-50/70 dark:bg-indigo-950/40'
+                                : isExpanded
+                                ? 'bg-slate-50 dark:bg-slate-800/50'
+                                : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/30'
+                            }`}
+                            title="Click row to expand timeline, specs, and reviewer comments"
+                          >
+                            {/* Checkbox */}
+                            <td className="py-3 px-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedSubmittalNos(prev => [...prev, item.submittalNo]);
+                                  } else {
+                                    setSelectedSubmittalNos(prev => prev.filter(no => no !== item.submittalNo));
+                                  }
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-400 dark:hover:border-indigo-600 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 text-[11px] transition font-medium cursor-pointer"
-                                title="Click to attach PDF files"
-                              >
-                                <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                                <span>+ PDF</span>
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <span>{item.submittedDate || '-'}</span>
-                            {item.type === 'IPC Review' && (
-                              <span 
-                                className="text-[9px] px-1.5 py-0.5 rounded-full font-sans font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-0.5" 
-                                title="Contractor Submission Date — Dynamically linked with Financial Data page"
-                              >
-                                <LinkIcon className="w-2.5 h-2.5 text-indigo-500" /> Contractor Subm.
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            {item.respondedDate ? (
-                              <>
-                                <span>{item.respondedDate}</span>
-                                {item.type === 'IPC Review' && (
-                                  <span 
-                                    className="text-[9px] px-1.5 py-0.5 rounded-full font-sans font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-0.5" 
-                                    title="Supervision Consultant Response Date to submit to Employer (Certified & Submitted to Employer) — Dynamically linked with Financial Data page"
-                                  >
-                                    <LinkIcon className="w-2.5 h-2.5 text-emerald-500" /> Submitted to Employer
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-amber-500 font-semibold italic">Pending</span>
-                                {item.type === 'IPC Review' && (
-                                  <span 
-                                    className="text-[9px] px-1.5 py-0.5 rounded-full font-sans font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800" 
-                                    title="Pending Supervision Consultant response / certification to submit to Employer"
-                                  >
-                                    Pending to Employer
-                                  </span>
+                                onClick={(e) => e.stopPropagation()}
+                                className="w-4 h-4 mt-0.5 text-indigo-600 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer accent-indigo-600"
+                              />
+                            </td>
+
+                            {/* Submittal # & Category */}
+                            <td className="py-3 px-2.5 min-w-0">
+                              <div className="flex items-start gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleRowExpanded(item.id);
+                                  }}
+                                  className="mt-0.5 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                                  title={isExpanded ? 'Collapse details' : 'Expand details'}
+                                >
+                                  {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                </button>
+                                <div className="min-w-0">
+                                  <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white truncate">
+                                    {item.submittalNo}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                    {item.type}
+                                    {item.type === 'IPC Review' && ' · Financial Link'}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* Subject & Assigned Engineer */}
+                            <td className="py-3 px-2.5 min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug" title={item.title}>
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                                <span>Eng: {item.assignedEngineer || 'Unassigned'}</span>
+                                {item.notes && (
+                                  <>
+                                    <span aria-hidden="true"> · </span>
+                                    <span title={item.notes}>{item.notes}</span>
+                                  </>
                                 )}
                               </div>
-                            )}
-                          </div>
-                        </td>
-                        {!isContractorEditor && (
-                          <td className="p-3.5 text-center font-mono font-bold text-slate-700 dark:text-slate-300">
-                            {target}d
-                          </td>
-                        )}
-                        {!isContractorEditor && (
-                          <td className="p-3.5 text-center font-mono">
-                            {delayInfo.isResolved ? (
-                              <span className={`font-bold ${delayInfo.isDelayed ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                                {delayInfo.elapsedDays}d
-                              </span>
-                            ) : (
-                              <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                                {delayInfo.elapsedDays}d <span className="text-[9px] opacity-80">(Elapsed)</span>
-                              </span>
-                            )}
-                          </td>
-                        )}
-                        <td className="p-3.5">
-                          <div className="flex flex-col gap-1">
-                            <span className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold w-fit ${
-                              item.status === 'Approved' || item.status === 'Approved / Closed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' :
-                              item.status === 'Closed' ? 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200' :
-                              item.status === 'Approved with Comment' || item.status === 'Approved with Comments' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300' :
-                              item.status === 'Under Review' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' :
-                              item.status === 'Rejected' || item.status === 'Rejected / Resubmit' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' :
-                              item.status === 'Resubmit' ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300' :
-                              item.status === 'Overdue' ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300' :
-                              'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                            }`}>
-                              {item.status}
-                            </span>
-                            {delayInfo.isDelayed && (
-                              <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-0.5">
-                                ⚠️ +{delayInfo.delayDays}d Overdue
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3.5 text-slate-600 dark:text-slate-400">
-                          {item.assignedEngineer || '-'}
-                        </td>
-                        {isConsultantApproverOrMasterAdmin && (
-                          <td className="p-3.5 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleStartRowEdit(item);
-                                }}
-                                title="Edit Submittal"
-                                className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDuplicateRow(item);
-                                }}
-                                title="Duplicate Submittal"
-                                className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
-                              {!isReadonly && (() => {
-                                const isApproved = item.status === 'Approved' || item.status === 'Approved / Closed' || item.status === 'Approved with Comment' || item.status === 'Approved with Comments' || item.status.toLowerCase().includes('approved');
-                                const isAdminUser = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'cpm_admin' || currentUserObj?.username === 'proj_1781786415663';
-                                if (isApproved && !isAdminUser) {
-                                  return (
-                                    <span title="Approved submittals can only be deleted by Administrators" className="p-1.5 text-slate-300 dark:text-slate-700 cursor-not-allowed">
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </span>
-                                  );
-                                }
-                                return (
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleDeleteRow(item.id);
-                                    }}
-                                    title="Delete Submittal"
-                                    className="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 transition"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                );
-                              })()}
-                            </div>
-                          </td>
-                        )}
-                      </tr>
+                            </td>
 
-                      {/* Expandable In-View Row for Detailed Status History and Reviewer Comments */}
-                      {isExpanded && (
-                        <tr 
-                          key={`expanded-row-${item.id}`} 
-                          className="bg-slate-50/95 dark:bg-slate-900/95 border-b-2 border-indigo-200 dark:border-indigo-900/70"
-                        >
-                          <td 
-                            colSpan={9 + (!isContractorEditor ? 2 : 0) + (isConsultantApproverOrMasterAdmin ? 1 : 0)} 
-                            className="p-4 sm:p-6"
-                          >
-                            <div className="bg-white dark:bg-slate-850 rounded-2xl border border-indigo-150 dark:border-indigo-900/60 p-5 shadow-sm space-y-5">
-                              {/* Top Banner Header */}
-                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="px-2.5 py-1 bg-indigo-600 text-white font-mono font-bold text-xs rounded-lg shadow-2xs">
-                                    {item.submittalNo}
-                                  </span>
-                                  <span className="px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold">
-                                    {item.type}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                    item.priority === 'Critical' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
-                                    item.priority === 'High' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
-                                    'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                                  }`}>
-                                    Priority: {item.priority || 'Medium'}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                    item.status === 'Approved' || item.status === 'Approved / Closed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' :
-                                    item.status === 'Closed' ? 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200' :
-                                    item.status === 'Approved with Comment' || item.status === 'Approved with Comments' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300' :
-                                    item.status === 'Under Review' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' :
-                                    'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
-                                  }`}>
-                                    Current Status: {item.status}
-                                  </span>
+                            {/* Dates (Submitted / Responded) */}
+                            <td className="py-3 px-2.5 font-mono tabular-nums text-[11px] min-w-0">
+                              <div className="text-slate-700 dark:text-slate-300 truncate">
+                                <span className="text-slate-400 font-sans">In: </span>
+                                {item.submittedDate || '-'}
+                              </div>
+                              <div className="mt-0.5 truncate">
+                                <span className="text-slate-400 font-sans">Out: </span>
+                                {item.respondedDate ? (
+                                  <span className="text-slate-700 dark:text-slate-300">{item.respondedDate}</span>
+                                ) : (
+                                  <span className="text-amber-600 dark:text-amber-400 font-sans font-semibold">Pending</span>
+                                )}
+                              </div>
+                            </td>
+
+                            {/* Turnaround vs SLA */}
+                            {!isContractorEditor && (
+                              <td className="py-3 px-2.5 font-mono tabular-nums min-w-0">
+                                <div className={`font-bold ${
+                                  delayInfo.isDelayed
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : delayInfo.isResolved
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}>
+                                  {delayInfo.elapsedDays ?? 0}d <span className="text-slate-400 font-normal">/ {target}d</span>
                                 </div>
+                                <div className={`text-[11px] font-sans font-medium mt-0.5 ${
+                                  delayInfo.isDelayed
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : delayInfo.isResolved
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}>
+                                  {delayInfo.isDelayed
+                                    ? `+${delayInfo.delayDays}d overdue`
+                                    : delayInfo.isResolved
+                                    ? 'On time'
+                                    : 'In progress'}
+                                </div>
+                              </td>
+                            )}
 
-                                <div className="flex items-center gap-2">
-                                  {isConsultantApproverOrMasterAdmin && (
+                            {/* Status (Interactive for Authorized Users) */}
+                            <td className="py-3 px-2.5 min-w-0">
+                              {!isReadonly && isConsultantApproverOrMasterAdmin ? (
+                                <select
+                                  value={item.status}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => handleQuickStatusChange(item, e.target.value)}
+                                  aria-label={`Change status for ${item.submittalNo}`}
+                                  className={`w-full px-2 py-1 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer ${statusSelectClass}`}
+                                >
+                                  {!submittalStatuses.includes(item.status) && (
+                                    <option value={item.status}>{item.status}</option>
+                                  )}
+                                  {submittalStatuses.map(st => (
+                                    <option key={st} value={st}>{st}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className={`inline-block px-2 py-1 rounded-lg border text-[11px] font-semibold truncate max-w-full ${statusSelectClass}`}>
+                                  {item.status}
+                                </span>
+                              )}
+                            </td>
+
+                            {/* Attachments */}
+                            <td className="py-3 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenAttachmentModal(item);
+                                }}
+                                className={`inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                                  fileCount > 0
+                                    ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100'
+                                    : 'border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:text-indigo-600 hover:border-indigo-400'
+                                }`}
+                                title={fileCount > 0 ? `${fileCount} attached PDF(s) — click to view or upload` : 'Attach PDF'}
+                              >
+                                <Paperclip className="w-3 h-3 shrink-0" />
+                                <span className="font-mono tabular-nums">{fileCount > 0 ? fileCount : '+'}</span>
+                              </button>
+                            </td>
+
+                            {/* Actions */}
+                            <td className="py-3 px-2.5 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-0.5">
+                                {isConsultantApproverOrMasterAdmin ? (
+                                  <>
                                     <button
                                       type="button"
-                                      onClick={() => handleStartRowEdit(item)}
-                                      className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleStartRowEdit(item);
+                                      }}
+                                      title="Edit Submittal"
+                                      className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
-                                      <span>Edit Record</span>
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenAttachmentModal(item)}
-                                    className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <Paperclip className="w-3.5 h-3.5" />
-                                    <span>Attachments ({fileCount})</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleRowExpanded(item.id)}
-                                    className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                                    title="Close expanded details"
-                                  >
-                                    <ChevronUp className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* Title Description */}
-                              <div>
-                                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                                  {item.title}
-                                </h4>
-                              </div>
-
-                              {/* 2-Column Main Section: Left = Detailed Status History, Right = Reviewer Comments & Feedback */}
-                              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                                {/* Left Column: Detailed Status History & Turnaround Timeline */}
-                                <div className="lg:col-span-5 bg-slate-50/80 dark:bg-slate-900/50 rounded-xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-4">
-                                  <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 pb-2">
-                                    <Clock className="w-4 h-4 text-indigo-500" />
-                                    <span>Detailed Status History & SLA Turnaround</span>
-                                  </div>
-
-                                  {/* Stepper Timeline */}
-                                  <div className="relative pl-6 space-y-5 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-indigo-200 dark:before:bg-indigo-900">
-                                    
-                                    {/* Event 1: Contractor Submission */}
-                                    <div className="relative">
-                                      <div className="absolute -left-6 top-0.5 w-4 h-4 rounded-full bg-indigo-600 border-2 border-white dark:border-slate-900 flex items-center justify-center">
-                                        <div className="w-1.5 h-1.5 rounded-full bg-white"></div>
-                                      </div>
-                                      <div>
-                                        <div className="flex items-center justify-between text-xs">
-                                          <span className="font-bold text-slate-900 dark:text-white">Contractor Formal Submission</span>
-                                          <span className="font-mono text-indigo-600 dark:text-indigo-400 font-bold">{item.submittedDate || 'N/A'}</span>
-                                        </div>
-                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                          Transmitted by {item.contractorCompany || project.contractor || 'Contractor Project Directorate'}
-                                          {item.contractorContact ? ` (${item.contractorContact})` : ''}
-                                        </p>
-                                        {item.contractorInquiry && (
-                                          <div className="mt-1.5 p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 text-[11px] text-slate-700 dark:text-slate-300 italic">
-                                            "{item.contractorInquiry}"
-                                          </div>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    {/* Event 2: Supervision Consultant Review & SLA Monitoring */}
-                                    <div className="relative">
-                                      <div className="absolute -left-6 top-0.5 w-4 h-4 rounded-full bg-purple-600 border-2 border-white dark:border-slate-900 flex items-center justify-center">
-                                        <div className="w-1.5 h-1.5 rounded-full bg-white"></div>
-                                      </div>
-                                      <div>
-                                        <div className="flex items-center justify-between text-xs">
-                                          <span className="font-bold text-slate-900 dark:text-white">Supervision Consultant Review SLA</span>
-                                          <span className="font-mono font-bold text-purple-600 dark:text-purple-400">Target: {target}d</span>
-                                        </div>
-                                        <div className="mt-1 grid grid-cols-2 gap-2 text-[11px] bg-white dark:bg-slate-800 p-2 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
-                                          <div>
-                                            <span className="text-slate-400 block text-[10px]">Assigned Engineer:</span>
-                                            <span className="font-semibold text-slate-800 dark:text-slate-200">{item.assignedEngineer || consultant.residentEngineerName || 'Resident Engineer'}</span>
-                                          </div>
-                                          <div>
-                                            <span className="text-slate-400 block text-[10px]">Turnaround Time:</span>
-                                            <span className={`font-mono font-bold ${delayInfo.isDelayed ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                                              {delayInfo.elapsedDays} Days {delayInfo.isResolved ? '(Completed)' : '(Elapsed)'}
-                                            </span>
-                                          </div>
-                                        </div>
-                                        <div className="mt-1.5 text-[10px]">
-                                          {delayInfo.isDelayed ? (
-                                            <span className="px-2 py-0.5 rounded font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-                                              ⚠️ Overdue: SLA exceeded by {delayInfo.delayDays} day(s)
-                                            </span>
-                                          ) : (
-                                            <span className="px-2 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                                              ✅ Within contractual SLA turnaround limit
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    </div>
-
-                                    {/* Event 3: Official Determination & Action */}
-                                    <div className="relative">
-                                      <div className={`absolute -left-6 top-0.5 w-4 h-4 rounded-full border-2 border-white dark:border-slate-900 flex items-center justify-center ${
-                                        item.respondedDate ? 'bg-emerald-600' : 'bg-amber-500'
-                                      }`}>
-                                        <div className="w-1.5 h-1.5 rounded-full bg-white"></div>
-                                      </div>
-                                      <div>
-                                        <div className="flex items-center justify-between text-xs">
-                                          <span className="font-bold text-slate-900 dark:text-white">Determination / Action to Employer</span>
-                                          <span className="font-mono font-bold text-slate-600 dark:text-slate-300">{item.respondedDate || 'Under Technical Review'}</span>
-                                        </div>
-                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                          {item.respondedDate 
-                                            ? `Final review determination issued on ${item.respondedDate} by ${item.consultantResponder || item.assignedEngineer || 'Supervision Consultant Team'}.`
-                                            : 'Pending final certification and submission to Employer.'}
-                                        </p>
-                                      </div>
-                                    </div>
-
-                                  </div>
-                                </div>
-
-                                {/* Right Column: Reviewer Comments & Feedback + Engineering Data */}
-                                <div className="lg:col-span-7 space-y-4">
-                                  
-                                  {/* Reviewer Comments & Feedback Box */}
-                                  <div className="bg-blue-50/60 dark:bg-blue-950/30 rounded-xl p-4 border border-blue-200/80 dark:border-blue-900/60 space-y-3">
-                                    <div className="flex items-center justify-between border-b border-blue-200 dark:border-blue-800/60 pb-2">
-                                      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-blue-900 dark:text-blue-200">
-                                        <MessageSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                                        <span>Supervision Consultant Reviewer Comments & Technical Notes</span>
-                                      </div>
-                                      {isConsultantApproverOrMasterAdmin && editingCommentSubmittalId !== item.id && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDuplicateRow(item);
+                                      }}
+                                      title="Duplicate Submittal"
+                                      className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                                    >
+                                      <Copy className="w-3.5 h-3.5" />
+                                    </button>
+                                    {!isReadonly && (() => {
+                                      const isApproved =
+                                        item.status === 'Approved' ||
+                                        item.status === 'Approved / Closed' ||
+                                        item.status === 'Approved with Comment' ||
+                                        item.status === 'Approved with Comments' ||
+                                        item.status.toLowerCase().includes('approved');
+                                      const isAdminUser =
+                                        currentUserObj?.role === 'admin' ||
+                                        currentUserObj?.role === 'master_admin' ||
+                                        currentUserObj?.role === 'cpm_admin' ||
+                                        currentUserObj?.username === 'proj_1781786415663';
+                                      if (isApproved && !isAdminUser) {
+                                        return (
+                                          <span title="Approved submittals can only be deleted by Administrators" className="p-1.5 text-slate-300 dark:text-slate-700 cursor-not-allowed">
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </span>
+                                        );
+                                      }
+                                      return (
                                         <button
                                           type="button"
-                                          onClick={() => handleStartEditingComment(item)}
-                                          className="px-2 py-0.5 rounded-lg bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/80 dark:hover:bg-blue-800 text-blue-800 dark:text-blue-200 text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleDeleteRow(item.id);
+                                          }}
+                                          title="Delete Submittal"
+                                          className="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 transition cursor-pointer"
                                         >
-                                          <Edit2 className="w-3 h-3" />
-                                          <span>Edit Comments</span>
+                                          <Trash2 className="w-3.5 h-3.5" />
                                         </button>
-                                      )}
+                                      );
+                                    })()}
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleRowExpanded(item.id);
+                                    }}
+                                    className="px-2 py-1 rounded-lg text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                                  >
+                                    {isExpanded ? 'Hide' : 'Details'}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* Expandable Detail Panel: Timeline, Reviewer Comments, Specs & Files */}
+                          {isExpanded && (
+                            <tr
+                              key={`expanded-row-${item.id}`}
+                              className="bg-slate-50/90 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-700"
+                            >
+                              <td colSpan={isContractorEditor ? 7 : 8} className="p-4 sm:p-5">
+                                <div className="space-y-4">
+                                  {/* Detail Header Bar */}
+                                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                                    <div className="space-y-0.5 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                                        <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{item.submittalNo}</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span>{item.type}</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span>Priority: {item.priority || 'Medium'}</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="font-semibold text-slate-700 dark:text-slate-200">Status: {item.status}</span>
+                                      </div>
+                                      <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                                        {item.title}
+                                      </h4>
                                     </div>
 
-                                    {editingCommentSubmittalId === item.id ? (
-                                      <div className="space-y-2">
-                                        <textarea
-                                          rows={4}
-                                          value={editingCommentDraft}
-                                          onChange={(e) => setEditingCommentDraft(e.target.value)}
-                                          placeholder="Enter detailed engineering comments, technical specifications compliance notes, or reviewer feedback..."
-                                          className="w-full p-3 bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
-                                        />
-                                        <div className="flex items-center justify-end gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() => setEditingCommentSubmittalId(null)}
-                                            className="px-3 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
-                                          >
-                                            Cancel
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSaveInlineReviewerComment(item.id)}
-                                            className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition cursor-pointer flex items-center gap-1"
-                                          >
-                                            <Save className="w-3.5 h-3.5" />
-                                            <span>Save Reviewer Comments</span>
-                                          </button>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      {isConsultantApproverOrMasterAdmin && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleStartRowEdit(item)}
+                                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <Edit3 className="w-3.5 h-3.5" />
+                                          <span>Edit Record</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenAttachmentModal(item)}
+                                        className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Paperclip className="w-3.5 h-3.5" />
+                                        <span>Manage PDFs ({fileCount})</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleRowExpanded(item.id)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition cursor-pointer"
+                                        title="Collapse details"
+                                      >
+                                        <ChevronUp className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* 2-Column Content: Workflow Timeline | Reviewer Comments & Specs */}
+                                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                                    {/* Left: 3-Step Workflow Timeline */}
+                                    <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-xl p-4 border border-slate-200 dark:border-slate-800 space-y-4">
+                                      <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                        <Clock className="w-4 h-4 text-indigo-500" />
+                                        <span>Submittal Review Timeline</span>
+                                      </div>
+
+                                      <div className="relative pl-6 space-y-5 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-200 dark:before:bg-slate-700">
+                                        <div className="relative">
+                                          <div className="absolute -left-6 top-0.5 w-4 h-4 rounded-full bg-indigo-600 border-2 border-white dark:border-slate-900" />
+                                          <div className="flex items-center justify-between text-xs">
+                                            <span className="font-semibold text-slate-900 dark:text-white">1. Contractor Submission</span>
+                                            <span className="font-mono tabular-nums text-indigo-600 dark:text-indigo-400 font-semibold">{item.submittedDate || 'N/A'}</span>
+                                          </div>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                            {item.contractorCompany || project.contractor || 'Contractor'}
+                                            {item.contractorContact ? ` (${item.contractorContact})` : ''}
+                                          </p>
+                                        </div>
+
+                                        <div className="relative">
+                                          <div className="absolute -left-6 top-0.5 w-4 h-4 rounded-full bg-slate-600 border-2 border-white dark:border-slate-900" />
+                                          <div className="flex items-center justify-between text-xs">
+                                            <span className="font-semibold text-slate-900 dark:text-white">2. Consultant Review SLA</span>
+                                            <span className="font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300">Target: {target}d</span>
+                                          </div>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                            Assigned: <strong className="text-slate-700 dark:text-slate-300">{item.assignedEngineer || consultant.residentEngineerName || 'Resident Engineer'}</strong>
+                                            {' · '}
+                                            <span className={`font-mono font-semibold ${delayInfo.isDelayed ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                              {delayInfo.elapsedDays}d {delayInfo.isResolved ? 'completed' : 'elapsed'}
+                                            </span>
+                                          </p>
+                                        </div>
+
+                                        <div className="relative">
+                                          <div className={`absolute -left-6 top-0.5 w-4 h-4 rounded-full border-2 border-white dark:border-slate-900 ${
+                                            item.respondedDate ? 'bg-emerald-600' : 'bg-amber-500'
+                                          }`} />
+                                          <div className="flex items-center justify-between text-xs">
+                                            <span className="font-semibold text-slate-900 dark:text-white">3. Determination &amp; Employer</span>
+                                            <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                                              {item.respondedDate || 'Pending Review'}
+                                            </span>
+                                          </div>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                            {item.respondedDate
+                                              ? `Issued on ${item.respondedDate} by ${item.consultantResponder || item.assignedEngineer || 'Supervision Consultant'}.`
+                                              : 'Awaiting engineering review and submission to Employer.'}
+                                          </p>
                                         </div>
                                       </div>
-                                    ) : (
-                                      <div className="space-y-2">
-                                        <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-850 p-3.5 rounded-xl border border-blue-150 dark:border-blue-950 font-sans">
-                                          {item.consultantResponse || item.notes ? (
-                                            <p className="whitespace-pre-wrap">{item.consultantResponse || item.notes}</p>
-                                          ) : (
-                                            <p className="text-slate-400 italic text-[11px]">
-                                              No specific reviewer comments or instructions recorded yet. Authorized consultant engineers can click "Edit Comments" above to record formal review feedback.
-                                            </p>
+                                    </div>
+
+                                    {/* Right: Reviewer Comments, Technical Specs & Attachments */}
+                                    <div className="lg:col-span-7 space-y-3">
+                                      <div className="bg-white dark:bg-slate-900 rounded-xl p-4 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                                        <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+                                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                                            <MessageSquare className="w-4 h-4 text-blue-500" />
+                                            <span>Reviewer Comments &amp; Technical Notes</span>
+                                          </span>
+                                          {isConsultantApproverOrMasterAdmin && editingCommentSubmittalId !== item.id && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleStartEditingComment(item)}
+                                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                                            >
+                                              <Edit2 className="w-3 h-3" />
+                                              <span>Edit Comments</span>
+                                            </button>
                                           )}
                                         </div>
-                                        {(item.consultantResponder || item.assignedEngineer) && (
-                                          <div className="text-[10px] text-slate-500 flex items-center justify-between px-1">
-                                            <span>Certified by: <strong className="text-slate-700 dark:text-slate-300">{item.consultantResponder || item.assignedEngineer}</strong></span>
-                                            {item.respondedDate && <span>Date: <strong className="font-mono text-slate-700 dark:text-slate-300">{item.respondedDate}</strong></span>}
+
+                                        {editingCommentSubmittalId === item.id ? (
+                                          <div className="space-y-2">
+                                            <textarea
+                                              rows={3}
+                                              value={editingCommentDraft}
+                                              onChange={(e) => setEditingCommentDraft(e.target.value)}
+                                              placeholder="Enter engineering review comments or compliance instructions..."
+                                              className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
+                                            />
+                                            <div className="flex items-center justify-end gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingCommentSubmittalId(null)}
+                                                className="px-3 py-1 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSaveInlineReviewerComment(item.id)}
+                                                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition cursor-pointer flex items-center gap-1"
+                                              >
+                                                <Save className="w-3.5 h-3.5" />
+                                                <span>Save Comments</span>
+                                              </button>
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                                            {item.consultantResponse || item.notes ? (
+                                              <p className="whitespace-pre-wrap">{item.consultantResponse || item.notes}</p>
+                                            ) : (
+                                              <p className="text-slate-400 italic">
+                                                No reviewer comments recorded yet.
+                                              </p>
+                                            )}
                                           </div>
                                         )}
                                       </div>
-                                    )}
-                                  </div>
 
-                                  {/* Technical Specifications & Alignment Details */}
-                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                                      <span className="text-[10px] text-slate-400 block font-bold uppercase">Chainage / Station</span>
-                                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{item.stationKm || 'KM 0+000 - Alignment'}</span>
-                                    </div>
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                                      <span className="text-[10px] text-slate-400 block font-bold uppercase">Discipline</span>
-                                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate block">{item.discipline || 'General Civil Works'}</span>
-                                    </div>
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                                      <span className="text-[10px] text-slate-400 block font-bold uppercase">Drawing Reference</span>
-                                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate block">{item.drawingRef || 'Standard Drawings'}</span>
-                                    </div>
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                                      <span className="text-[10px] text-slate-400 block font-bold uppercase">Spec Reference</span>
-                                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate block">{item.specificationRef || 'ERA Standard Specs'}</span>
-                                    </div>
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                                      <span className="text-[10px] text-slate-400 block font-bold uppercase">Schedule Impact</span>
-                                      <span className={`font-bold ${item.scheduleImpact?.includes('Delay') ? 'text-rose-600' : 'text-slate-700 dark:text-slate-300'}`}>
-                                        {item.scheduleImpact || 'None'}
-                                      </span>
-                                    </div>
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                                      <span className="text-[10px] text-slate-400 block font-bold uppercase">Cost Impact</span>
-                                      <span className={`font-bold ${item.costImpact?.includes('Additional') ? 'text-rose-600' : 'text-slate-700 dark:text-slate-300'}`}>
-                                        {item.costImpact || 'None'}
-                                      </span>
-                                    </div>
-                                  </div>
-
-                                  {/* Attached PDF Documents Preview List */}
-                                  {item.attachments && item.attachments.length > 0 && (
-                                    <div className="bg-slate-50 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 space-y-2">
-                                      <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
-                                        <span className="flex items-center gap-1.5">
-                                          <Paperclip className="w-3.5 h-3.5 text-indigo-500" />
-                                          <span>Attached Technical Documents ({item.attachments.length})</span>
-                                        </span>
+                                      {/* Technical Specs Strip */}
+                                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                                        <div>
+                                          <span className="text-[10px] text-slate-400 block">Chainage / Station</span>
+                                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{item.stationKm || 'KM 0+000 - Alignment'}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[10px] text-slate-400 block">Discipline</span>
+                                          <span className="font-semibold text-slate-800 dark:text-slate-200 truncate block">{item.discipline || 'General Civil Works'}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[10px] text-slate-400 block">Drawing Ref</span>
+                                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate block">{item.drawingRef || 'Standard Drawings'}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[10px] text-slate-400 block">Spec Ref</span>
+                                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate block">{item.specificationRef || 'ERA Standard Specs'}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[10px] text-slate-400 block">Schedule Impact</span>
+                                          <span className={`font-semibold ${item.scheduleImpact?.includes('Delay') ? 'text-rose-600' : 'text-slate-700 dark:text-slate-300'}`}>
+                                            {item.scheduleImpact || 'None'}
+                                          </span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[10px] text-slate-400 block">Cost Impact</span>
+                                          <span className={`font-semibold ${item.costImpact?.includes('Additional') ? 'text-rose-600' : 'text-slate-700 dark:text-slate-300'}`}>
+                                            {item.costImpact || 'None'}
+                                          </span>
+                                        </div>
                                       </div>
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                        {item.attachments.map((att, aIdx) => (
-                                          <div 
-                                            key={att.id || aIdx}
-                                            className="flex items-center justify-between gap-2 p-2 bg-white dark:bg-slate-850 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
-                                          >
-                                            <div className="flex items-center gap-2 truncate">
-                                              <FileText className="w-4 h-4 text-rose-500 shrink-0" />
-                                              <span className="font-medium text-slate-800 dark:text-slate-200 truncate" title={att.name}>{att.name}</span>
-                                            </div>
-                                            <span className="text-[10px] font-mono text-slate-400 shrink-0">{att.size || 'PDF'}</span>
+
+                                      {/* Attached Documents */}
+                                      {item.attachments && item.attachments.length > 0 && (
+                                        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+                                          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                            <Paperclip className="w-3.5 h-3.5 text-indigo-500" />
+                                            <span>Attached Documents ({item.attachments.length})</span>
                                           </div>
-                                        ))}
-                                      </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            {item.attachments.map((att, aIdx) => (
+                                              <div
+                                                key={att.id || aIdx}
+                                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                                              >
+                                                <span className="font-medium text-slate-800 dark:text-slate-200 truncate" title={att.name}>
+                                                  {att.name}
+                                                </span>
+                                                <span className="text-[10px] font-mono text-slate-400 shrink-0">{att.size || 'PDF'}</span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      )}
                                     </div>
-                                  )}
-
+                                  </div>
                                 </div>
-                              </div>
-
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Table Footer Navigation & Scroll Bar */}
-        <div className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400 font-medium">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-800 dark:text-slate-200 font-mono">
-              {sortedSubmittals.length}
-            </span>
-            <span>of {technicalSubmittalsList.length} submittal records visible</span>
-            {submittalSearch && (
-              <span className="text-[10px] bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold px-2 py-0.5 rounded-full">
-                Filtered by search
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Quick Height Pills */}
-            <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 p-0.5 rounded-xl text-[11px]">
-              <span className="px-2 text-slate-400 font-bold">Scroll:</span>
-              {(['450px', '650px', '850px', 'full'] as const).map((h) => (
-                <button
-                  key={h}
-                  onClick={() => setTableScrollHeight(h)}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition ${
-                    tableScrollHeight === h
-                      ? 'bg-indigo-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {h === 'full' ? 'Full' : h.replace('px', '')}
-                </button>
-              ))}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
 
-            {/* Scroll to top button */}
-            <button
-              onClick={() => {
-                const container = document.getElementById('submittals-table-scroll-container');
-                if (container) container.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 font-bold transition shadow-2xs hover:border-indigo-300 dark:hover:border-indigo-700"
-              title="Scroll table back to top"
-            >
-              <ArrowUp className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Top</span>
-            </button>
+            {/* Clean Table Footer */}
+            <div className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+              <div>
+                Showing <span className="font-bold text-slate-800 dark:text-slate-200 font-mono tabular-nums">{sortedSubmittals.length}</span> of{' '}
+                <span className="font-mono tabular-nums">{technicalSubmittalsList.length}</span> technical submittals
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const topEl = document.getElementById('submittal-log-top');
+                  if (topEl) topEl.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-indigo-600 font-semibold transition cursor-pointer"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                <span>Back to Top</span>
+              </button>
+            </div>
           </div>
-        </div>
-      </div>
-      </>
+        </>
       )}
+
+      {/* ADD NEW SUBMITTAL MODAL */}
+      <AnimatePresence>
+        {isAddSubmittalModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 w-full max-w-lg shadow-2xl space-y-4 my-8"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-indigo-600" />
+                  <span>Log New Technical Submittal</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsAddSubmittalModalOpen(false)}
+                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {addSubmittalError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{addSubmittalError}</span>
+                </div>
+              )}
+
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Submittal Reference #</label>
+                    <input
+                      type="text"
+                      value={newSubmittalForm.submittalNo || ''}
+                      onChange={(e) => {
+                        setAddSubmittalError(null);
+                        setNewSubmittalForm(prev => ({ ...prev, submittalNo: e.target.value }));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Category</label>
+                    <select
+                      value={newSubmittalForm.type || (submittalCategories[0] || 'Material Approval')}
+                      onChange={(e) => {
+                        const cat = e.target.value;
+                        setNewSubmittalForm(prev => ({
+                          ...prev,
+                          type: cat as any,
+                          targetDays: targetOverrides[cat] || prev.targetDays || 7
+                        }));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold outline-none"
+                    >
+                      {submittalCategories.map(cat => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Subject / Description</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., Asphalt Concrete Wearing Course Marshall Mix Design"
+                    value={newSubmittalForm.title || ''}
+                    onChange={(e) => {
+                      setAddSubmittalError(null);
+                      setNewSubmittalForm(prev => ({ ...prev, title: e.target.value }));
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Submitted Date (Contractor)</label>
+                    <input
+                      type="date"
+                      value={newSubmittalForm.submittedDate || ''}
+                      onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, submittedDate: e.target.value }))}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Responded Date (Optional)</label>
+                    <input
+                      type="date"
+                      value={newSubmittalForm.respondedDate || ''}
+                      onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, respondedDate: e.target.value }))}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Target SLA (Days)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={newSubmittalForm.targetDays || 7}
+                      onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, targetDays: parseInt(e.target.value, 10) || 7 }))}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Status</label>
+                    <select
+                      value={newSubmittalForm.status || 'Under Review'}
+                      onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, status: e.target.value as any }))}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold"
+                    >
+                      {submittalStatuses.map(st => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Priority</label>
+                    <select
+                      value={newSubmittalForm.priority || 'Medium'}
+                      onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, priority: e.target.value as any }))}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold"
+                    >
+                      <option value="Critical">Critical</option>
+                      <option value="High">High</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Low">Low</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Assigned Engineer</label>
+                  <input
+                    type="text"
+                    value={newSubmittalForm.assignedEngineer || ''}
+                    onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, assignedEngineer: e.target.value }))}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Notes</label>
+                  <textarea
+                    rows={2}
+                    value={newSubmittalForm.notes || ''}
+                    onChange={(e) => setNewSubmittalForm(prev => ({ ...prev, notes: e.target.value }))}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsAddSubmittalModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveNewSubmittal}
+                  className="px-5 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Create Submittal</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* EDIT / ADD MODAL */}
       <AnimatePresence>

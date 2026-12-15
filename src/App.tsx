@@ -221,9 +221,9 @@ export function canUserViewPage(user: User | null, pageId: string): boolean {
     return true;
   }
 
-  // Contractor Editor/Approver/Role is restricted strictly to Dashboard, Submittal log, and Daily Activities pages
+  // Contractor Editor/Approver/Role is restricted to Dashboard, Submittal log, Daily Activities, and Supervision Consultant Section 2 Evaluation
   if (roleStr.includes('contractor')) {
-    if (pageId === 'dash' || pageId === 'submittalLog' || pageId === 'dailyActivities') {
+    if (pageId === 'dash' || pageId === 'submittalLog' || pageId === 'dailyActivities' || pageId === 'consultant') {
       return true;
     }
     if (user.assignedPages && Array.isArray(user.assignedPages) && user.assignedPages.length > 0) {
@@ -281,9 +281,9 @@ export function canUserEditPage(user: User | null, pageId: string): boolean {
     return false;
   }
 
-  // Contractor Editor is allowed to edit the Submittal log and Daily Activities pages
+  // Contractor Editor is allowed to edit Submittal log, Daily Activities, and Contractor Section 2 Consultant Evaluation
   if (roleStr.includes('contractor')) {
-    if (pageId === 'submittalLog' || pageId === 'dailyActivities') {
+    if (pageId === 'submittalLog' || pageId === 'dailyActivities' || pageId === 'consultant') {
       return true;
     }
     if (user.assignedPages && Array.isArray(user.assignedPages) && user.assignedPages.length > 0) {

@@ -2132,6 +2132,8 @@ export interface ProjectConsultantAuditEvaluation {
   metrics: SubmittalQuantitativeMetrics;
   slaTurnaroundScore: number;
   fiveDimScore: number;
+  eraFiveDimScore?: number;
+  contractorFiveDimScore?: number;
   compositeScore: number;
   isAutoEvaluated: boolean;
   isSole: boolean;
@@ -2141,6 +2143,60 @@ export interface ProjectConsultantAuditEvaluation {
   partnerScore: number;
   leadGrade: string;
   partnerGrade: string;
+}
+
+export function computeAveragedStakeholderEvaluations(
+  autoResults: Record<string, any>,
+  eraEvaluations?: Record<string, any>,
+  contractorEvaluations?: Record<string, any>,
+  legacyDetailedEvaluations?: Record<string, any>
+): {
+  eraMap: Record<string, any>;
+  contractorMap: Record<string, any>;
+  averagedMap: Record<string, any>;
+} {
+  const hasEra = Boolean(eraEvaluations && Object.keys(eraEvaluations).length > 0);
+  const hasContractor = Boolean(contractorEvaluations && Object.keys(contractorEvaluations).length > 0);
+  const hasLegacy = Boolean(!hasEra && !hasContractor && legacyDetailedEvaluations && Object.keys(legacyDetailedEvaluations).length > 0);
+
+  const eraMap = hasEra
+    ? { ...autoResults, ...eraEvaluations }
+    : hasLegacy
+      ? { ...autoResults, ...legacyDetailedEvaluations }
+      : { ...autoResults };
+
+  const contractorMap = hasContractor
+    ? { ...autoResults, ...contractorEvaluations }
+    : hasLegacy
+      ? { ...autoResults, ...legacyDetailedEvaluations }
+      : { ...autoResults };
+
+  const allCodes = new Set<string>([
+    ...Object.keys(autoResults),
+    ...Object.keys(eraMap),
+    ...Object.keys(contractorMap)
+  ]);
+
+  const averagedMap: Record<string, any> = {};
+  allCodes.forEach(code => {
+    const eItem = eraMap[code] || autoResults[code] || { score: 4 };
+    const cItem = contractorMap[code] || autoResults[code] || { score: 4 };
+    const eScore = typeof eItem.score === 'number' ? eItem.score : 4;
+    const cScore = typeof cItem.score === 'number' ? cItem.score : 4;
+    const avgScore = Number(((eScore + cScore) / 2).toFixed(2));
+    averagedMap[code] = {
+      ...autoResults[code],
+      ...eItem,
+      ...cItem,
+      score: avgScore,
+      eraScore: eScore,
+      contractorScore: cScore,
+      isUserEvaluated: Boolean(eItem.isUserEvaluated || cItem.isUserEvaluated),
+      autoEvaluated: Boolean(eItem.autoEvaluated && cItem.autoEvaluated)
+    };
+  });
+
+  return { eraMap, contractorMap, averagedMap };
 }
 
 export function getProjectConsultantEvaluation(
@@ -2163,22 +2219,33 @@ export function getProjectConsultantEvaluation(
   const submittals = resolveProjectSubmittals(project, sc);
   const metrics = calculateSubmittalQuantitativeMetrics(project, sc, submittals);
 
-  let evaluationResult;
-  let isAutoEvaluated = false;
-
   const thresholds = sc.customGradeThresholds || DEFAULT_GRADE_THRESHOLDS;
+  const criteriaList = sc.customConsultantEvaluationCriteria && sc.customConsultantEvaluationCriteria.length > 0
+    ? sc.customConsultantEvaluationCriteria
+    : CONSULTANT_EVALUATION_CRITERIA;
 
-  // Automatically calculate from quantitative project data & submittals based on the 105 criteria
+  // Automatically calculate baseline from quantitative project data & submittals based on the 105 criteria
   const autoResults = autoEvaluateAllCriteria(project, sc, submittals);
-  evaluationResult = calculateComprehensiveEvaluationScore(autoResults, CONSULTANT_EVALUATION_CRITERIA, sc.customCriterionWeights, thresholds);
-  isAutoEvaluated = true;
+  const { eraMap, contractorMap, averagedMap } = computeAveragedStakeholderEvaluations(
+    autoResults,
+    sc.eraEvaluations,
+    sc.contractorEvaluations,
+    sc.detailedEvaluations
+  );
+
+  const eraEvalResult = calculateComprehensiveEvaluationScore(eraMap, criteriaList, sc.customCriterionWeights, thresholds);
+  const contractorEvalResult = calculateComprehensiveEvaluationScore(contractorMap, criteriaList, sc.customCriterionWeights, thresholds);
+  const evaluationResult = calculateComprehensiveEvaluationScore(averagedMap, criteriaList, sc.customCriterionWeights, thresholds);
+  const isAutoEvaluated = !sc.eraEvaluations && !sc.contractorEvaluations;
 
   // Pillar 1: Submittal Log & Operational SLA Turnaround score (Equal to Consultant SLA Compliance & Weighted Evaluation Mark Matrix Total Net Score)
   const slaTurnaroundScore = metrics.matrixTotalNetScore !== undefined
     ? Number(metrics.matrixTotalNetScore.toFixed(1))
     : Number((metrics.overallOnTimeRate || 0).toFixed(1));
-  // Pillar 2: 5-Dimension Performance Evaluation score (from 105 criteria matrix)
-  const fiveDimScore = Number((evaluationResult.overallScore || 0).toFixed(1));
+  // Pillar 2: 5-Dimension Performance Evaluation score = exact arithmetic average of ERA and Contractor Section 2 evaluations
+  const eraFiveDimScore = Number((eraEvalResult.overallScore || 0).toFixed(1));
+  const contractorFiveDimScore = Number((contractorEvalResult.overallScore || 0).toFixed(1));
+  const fiveDimScore = Number(((eraFiveDimScore + contractorFiveDimScore) / 2).toFixed(1));
 
   // Combined composite overall score: exactly equal to the Supervision Consultant page, performance KPIs & RFI SLA evaluation combined overall score (50% Pillar 1 SLA Turnaround + 50% Pillar 2 5-Dimension Technical Audit)
   const compositeScore = Number(((fiveDimScore + slaTurnaroundScore) / 2).toFixed(1));
@@ -2214,6 +2281,8 @@ export function getProjectConsultantEvaluation(
     metrics,
     slaTurnaroundScore,
     fiveDimScore,
+    eraFiveDimScore,
+    contractorFiveDimScore,
     compositeScore,
     isAutoEvaluated,
     isSole,

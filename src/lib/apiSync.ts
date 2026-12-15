@@ -388,6 +388,33 @@ export async function safeSyncProject(proj: Project, isBackgroundQueueSync = fal
           }
         }
       }
+      if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES) {
+        let trimmedAttachments = false;
+        const stripAttachmentDataUrls = (items: any[]) =>
+          items.map((item: any) =>
+            item && Array.isArray(item.attachments)
+              ? {
+                  ...item,
+                  attachments: item.attachments.map((att: any) => {
+                    if (att?.dataUrl) {
+                      trimmedAttachments = true;
+                      return { ...att, dataUrl: '' };
+                    }
+                    return att;
+                  }),
+                }
+              : item
+          );
+        if (Array.isArray(cleanNormalized.variationOrdersList)) {
+          cleanNormalized.variationOrdersList = stripAttachmentDataUrls(cleanNormalized.variationOrdersList);
+        }
+        if (Array.isArray(cleanNormalized.contractClaimsList)) {
+          cleanNormalized.contractClaimsList = stripAttachmentDataUrls(cleanNormalized.contractClaimsList);
+        }
+        if (trimmedAttachments) {
+          cleanNormalized.__firestoreAttachmentsCompacted = true;
+        }
+      }
 
       await setDoc(doc(db, 'projects', normalized.id), cleanNormalized, { merge: true });
       recordSyncLog({

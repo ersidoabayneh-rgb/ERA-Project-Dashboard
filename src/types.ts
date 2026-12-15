@@ -702,7 +702,10 @@ export interface VariationClaimAttachment {
   id: string;
   name: string;
   size: string;
+  sizeBytes?: number;
   dataUrl: string;
+  storageUrl?: string;
+  blobStoredInIdb?: boolean;
   fileType: string;
   uploadedAt: string;
   uploadedBy?: string;
@@ -1318,6 +1321,13 @@ export interface SupervisionConsultantInfo {
   customCriterionWeights?: Record<string, number>;
   customGradeThresholds?: QualitativeGradeThreshold[];
   detailedEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
+  // Separate Stakeholder Evaluations (ERA and Contractor) whose arithmetic average determines official Section 2 score
+  eraEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string; formulaEvidence?: string; autoEvaluated?: boolean; calculationSource?: string; isAutoCalculated?: boolean; isUserEvaluated?: boolean }>;
+  contractorEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string; formulaEvidence?: string; autoEvaluated?: boolean; calculationSource?: string; isAutoCalculated?: boolean; isUserEvaluated?: boolean }>;
+  eraEvaluationScore?: number;
+  contractorEvaluationScore?: number;
+  eraEvaluationMeta?: { evaluatedBy?: string; evaluatedAt?: string };
+  contractorEvaluationMeta?: { evaluatedBy?: string; evaluatedAt?: string };
   // Separate Sole and Joint Venture consultant performance evaluations
   soleEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
   jvLeadEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
@@ -1342,6 +1352,8 @@ export interface SupervisionConsultantInfo {
     newScore: number;
     changedBy: string;
     timestamp: string;
+    comment?: string;
+    stakeholder?: 'era' | 'contractor' | 'combined';
   }>;
   monthlyEvaluations?: Record<string, ConsultantMonthlyEvaluationRecord>;
 }
@@ -1366,6 +1378,12 @@ export interface ConsultantMonthlyEvaluationRecord {
   standing?: string;
   officialStanding?: string;
   detailedEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
+  eraEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string; formulaEvidence?: string; autoEvaluated?: boolean; calculationSource?: string; isAutoCalculated?: boolean; isUserEvaluated?: boolean }>;
+  contractorEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string; formulaEvidence?: string; autoEvaluated?: boolean; calculationSource?: string; isAutoCalculated?: boolean; isUserEvaluated?: boolean }>;
+  eraEvaluationScore?: number;
+  contractorEvaluationScore?: number;
+  eraEvaluationMeta?: { evaluatedBy?: string; evaluatedAt?: string };
+  contractorEvaluationMeta?: { evaluatedBy?: string; evaluatedAt?: string };
   soleEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
   jvLeadEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
   jvPartnerEvaluations?: Record<string, { score: number; actualValue?: string | number; evaluatedAt?: string; evaluator?: string; notes?: string }>;
@@ -1379,6 +1397,8 @@ export interface ConsultantMonthlyEvaluationRecord {
     newScore: number;
     changedBy: string;
     timestamp: string;
+    comment?: string;
+    stakeholder?: 'era' | 'contractor' | 'combined';
   }>;
   evaluatedAt?: string;
   evaluatedBy?: string;

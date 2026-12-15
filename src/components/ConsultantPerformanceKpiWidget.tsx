@@ -123,15 +123,19 @@ export default function ConsultantPerformanceKpiWidget({
     return userRole === 'era_editor' || userRole === 'era_approver' || userRole === 'era editor' || userRole === 'era approver';
   }, [userRole]);
 
+  const isContractorUser = useMemo(() => {
+    return userRole.includes('contractor');
+  }, [userRole]);
+
   const isMasterAdminRole = useMemo(() => {
-    if (isCpmOrDirectorateAdmin || isPmoAdmin || isEraUser) return false;
+    if (isCpmOrDirectorateAdmin || isPmoAdmin || isEraUser || isContractorUser) return false;
     if (isMasterAdmin === true) return true;
     return (
       userRole === 'master_admin' ||
       userRole === 'master admin' ||
       (userRole === 'admin' && !userRole.includes('cpm') && !userRole.includes('pmo') && !userRole.includes('directorate'))
     );
-  }, [isCpmOrDirectorateAdmin, isPmoAdmin, isEraUser, isMasterAdmin, userRole]);
+  }, [isCpmOrDirectorateAdmin, isPmoAdmin, isEraUser, isContractorUser, isMasterAdmin, userRole]);
 
   // Master Director and CPM Admin role verification
   const isMasterDirectorOrCpmAdmin = useMemo(() => {
@@ -162,19 +166,19 @@ export default function ConsultantPerformanceKpiWidget({
   const showSection1 = useMemo(() => {
     if (isMasterAdminRole) return true; // Master Admin sees everything
     if (isCpmOrDirectorateAdmin) return false; // CPM & Directorate Admin hide Section 1
-    if (isEraUser) return false; // ERA User hides Section 1
+    if (isEraUser || isContractorUser) return false; // ERA & Contractor Users hide Section 1
     if (isPmoAdmin) return true; // PMO Admin shows Section 1
     return true;
-  }, [isMasterAdminRole, isCpmOrDirectorateAdmin, isEraUser, isPmoAdmin]);
+  }, [isMasterAdminRole, isCpmOrDirectorateAdmin, isEraUser, isContractorUser, isPmoAdmin]);
 
   // Section 2: Supervision Consultant Performance Evaluation Criteria
   const showSection2 = useMemo(() => {
     if (isMasterAdminRole) return true; // Master Admin sees everything
     if (isCpmOrDirectorateAdmin) return false; // CPM & Directorate Admin hide Section 2
     if (isPmoAdmin) return true; // PMO Admin shows Section 2
-    if (isEraUser) return true; // ERA User shows Section 2
+    if (isEraUser || isContractorUser) return true; // ERA & Contractor Users show Section 2
     return true;
-  }, [isMasterAdminRole, isCpmOrDirectorateAdmin, isPmoAdmin, isEraUser]);
+  }, [isMasterAdminRole, isCpmOrDirectorateAdmin, isPmoAdmin, isEraUser, isContractorUser]);
 
   const calculatedEvaluation = useMemo(() => {
     return getProjectConsultantEvaluation(project, consultant);
@@ -704,6 +708,12 @@ export default function ConsultantPerformanceKpiWidget({
       officialGrade: existing?.officialGrade || `Grade ${combinedGradeInfo.grade}`,
       officialStanding: existing?.officialStanding || combinedGradeInfo.standing,
       detailedEvaluations: existing?.detailedEvaluations ?? consultant.detailedEvaluations,
+      eraEvaluations: existing?.eraEvaluations ?? consultant.eraEvaluations,
+      contractorEvaluations: existing?.contractorEvaluations ?? consultant.contractorEvaluations,
+      eraEvaluationScore: existing?.eraEvaluationScore ?? consultant.eraEvaluationScore,
+      contractorEvaluationScore: existing?.contractorEvaluationScore ?? consultant.contractorEvaluationScore,
+      eraEvaluationMeta: existing?.eraEvaluationMeta ?? consultant.eraEvaluationMeta,
+      contractorEvaluationMeta: existing?.contractorEvaluationMeta ?? consultant.contractorEvaluationMeta,
       soleEvaluations: existing?.soleEvaluations ?? consultant.soleEvaluations,
       jvLeadEvaluations: existing?.jvLeadEvaluations ?? consultant.jvLeadEvaluations,
       jvPartnerEvaluations: existing?.jvPartnerEvaluations ?? consultant.jvPartnerEvaluations,
@@ -760,6 +770,12 @@ export default function ConsultantPerformanceKpiWidget({
       officialGrade: existing?.officialGrade || `Grade ${combinedGradeInfo.grade}`,
       officialStanding: existing?.officialStanding || combinedGradeInfo.standing,
       detailedEvaluations: existing?.detailedEvaluations ?? consultant.detailedEvaluations,
+      eraEvaluations: existing?.eraEvaluations ?? consultant.eraEvaluations,
+      contractorEvaluations: existing?.contractorEvaluations ?? consultant.contractorEvaluations,
+      eraEvaluationScore: existing?.eraEvaluationScore ?? consultant.eraEvaluationScore,
+      contractorEvaluationScore: existing?.contractorEvaluationScore ?? consultant.contractorEvaluationScore,
+      eraEvaluationMeta: existing?.eraEvaluationMeta ?? consultant.eraEvaluationMeta,
+      contractorEvaluationMeta: existing?.contractorEvaluationMeta ?? consultant.contractorEvaluationMeta,
       soleEvaluations: existing?.soleEvaluations ?? consultant.soleEvaluations,
       jvLeadEvaluations: existing?.jvLeadEvaluations ?? consultant.jvLeadEvaluations,
       jvPartnerEvaluations: existing?.jvPartnerEvaluations ?? consultant.jvPartnerEvaluations,
@@ -818,6 +834,12 @@ export default function ConsultantPerformanceKpiWidget({
       officialGrade: payload.officialGrade,
       officialStanding: payload.officialStanding,
       detailedEvaluations: payload.updatedConsultant.detailedEvaluations,
+      eraEvaluations: payload.updatedConsultant.eraEvaluations,
+      contractorEvaluations: payload.updatedConsultant.contractorEvaluations,
+      eraEvaluationScore: payload.updatedConsultant.eraEvaluationScore,
+      contractorEvaluationScore: payload.updatedConsultant.contractorEvaluationScore,
+      eraEvaluationMeta: payload.updatedConsultant.eraEvaluationMeta,
+      contractorEvaluationMeta: payload.updatedConsultant.contractorEvaluationMeta,
       soleEvaluations: payload.updatedConsultant.soleEvaluations,
       jvLeadEvaluations: payload.updatedConsultant.jvLeadEvaluations,
       jvPartnerEvaluations: payload.updatedConsultant.jvPartnerEvaluations,
@@ -871,8 +893,10 @@ export default function ConsultantPerformanceKpiWidget({
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-3xl">
                   {isEraUser
-                    ? 'Authorized portal for Ethiopian Roads Administration evaluators and approvers. Rate, verify, and document qualitative and quantitative criteria across all 5 evaluation dimensions in Section 2.'
-                    : 'Real-time benchmarking of technical RFIs, material approvals, IPC verification, and design turnaround times against contract and Ethiopian Roads Administration targets. Performance marks and deductions are dynamically calculated from the evaluated Submittal Log.'}
+                    ? 'Authorized portal for Ethiopian Roads Administration evaluators and approvers. Conduct ERA’s Section 2 evaluation across all 5 dimensions; the official Section 2 score is averaged equally with the Contractor stakeholder evaluation.'
+                    : isContractorUser
+                    ? 'Authorized portal for Contractor evaluators. Conduct the Contractor’s Section 2 evaluation of the Supervision Consultant across all 5 dimensions; the official Section 2 score is the arithmetic average of ERA and Contractor evaluations.'
+                    : 'Real-time benchmarking of technical RFIs, material approvals, IPC verification, and design turnaround times against contract and Ethiopian Roads Administration targets. Section 2 scores represent the average of independent ERA and Contractor stakeholder evaluations.'}
                 </p>
               </div>
 
@@ -1098,7 +1122,7 @@ export default function ConsultantPerformanceKpiWidget({
             )}
 
             {/* Dynamic Dual-Pillar Composite Scorecard Banner */}
-            {isEraUser ? (
+            {(isEraUser || isContractorUser) ? (
               <div className="p-5 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-500/30 shadow-lg text-white space-y-4">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-indigo-800/40 pb-4">
                   <div className="flex items-center gap-3">
@@ -1108,21 +1132,25 @@ export default function ConsultantPerformanceKpiWidget({
                     <div>
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm font-black text-white uppercase tracking-wider">
-                          ERA Performance Evaluation Portal
+                          {isContractorUser ? 'Contractor Stakeholder Evaluation Portal' : 'ERA Performance Evaluation Portal'}
                         </h3>
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 font-mono">
-                          {currentUser?.role === 'era_approver' ? '🏛️ ERA Approver' : '✏️ ERA Editor'}
+                          {isContractorUser
+                            ? 'Contractor Evaluator'
+                            : currentUser?.role === 'era_approver' ? 'ERA Approver' : 'ERA Editor'}
                         </span>
                       </div>
                       <p className="text-xs text-indigo-200/80 mt-0.5">
-                        Authorized to evaluate, review, and score <strong>Section 2: Supervision Consultant Performance Evaluation Criteria</strong> across all 5 technical dimensions.
+                        {isContractorUser
+                          ? 'Authorized to conduct the Contractor’s independent Section 2 performance evaluation across all 5 technical dimensions. Official Section 2 score = (ERA + Contractor) ÷ 2.'
+                          : 'Authorized to conduct ERA’s independent Section 2 performance evaluation across all 5 technical dimensions. Official Section 2 score = (ERA + Contractor) ÷ 2.'}
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 bg-white/5 backdrop-blur-md px-4 py-2.5 rounded-2xl border border-white/10 shrink-0 font-mono">
+                  <div className="flex items-center gap-4 bg-white/5 backdrop-blur-md px-4 py-2.5 rounded-2xl border border-white/10 shrink-0 font-mono tabular-nums">
                     <div className="text-right">
-                      <span className="text-[9px] uppercase font-bold text-indigo-300 block">Section 2 Audit</span>
+                      <span className="text-[9px] uppercase font-bold text-indigo-300 block">Combined Section 2 Avg</span>
                       <span className="text-2xl font-black text-emerald-400">
                         {pillar2ScoreValue.toFixed(1)}%
                       </span>
@@ -1141,8 +1169,9 @@ export default function ConsultantPerformanceKpiWidget({
                   </div>
                 </div>
                 <div className="text-[11px] text-indigo-300/80 flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                  Operational submittal logs and SLA turnaround (Pillar I) are managed by site supervision administration.
+                  <span>
+                    Dual-Stakeholder Model: ERA and Contractor evaluate Section 2 separately, and the official Section 2 score is averaged equally between both evaluations.
+                  </span>
                 </div>
               </div>
             ) : (
@@ -1155,7 +1184,7 @@ export default function ConsultantPerformanceKpiWidget({
                         Pillar I: Submittal SLA
                       </span>
                       <div className="flex items-baseline gap-1.5">
-                        <span className="text-2xl font-black text-slate-800 dark:text-zinc-100 font-mono">
+                        <span className="text-2xl font-black text-slate-800 dark:text-zinc-100 font-mono tabular-nums">
                           {pillar1ScoreValue.toFixed(1)}%
                         </span>
                         <span className="text-xs font-bold text-slate-400">score</span>
@@ -1170,13 +1199,16 @@ export default function ConsultantPerformanceKpiWidget({
                   <div className="bg-white dark:bg-slate-950 p-4 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between">
                     <div className="space-y-1">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 block">
-                        Pillar II: Technical Audit
+                        Pillar II: Technical Audit (Avg)
                       </span>
                       <div className="flex items-baseline gap-1.5">
-                        <span className="text-2xl font-black text-slate-800 dark:text-zinc-100 font-mono">
+                        <span className="text-2xl font-black text-slate-800 dark:text-zinc-100 font-mono tabular-nums">
                           {pillar2ScoreValue.toFixed(1)}%
                         </span>
                         <span className="text-xs font-bold text-slate-400">score</span>
+                      </div>
+                      <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        ERA {(activeMonthEval?.eraEvaluationScore ?? consultant.eraEvaluationScore ?? calculatedEvaluation.eraFiveDimScore ?? pillar2ScoreValue).toFixed(1)}% · Contr. {(activeMonthEval?.contractorEvaluationScore ?? consultant.contractorEvaluationScore ?? calculatedEvaluation.contractorFiveDimScore ?? pillar2ScoreValue).toFixed(1)}%
                       </div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
@@ -1620,7 +1652,7 @@ export default function ConsultantPerformanceKpiWidget({
               consultant={isViewingHistorical && historicalConsultant ? historicalConsultant : consultant}
               onUpdateConsultant={onUpdateConsultant}
               isReadonly={effectiveReadonly}
-              isAdmin={isAdmin || isEraUser}
+              isAdmin={isAdmin || isEraUser || isContractorUser}
               isMasterAdmin={isMasterAdminRole}
               currentUser={currentUser}
               submittalsList={submittalsList}
