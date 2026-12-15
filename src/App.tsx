@@ -548,6 +548,13 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     return localStorage.getItem('era_active_tab') || 'dash';
   });
+
+  const tabContentScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tabContentScrollRef.current) {
+      tabContentScrollRef.current.scrollTo({ top: 0 });
+    }
+  }, [activeTab]);
   
   // Custom Workspace particles values
   const [darkMode, setDarkMode] = useState(false);
@@ -4559,7 +4566,7 @@ let isBatchSyncRunning = false;
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="flex-grow max-w-7xl mx-auto p-3 md:p-5 w-full space-y-3 sm:space-y-4 relative z-10"
+            className="flex-grow max-w-[1440px] mx-auto p-3 md:p-5 w-full space-y-3 sm:space-y-4 relative z-10"
           >
             {/* Project Cockpit Header */}
             <header className="bg-white dark:bg-slate-850 px-3 py-1 sm:px-3.5 sm:py-1 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-2xs flex flex-col gap-1 print:hidden">
@@ -6505,39 +6512,43 @@ let isBatchSyncRunning = false;
               );
             })()}
 
-            {/* Navigation Tabs Bar */}
-            <PageNavigationTabsBar
-              activeTab={activeTab}
-              onSelectTab={setActiveTab}
-              tabs={[
-                { id: 'dash', label: '📊 Dashboard', badgeCount: totalUserPendingApprovals.length },
-                { id: 'seriesEditor', label: '📋 Financial Data' },
-                { id: 'issueLog', label: '🚩 Issue Log' },
-                { id: 'dailyActivities', label: '🚜 Daily Activities' },
-                { id: 'linear', label: '📏 Linear diagram' },
-                { id: 'progressPlanEditor', label: '📈 Progress Comparisons' },
-                { id: 'variationClaim', label: '🚧 Variation & Claim' },
-                { id: 'rowEditor', label: '🛣️ Utilities & ROW' },
-                { id: 'qtyEditor', label: '📐 Quantities log' },
-                { id: 'bonds', label: '🔒 Bonds' },
-                { id: 'kpiEditor', label: '🎯 KPIs' },
-                { id: 'monthly', label: '📅 Monthly Cumulative' },
-                { id: 'workProgram', label: '📅 Work Program CPM' },
-                { id: 'resourceMobilization', label: '🚚 Logistics & Resources' },
-                { id: 'risks', label: '⚠️ Project Risks' },
-                { id: 'consultant', label: '👔 Supervision Consultant' },
-                { id: 'submittalLog', label: '📋 Submittal Log' },
-                /* { id: 'workspace', label: '☁️ Workspace' }, */
-                { id: 'evm', label: '💹 EVM' },
-                { id: 'analysis', label: '📊 Comprehensive analysis' },
-                { id: 'documentation', label: '📁 Documentation' },
-                { id: 'history', label: '📜 History' },
-                { id: 'settings', label: '⚙️ Settings' }
-              ].filter((tab) => canUserViewPage(currentUserObj, tab.id))}
-            />
+            {/* Vertical Page Selection Sidebar + Independently Scrollable Page Content */}
+            <div className="flex flex-col md:flex-row items-start gap-4">
+              <PageNavigationTabsBar
+                activeTab={activeTab}
+                onSelectTab={setActiveTab}
+                tabs={[
+                  { id: 'dash', label: '📊 Dashboard', badgeCount: totalUserPendingApprovals.length },
+                  { id: 'seriesEditor', label: '📋 Financial Data' },
+                  { id: 'issueLog', label: '🚩 Issue Log' },
+                  { id: 'dailyActivities', label: '🚜 Daily Activities' },
+                  { id: 'linear', label: '📏 Linear diagram' },
+                  { id: 'progressPlanEditor', label: '📈 Progress Comparisons' },
+                  { id: 'variationClaim', label: '🚧 Variation & Claim' },
+                  { id: 'rowEditor', label: '🛣️ Utilities & ROW' },
+                  { id: 'qtyEditor', label: '📐 Quantities log' },
+                  { id: 'bonds', label: '🔒 Bonds' },
+                  { id: 'kpiEditor', label: '🎯 KPIs' },
+                  { id: 'monthly', label: '📅 Monthly Cumulative' },
+                  { id: 'workProgram', label: '📅 Work Program CPM' },
+                  { id: 'resourceMobilization', label: '🚚 Logistics & Resources' },
+                  { id: 'risks', label: '⚠️ Project Risks' },
+                  { id: 'consultant', label: '👔 Supervision Consultant' },
+                  { id: 'submittalLog', label: '📋 Submittal Log' },
+                  /* { id: 'workspace', label: '☁️ Workspace' }, */
+                  { id: 'evm', label: '💹 EVM' },
+                  { id: 'analysis', label: '📊 Comprehensive analysis' },
+                  { id: 'documentation', label: '📁 Documentation' },
+                  { id: 'history', label: '📜 History' },
+                  { id: 'settings', label: '⚙️ Settings' }
+                ].filter((tab) => canUserViewPage(currentUserObj, tab.id))}
+              />
 
-            {/* Tab Views Swappers */}
-            <div className={`tab-page-container ${activeTab !== 'dash' && activeTab !== 'history' ? 'unified-page-containers' : ''} ${activeTab === 'dash' ? "space-y-0" : "space-y-4"}`}>
+              {/* Tab Views Swappers */}
+              <div
+                ref={tabContentScrollRef}
+                className={`tab-page-container flex-1 min-w-0 w-full md:max-h-[calc(100vh-2.5rem)] md:overflow-y-auto md:pr-1.5 ${activeTab !== 'dash' && activeTab !== 'history' ? 'unified-page-containers' : ''} ${activeTab === 'dash' ? "space-y-0" : "space-y-4"}`}
+              >
               {!canUserViewPage(currentUserObj, activeTab) ? (
                 <div className="bg-white dark:bg-slate-800 p-8 sm:p-12 rounded-2xl border border-slate-200 dark:border-slate-700/60 text-center space-y-4 my-8 shadow-sm">
                   <div className="w-16 h-16 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto text-2xl font-black shadow-xs">
@@ -7046,6 +7057,7 @@ let isBatchSyncRunning = false;
             </>
           )}
         </div>
+            </div>
 
             {/* Real-time AI Contract Assistant Chat Widget */}
             <AiAssistantChat
