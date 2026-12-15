@@ -6,31 +6,17 @@ import {
   Truck, 
   Users, 
   Layers, 
-  Package, 
-  AlertCircle, 
-  CheckCircle2, 
-  FileSpreadsheet, 
+  Package,
   Save,
   Calendar,
   Clock,
-  TrendingUp,
-  ChevronDown,
-  ChevronUp,
   Copy,
-  BarChart3,
-  AlertTriangle,
   RefreshCw,
-  Printer,
-  Sparkles,
   Download,
   Filter,
   Check,
-  Fuel,
-  Hammer,
   Building2,
-  Boxes,
   Calculator,
-  ArrowRight,
   Link2,
   Lock,
   Unlock,
@@ -172,11 +158,10 @@ function AutoWrapTextInput({
   );
 }
 
-// Helper to calculate completion progress color & badges
+// Helper to calculate completion progress text colors & badges
 function getProgressStatus(pct: number) {
   if (pct >= 100) {
     return {
-      barColor: 'bg-emerald-500',
       textColor: 'text-emerald-700 dark:text-emerald-400',
       badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
       label: 'Target Met / Exceeded',
@@ -184,7 +169,6 @@ function getProgressStatus(pct: number) {
     };
   } else if (pct >= 80) {
     return {
-      barColor: 'bg-blue-500',
       textColor: 'text-blue-700 dark:text-blue-400',
       badgeBg: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/60',
       label: 'On Track',
@@ -192,7 +176,6 @@ function getProgressStatus(pct: number) {
     };
   } else if (pct >= 50) {
     return {
-      barColor: 'bg-amber-500',
       textColor: 'text-amber-700 dark:text-amber-400',
       badgeBg: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
       label: 'Moderate Lag',
@@ -200,24 +183,12 @@ function getProgressStatus(pct: number) {
     };
   } else {
     return {
-      barColor: 'bg-rose-500',
       textColor: 'text-rose-700 dark:text-rose-400',
       badgeBg: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
       label: 'Critical Deficit',
       status: 'danger'
     };
   }
-}
-
-// Category progress summary item
-interface CategoryProgressSummary {
-  category: string;
-  itemCount: number;
-  totalTarget: number;
-  totalActual: number;
-  completionPct: number;
-  remainingDeficit: number;
-  unitExample?: string;
 }
 
 // Detect or fallback category for material supply
@@ -349,10 +320,6 @@ export default function ResourceMobilizationView({
   // Tab State
   const [activeTab, setActiveTab] = useState<'supplies' | 'production' | 'equipment' | 'personnel' | 'history'>('supplies');
 
-  // Toggle Section States
-  const [showExecutiveKpis, setShowExecutiveKpis] = useState(true);
-  const [showCategorySummary, setShowCategorySummary] = useState(true);
-
   // Search States
   const [supplySearch, setSupplySearch] = useState('');
   const [productionSearch, setProductionSearch] = useState('');
@@ -427,64 +394,13 @@ export default function ResourceMobilizationView({
     [project, activeRecord.month]
   );
 
-  // ----------------------------------------------------------------
-  // Material Supply Category Summary & Visual Progress Calculations
-  // ----------------------------------------------------------------
-  const categoryProgressSummaries: CategoryProgressSummary[] = useMemo(() => {
-    const categoryMap: Record<string, { target: number; actual: number; count: number }> = {};
-
+  const availableSupplyCategories = useMemo(() => {
+    const categories = new Set<string>();
     supplyItems.forEach(item => {
-      const cat = detectSupplyCategory(item.desc, item.category);
-      if (!categoryMap[cat]) {
-        categoryMap[cat] = { target: 0, actual: 0, count: 0 };
-      }
-      categoryMap[cat].target += item.monthlyTarget || 0;
-      categoryMap[cat].actual += item.thisMonth || 0;
-      categoryMap[cat].count += 1;
+      categories.add(detectSupplyCategory(item.desc, item.category));
     });
-
-    return Object.entries(categoryMap).map(([category, stats]) => {
-      const completionPct = stats.target > 0 
-        ? Math.round((stats.actual / stats.target) * 100)
-        : (stats.actual > 0 ? 100 : 0);
-      const remainingDeficit = Math.max(0, stats.target - stats.actual);
-
-      return {
-        category,
-        itemCount: stats.count,
-        totalTarget: stats.target,
-        totalActual: stats.actual,
-        completionPct,
-        remainingDeficit
-      };
-    }).sort((a, b) => b.totalTarget - a.totalTarget);
+    return Array.from(categories).sort();
   }, [supplyItems]);
-
-  // Overall KPIs for Active Month
-  const overallSupplyTarget = supplyItems.reduce((acc, i) => acc + (i.monthlyTarget || 0), 0);
-  const overallSupplyActual = supplyItems.reduce((acc, i) => acc + (i.thisMonth || 0), 0);
-  const overallSupplyPct = overallSupplyTarget > 0 
-    ? Math.round((overallSupplyActual / overallSupplyTarget) * 100) 
-    : (overallSupplyActual > 0 ? 100 : 0);
-
-  const totalEquipmentPlan = equipmentItems.reduce((acc, i) => acc + (i.revisedPlan > 0 ? i.revisedPlan : i.originalPlan), 0);
-  const totalEquipmentAvailable = equipmentItems.reduce((acc, i) => acc + (i.available || 0), 0);
-  const totalEquipmentDeficiency = equipmentItems.reduce((acc, i) => acc + (i.deficiency || 0), 0);
-  const equipmentReadinessPct = totalEquipmentPlan > 0 
-    ? Math.min(100, Math.round((totalEquipmentAvailable / totalEquipmentPlan) * 100)) 
-    : 100;
-
-  const totalPersonnelPlan = personnelItems.reduce((acc, i) => acc + (i.revisedPlan > 0 ? i.revisedPlan : i.originalPlan), 0);
-  const totalPersonnelAvailable = personnelItems.reduce((acc, i) => acc + (i.available || 0), 0);
-  const personnelPresencePct = totalPersonnelPlan > 0 
-    ? Math.min(100, Math.round((totalPersonnelAvailable / totalPersonnelPlan) * 100)) 
-    : 100;
-
-  const totalProductionTarget = productionItems.reduce((acc, i) => acc + (i.monthlyTarget || 0), 0);
-  const totalProductionActual = productionItems.reduce((acc, i) => acc + (i.thisMonth || 0), 0);
-  const productionPct = totalProductionTarget > 0 
-    ? Math.round((totalProductionActual / totalProductionTarget) * 100) 
-    : (totalProductionActual > 0 ? 100 : 0);
 
   // ----------------------------------------------------------------
   // Handlers for Resource Mobilization (Equipment / Personnel)
@@ -884,7 +800,7 @@ export default function ResourceMobilizationView({
         <div className="relative z-10 space-y-6">
           
           {/* Top Row: Title, Month Selector & Action Toolbar */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 border-b border-slate-200 dark:border-slate-700/60 pb-5">
+          <div className={`flex flex-col lg:flex-row lg:items-center justify-between gap-5 ${isActiveMonthLocked ? 'border-b border-slate-200 dark:border-slate-700/60 pb-5' : ''}`}>
             <div>
               <div className="flex items-center gap-2.5 flex-wrap">
                 <span className="p-2.5 bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400 border border-teal-200 dark:border-teal-800/50 rounded-2xl shadow-xs">
@@ -1016,15 +932,6 @@ export default function ResourceMobilizationView({
                 <Download className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
                 Export CSV
               </button>
-
-              {/* Show/Hide KPI Summary Toggle Button */}
-              <button
-                onClick={() => setShowExecutiveKpis(prev => !prev)}
-                className="bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/50 dark:hover:bg-teal-900 text-teal-700 dark:text-teal-300 text-xs font-bold px-3 py-1.5 rounded-xl transition border border-teal-200 dark:border-teal-800/60 flex items-center gap-1.5 shadow-xs cursor-pointer"
-              >
-                {showExecutiveKpis ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                <span>{showExecutiveKpis ? 'Hide KPI Summary' : 'Show KPI Summary'}</span>
-              </button>
             </div>
           </div>
 
@@ -1058,181 +965,6 @@ export default function ResourceMobilizationView({
                   <span>Revert Lock to Edit Format (Master Admin)</span>
                 </button>
               )}
-            </div>
-          )}
-
-          {/* Upfront Key Performance Indicator (KPI) Metric Cards */}
-          {showExecutiveKpis && (
-            <div className="space-y-4 pt-1">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                
-                {/* KPI 1: Material Supply Target Completion */}
-                <div className="bg-slate-50/70 dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-slate-700/60 shadow-xs flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                        <Package className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                        Material Supply Completion
-                      </span>
-                      <span className={`text-[11px] font-black px-1.5 py-0.5 rounded border ${getProgressStatus(overallSupplyPct).badgeBg}`}>
-                        {overallSupplyPct}%
-                      </span>
-                    </div>
-                    <div className="mt-2 flex items-baseline justify-between">
-                      <div>
-                        <span className="text-xl font-black text-slate-900 dark:text-white">{overallSupplyActual.toLocaleString()}</span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1 font-medium">delivered</span>
-                      </div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Target: {overallSupplyTarget.toLocaleString()}</span>
-                    </div>
-                  </div>
-
-                  {/* Visual Progress Bar */}
-                  <div className="mt-2">
-                    <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full transition-all duration-500 ${getProgressStatus(overallSupplyPct).barColor}`}
-                        style={{ width: `${Math.min(100, Math.max(3, overallSupplyPct))}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between items-center mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                      <span>{getProgressStatus(overallSupplyPct).label}</span>
-                      <span>{overallSupplyTarget - overallSupplyActual > 0 ? `${(overallSupplyTarget - overallSupplyActual).toLocaleString()} to target` : 'Target Exceeded'}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* KPI 2: Equipment Fleet Mobilization */}
-                <div className="bg-slate-50/70 dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-slate-700/60 shadow-xs flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                        <Truck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                        Equipment Fleet Readiness
-                      </span>
-                      <span className={`text-[11px] font-black px-1.5 py-0.5 rounded border ${totalEquipmentDeficiency === 0 ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50' : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/50'}`}>
-                        {equipmentReadinessPct}%
-                      </span>
-                    </div>
-                    <div className="mt-2 flex items-baseline justify-between">
-                      <div>
-                        <span className="text-xl font-black text-slate-900 dark:text-white">{totalEquipmentAvailable}</span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1 font-medium">active machines</span>
-                      </div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Plan: {totalEquipmentPlan}</span>
-                    </div>
-                  </div>
-
-                  <div className="mt-2">
-                    <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full transition-all duration-500 ${totalEquipmentDeficiency === 0 ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                        style={{ width: `${Math.min(100, equipmentReadinessPct)}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between items-center mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                      <span>{totalEquipmentDeficiency > 0 ? `${totalEquipmentDeficiency} machines deficient` : 'Full fleet mobilized'}</span>
-                      <span>{totalEquipmentAvailable} / {totalEquipmentPlan}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* KPI 3: Key Personnel Deployment */}
-                <div className="bg-slate-50/70 dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-slate-700/60 shadow-xs flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                        <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                        Key Personnel Site Presence
-                      </span>
-                      <span className="text-[11px] font-black px-1.5 py-0.5 rounded border bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/50">
-                        {personnelPresencePct}%
-                      </span>
-                    </div>
-                    <div className="mt-2 flex items-baseline justify-between">
-                      <div>
-                        <span className="text-xl font-black text-slate-900 dark:text-white">{totalPersonnelAvailable}</span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1 font-medium">experts on site</span>
-                      </div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Plan: {totalPersonnelPlan}</span>
-                    </div>
-                  </div>
-
-                  <div className="mt-2">
-                    <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
-                      <div 
-                        className="h-full rounded-full bg-indigo-500 transition-all duration-500"
-                        style={{ width: `${Math.min(100, personnelPresencePct)}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between items-center mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                      <span>Resident engineers & specialists</span>
-                      <span>{totalPersonnelAvailable} / {totalPersonnelPlan}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* KPI 4: Material Production Volume */}
-                <div className="bg-slate-50/70 dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-slate-700/60 shadow-xs flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                        <Building2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                        Own Plant Production
-                      </span>
-                      <span className={`text-[11px] font-black px-1.5 py-0.5 rounded border ${getProgressStatus(productionPct).badgeBg}`}>
-                        {productionPct}%
-                      </span>
-                    </div>
-                    <div className="mt-2 flex items-baseline justify-between">
-                      <div>
-                        <span className="text-xl font-black text-slate-900 dark:text-white">{totalProductionActual.toLocaleString()}</span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1 font-medium">produced</span>
-                      </div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Target: {totalProductionTarget.toLocaleString()}</span>
-                    </div>
-                  </div>
-
-                  <div className="mt-2">
-                    <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full transition-all duration-500 ${getProgressStatus(productionPct).barColor}`}
-                        style={{ width: `${Math.min(100, Math.max(3, productionPct))}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between items-center mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                      <span>Crusher & batching stations</span>
-                      <span>{productionItems.length} active stations</span>
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Month Meta Info & Remarks */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200 dark:border-slate-700/60">
-                <div className="flex items-center gap-3 flex-wrap text-[11px]">
-                  <span><strong>Period:</strong> {activeRecord.monthName} ({activeRecord.month})</span>
-                  <span>
-                    <strong>Status:</strong>{' '}
-                    <span className={`font-semibold ${isActiveMonthLocked ? 'text-rose-600 dark:text-rose-400' : 'text-teal-600 dark:text-teal-400'}`}>
-                      {isActiveMonthLocked ? 'Approved & Locked' : activeRecord.status}
-                    </span>
-                  </span>
-                  <span><strong>Previous Month Reference:</strong> {previousRecord ? `${previousRecord.monthName} (${previousRecord.month})` : 'Earliest Recorded Baseline'}</span>
-                  <span><strong>Logged by:</strong> {activeRecord.recordedBy || 'ERA Project Unit'}</span>
-                  {!isActiveMonthLocked && activeRecord.unlockedAt && (
-                    <span className="text-amber-600 dark:text-amber-400">
-                      <strong>Reverted to Edit:</strong> {activeRecord.unlockedBy || 'Master Admin'} ({new Date(activeRecord.unlockedAt).toLocaleDateString()})
-                    </span>
-                  )}
-                </div>
-                {activeRecord.notes && (
-                  <div className="italic text-slate-600 dark:text-slate-300 text-[11px] truncate max-w-lg">
-                    "{activeRecord.notes}"
-                  </div>
-                )}
-              </div>
             </div>
           )}
 
@@ -1313,7 +1045,7 @@ export default function ResourceMobilizationView({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            <BarChart3 className="w-4 h-4" />
+            <Calendar className="w-4 h-4" />
             <span>Monthly Archives ({monthlyRecords.length})</span>
           </button>
 
@@ -1344,138 +1076,12 @@ export default function ResourceMobilizationView({
       </div>
 
       {/* ---------------------------------------------------------------- */}
-      {/* 3. TAB CONTENT 1: MATERIAL SUPPLY WITH CATEGORY PROGRESS BARS    */}
+      {/* 3. TAB CONTENT 1: MATERIAL SUPPLY & DELIVERIES                   */}
       {/* ---------------------------------------------------------------- */}
       {activeTab === 'supplies' && (
         <div className="space-y-6">
 
-          {/* User Requirement Highlight: Visual Progress Bar for Each Material Supply Category */}
-          <div className="bg-white dark:bg-slate-855 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800/80 pb-3">
-              <div>
-                <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                  Material Supply Category Completion Against Monthly Targets
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Visual progress bars measuring delivered quantities vs planned monthly procurement targets across each material category.
-                </p>
-              </div>
-
-              {/* Controls: Category Filter & Hide/Show Toggle */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs">
-                  <Filter className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">Filter:</span>
-                  <select
-                    value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none"
-                  >
-                    <option value="All">All Categories ({categoryProgressSummaries.length})</option>
-                    {categoryProgressSummaries.map(c => (
-                      <option key={c.category} value={c.category}>{c.category}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <button
-                  onClick={() => setShowCategorySummary(prev => !prev)}
-                  className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  {showCategorySummary ? <ChevronUp className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" /> : <ChevronDown className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />}
-                  <span>{showCategorySummary ? 'Hide Progress Bars' : 'Show Progress Bars'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Visual Progress Bar Cards Grid for Each Material Supply Category */}
-            {showCategorySummary && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
-                {categoryProgressSummaries
-                  .filter(c => categoryFilter === 'All' || c.category === categoryFilter)
-                  .map((catSummary) => {
-                    const status = getProgressStatus(catSummary.completionPct);
-                    return (
-                      <div 
-                        key={catSummary.category}
-                        className="bg-slate-50/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3 shadow-2xs hover:border-teal-500/50 transition-all duration-200 flex flex-col justify-between"
-                      >
-                        <div>
-                          {/* Card Header: Category Name & Status Badge */}
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="p-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-teal-600 dark:text-teal-400 shadow-2xs">
-                                {catSummary.category.includes('Fuel') ? (
-                                  <Fuel className="w-3.5 h-3.5" />
-                                ) : catSummary.category.includes('Steel') ? (
-                                  <Hammer className="w-3.5 h-3.5" />
-                                ) : catSummary.category.includes('Cement') ? (
-                                  <Boxes className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Package className="w-3.5 h-3.5" />
-                                )}
-                              </span>
-                              <div>
-                                <h4 className="text-xs font-bold text-slate-900 dark:text-white leading-tight">
-                                  {catSummary.category}
-                                </h4>
-                                <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                                  {catSummary.itemCount} supply item{catSummary.itemCount > 1 ? 's' : ''}
-                                </span>
-                              </div>
-                            </div>
-
-                            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${status.badgeBg}`}>
-                              {catSummary.completionPct}%
-                            </span>
-                          </div>
-
-                          {/* Numeric Deliveries vs Monthly Target */}
-                          <div className="mt-2.5 flex items-baseline justify-between">
-                            <div>
-                              <span className="text-lg font-black text-slate-900 dark:text-white">
-                                {catSummary.totalActual.toLocaleString()}
-                              </span>
-                              <span className="text-[10px] text-slate-500 dark:text-slate-400 ml-1">supplied</span>
-                            </div>
-                            <div className="text-right">
-                              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                                Target: {catSummary.totalTarget.toLocaleString()}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* VISUAL PROGRESS BAR FOR THIS MATERIAL SUPPLY CATEGORY */}
-                          <div className="mt-2">
-                            <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
-                              <div 
-                                className={`h-full rounded-full transition-all duration-500 ${status.barColor}`}
-                                style={{ width: `${Math.min(100, Math.max(3, catSummary.completionPct))}%` }}
-                              />
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Footer Info: Deficit / Status */}
-                        <div className="mt-2.5 pt-2 border-t border-slate-200/60 dark:border-slate-800/80 flex items-center justify-between text-[10px]">
-                          <span className={`font-semibold ${status.textColor}`}>
-                            {status.label}
-                          </span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            {catSummary.remainingDeficit > 0 
-                              ? `${catSummary.remainingDeficit.toLocaleString()} deficit` 
-                              : `+${(catSummary.totalActual - catSummary.totalTarget).toLocaleString()} surplus`}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-
-          {/* Material Supply Detail Table with Target & Row-level Visual Progress Bar */}
+          {/* Material Supply Detail Table */}
           <div className="bg-white dark:bg-slate-855 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
@@ -1488,7 +1094,20 @@ export default function ResourceMobilizationView({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs">
+                  <Filter className="w-3.5 h-3.5 text-slate-400" />
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none"
+                  >
+                    <option value="All">All Categories ({availableSupplyCategories.length})</option>
+                    {availableSupplyCategories.map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
                 <input
                   type="text"
                   placeholder="Search materials..."
@@ -1661,23 +1280,15 @@ export default function ResourceMobilizationView({
                             </div>
                           </td>
 
-                          {/* 8. Visual Progress Bar */}
+                          {/* 8. Target Completion % */}
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
-                            <div className="w-full space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className={`font-bold ${status.textColor}`}>
-                                  {completionPct}%
-                                </span>
-                                <span className="text-slate-400 font-mono text-[9px]">
-                                  {actualThisMonth.toLocaleString()} / {target.toLocaleString()}
-                                </span>
-                              </div>
-                              <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
-                                <div 
-                                  className={`h-full rounded-full transition-all duration-300 ${status.barColor}`}
-                                  style={{ width: `${Math.min(100, Math.max(3, completionPct))}%` }}
-                                />
-                              </div>
+                            <div className="flex flex-col items-end text-[11px] tabular-nums">
+                              <span className={`font-bold ${status.textColor}`}>
+                                {completionPct}%
+                              </span>
+                              <span className="text-slate-400 font-mono text-[10px]">
+                                {actualThisMonth.toLocaleString()} / {target.toLocaleString()}
+                              </span>
                             </div>
                           </td>
 
@@ -1924,21 +1535,13 @@ export default function ResourceMobilizationView({
 
                           {/* Monthly Target Progress */}
                           <td className="p-2.5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
-                            <div className="w-full space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className={`font-bold ${status.textColor}`}>
-                                  {completionPct}%
-                                </span>
-                                <span className="text-slate-400 font-mono text-[9px]">
-                                  {actualThisMonth.toLocaleString()} / {target.toLocaleString()}
-                                </span>
-                              </div>
-                              <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
-                                <div 
-                                  className={`h-full rounded-full transition-all duration-300 ${status.barColor}`}
-                                  style={{ width: `${Math.min(100, Math.max(3, completionPct))}%` }}
-                                />
-                              </div>
+                            <div className="flex flex-col items-end text-[11px] tabular-nums">
+                              <span className={`font-bold ${status.textColor}`}>
+                                {completionPct}%
+                              </span>
+                              <span className="text-slate-400 font-mono text-[10px]">
+                                {actualThisMonth.toLocaleString()} / {target.toLocaleString()}
+                              </span>
                             </div>
                           </td>
 
@@ -2048,7 +1651,7 @@ export default function ResourceMobilizationView({
                     <th className="px-2 py-1.5 text-center w-16 min-w-[55px] font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Revised Plan</th>
                     <th className="px-2 py-1.5 text-center w-18 min-w-[65px] bg-blue-500/5 text-blue-700 dark:text-blue-300 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Available On Site</th>
                     <th className="px-2 py-1.5 text-center w-14 min-w-[55px] bg-rose-500/5 text-rose-600 dark:text-rose-400 font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Deficiency</th>
-                    <th className="px-2 py-1.5 text-center w-28 min-w-[90px] font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Readiness Gauge</th>
+                    <th className="px-2 py-1.5 text-center w-24 min-w-[80px] font-bold border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Readiness %</th>
                     <th className="px-2 py-1.5 font-bold min-w-[160px] border-r border-slate-200 dark:border-slate-700/80 whitespace-normal break-words">Operational Status / Breakdown Details</th>
                     {!isEffectiveReadonly && <th className="px-2 py-1.5 text-center w-8 min-w-[36px] font-bold whitespace-normal break-words">Actions</th>}
                   </tr>
@@ -2103,17 +1706,9 @@ export default function ResourceMobilizationView({
                             </span>
                           </td>
                           <td className="px-1.5 py-1 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
-                            <div className="w-full space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className={`font-bold ${readiness === 100 ? 'text-emerald-600' : 'text-amber-600'}`}>{readiness}%</span>
-                                <span className="text-slate-400 font-mono text-[9px]">{item.available} / {plan}</span>
-                              </div>
-                              <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                                <div 
-                                  className={`h-full rounded-full transition-all ${readiness === 100 ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                                  style={{ width: `${readiness}%` }}
-                                />
-                              </div>
+                            <div className="flex flex-col items-end text-[11px] tabular-nums">
+                              <span className={`font-bold ${readiness === 100 ? 'text-emerald-600' : 'text-amber-600'}`}>{readiness}%</span>
+                              <span className="text-slate-400 font-mono text-[10px]">{item.available} / {plan}</span>
                             </div>
                           </td>
                           <td className="px-1.5 py-1 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
@@ -2295,7 +1890,7 @@ export default function ResourceMobilizationView({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-150 dark:border-slate-800 pb-4">
               <div>
                 <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <BarChart3 className="w-5 h-5 text-teal-600" />
+                  <Calendar className="w-5 h-5 text-teal-600" />
                   Monthly Historical Log Archive & Version Register
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
