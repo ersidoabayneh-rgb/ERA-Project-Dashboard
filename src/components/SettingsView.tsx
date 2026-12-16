@@ -45,6 +45,7 @@ import {
   ConsultantScoringWeights, 
   DEFAULT_CONTRACTOR_SCORING_WEIGHTS, 
   DEFAULT_CONSULTANT_SCORING_WEIGHTS,
+  CONTRACTOR_AUDIT_GROUP_META,
   CustomScoringCriterion,
   PdfReportConfig,
   DEFAULT_PDF_REPORT_CONFIG,
@@ -57,15 +58,7 @@ import { safeSyncScoringWeights } from '../lib/apiSync';
 import DatabaseSavedPopupModal from './DatabaseSavedPopupModal';
 import { SecurityAuditLogView } from './SecurityAuditLogView';
 
-const CONTRACTOR_CRITERIA_META: Array<{ key: string; defaultLabel: string; defaultDesc: string; defaultWeight: number }> = [
-  { key: 'fidic', defaultLabel: '1. FIDIC Contract Compliance', defaultDesc: 'Performance/Mobilization Guarantees & Risk notices', defaultWeight: 15 },
-  { key: 'projectMgmt', defaultLabel: '2. Project Management (Time)', defaultDesc: 'Schedule overrun & EOT extension compliance', defaultWeight: 15 },
-  { key: 'evm', defaultLabel: '3. EVM Metrics (CPI & SPI)', defaultDesc: 'Cost Efficiency Index (CPI) & Schedule Performance (SPI)', defaultWeight: 15 },
-  { key: 'kpi', defaultLabel: '4. KPIs & Quality Milestones', defaultDesc: 'Key milestone completions & critical risk mitigations', defaultWeight: 15 },
-  { key: 'linear', defaultLabel: '5. Linear Layer Physical Progress', defaultDesc: 'Earthwork, Subgrade, Subbase, Basecourse, & Asphalt pavement layers', defaultWeight: 15 },
-  { key: 'rfi', defaultLabel: '6. Technical RFIs, Material Approvals & WIR Performance', defaultDesc: 'RFI response, material submittal specification compliance & WIR pass rates', defaultWeight: 20 },
-  { key: 'resourceMobilization', defaultLabel: '7. Resource Mobilization', defaultDesc: 'Equipment, machinery & key personnel site presence', defaultWeight: 5 },
-];
+const CONTRACTOR_CRITERIA_META = CONTRACTOR_AUDIT_GROUP_META;
 
 const CONSULTANT_CRITERIA_META: Array<{ key: string; defaultLabel: string; defaultDesc: string; defaultWeight: number }> = [
   { key: 'sla', defaultLabel: '1. Submittal SLA & RFI Turnaround', defaultDesc: 'Response time on contractor submittals and technical RFIs against SLA targets', defaultWeight: 25 },
@@ -514,14 +507,14 @@ export default function SettingsView({
             <span>CONFIGURED WEIGHTAGE (% OF 100)</span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3">
-            {CONTRACTOR_CRITERIA_META.map((item, idx) => {
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {CONTRACTOR_CRITERIA_META.map((item) => {
               const label = contractorWeights.labels?.[item.key] ?? item.defaultLabel;
               const desc = contractorWeights.descriptions?.[item.key] ?? item.defaultDesc;
               const weight = contractorWeights[item.key] ?? item.defaultWeight;
               return (
                 <div key={item.key} className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 p-3.5 rounded-xl space-y-1.5">
-                  <span className="text-[10px] uppercase font-black text-slate-400 block">Dimension {idx + 1}</span>
+                  <span className="text-[10px] uppercase font-black text-slate-400 block">Evaluation Group {item.groupNumber}</span>
                   <span className="font-bold text-xs text-slate-800 dark:text-slate-100 block">{label}</span>
                   <p className="text-[10px] text-slate-500 leading-tight">{desc}</p>
                   <div className="pt-2 flex items-baseline justify-between border-t border-slate-200/60 dark:border-slate-800">
@@ -1237,15 +1230,14 @@ export default function SettingsView({
               {/* Model Total Balance Validation Bar */}
               {(() => {
                 const calcContractorSum = (w: ContractorScoringWeights) => {
-                  const fidic = Number(w.fidic) || 0;
-                  const pm = Number(w.projectMgmt) || 0;
-                  const evm = Number(w.evm) || 0;
-                  const kpi = Number(w.kpi) || 0;
-                  const linear = Number(w.linear) || 0;
-                  const rfi = Number(w.rfi ?? 20);
-                  const mob = Number(w.resourceMobilization ?? 5);
+                  const g1 = Number(w.scheduleProgress ?? 20);
+                  const g2 = Number(w.evmPerformance ?? 15);
+                  const g3 = Number(w.costTimeCompliance ?? 20);
+                  const g4 = Number(w.resourceRisk ?? 15);
+                  const g5 = Number(w.qaQc ?? 20);
+                  const g6 = Number(w.kpisGovernance ?? 10);
                   const custom = (w.customCriteria || []).reduce((acc, c) => acc + (Number(c.weight) || 0), 0);
-                  return fidic + pm + evm + kpi + linear + rfi + mob + custom;
+                  return g1 + g2 + g3 + g4 + g5 + g6 + custom;
                 };
 
                 const currentSum = calcContractorSum(tempContractorWeights);
@@ -1255,13 +1247,12 @@ export default function SettingsView({
                   const total = calcContractorSum(tempContractorWeights);
                   if (total <= 0) return;
                   const factor = 100 / total;
-                  let fidic = Math.round((tempContractorWeights.fidic || 0) * factor);
-                  let projectMgmt = Math.round((tempContractorWeights.projectMgmt || 0) * factor);
-                  let evm = Math.round((tempContractorWeights.evm || 0) * factor);
-                  let kpi = Math.round((tempContractorWeights.kpi || 0) * factor);
-                  let linear = Math.round((tempContractorWeights.linear || 0) * factor);
-                  let rfi = Math.round((tempContractorWeights.rfi ?? 20) * factor);
-                  let resourceMobilization = Math.round((tempContractorWeights.resourceMobilization ?? 5) * factor);
+                  let scheduleProgress = Math.round((tempContractorWeights.scheduleProgress ?? 20) * factor);
+                  const evmPerformance = Math.round((tempContractorWeights.evmPerformance ?? 15) * factor);
+                  const costTimeCompliance = Math.round((tempContractorWeights.costTimeCompliance ?? 20) * factor);
+                  const resourceRisk = Math.round((tempContractorWeights.resourceRisk ?? 15) * factor);
+                  const qaQc = Math.round((tempContractorWeights.qaQc ?? 20) * factor);
+                  const kpisGovernance = Math.round((tempContractorWeights.kpisGovernance ?? 10) * factor);
 
                   const customCriteria = (tempContractorWeights.customCriteria || []).map(c => ({
                     ...c,
@@ -1269,31 +1260,20 @@ export default function SettingsView({
                   }));
 
                   const customSum = customCriteria.reduce((acc, c) => acc + c.weight, 0);
-                  const newTotal = fidic + projectMgmt + evm + kpi + linear + rfi + resourceMobilization + customSum;
+                  const newTotal = scheduleProgress + evmPerformance + costTimeCompliance + resourceRisk + qaQc + kpisGovernance + customSum;
                   const diff = 100 - newTotal;
-                  if (diff !== 0) projectMgmt = Math.max(0, projectMgmt + diff);
+                  if (diff !== 0) scheduleProgress = Math.max(0, scheduleProgress + diff);
 
                   const updated: ContractorScoringWeights = {
                     ...tempContractorWeights,
-                    fidic,
-                    projectMgmt,
-                    evm,
-                    kpi,
-                    linear,
-                    rfi,
-                    resourceMobilization,
+                    scheduleProgress,
+                    evmPerformance,
+                    costTimeCompliance,
+                    resourceRisk,
+                    qaQc,
+                    kpisGovernance,
                     customCriteria
                   };
-                  delete (updated as any).materialApproval;
-                  delete (updated as any).workInspection;
-                  if (updated.labels) {
-                    delete (updated.labels as any).materialApproval;
-                    delete (updated.labels as any).workInspection;
-                  }
-                  if (updated.descriptions) {
-                    delete (updated.descriptions as any).materialApproval;
-                    delete (updated.descriptions as any).workInspection;
-                  }
                   setTempContractorWeights(updated);
                 };
 
@@ -1397,7 +1377,7 @@ export default function SettingsView({
                 </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {CONTRACTOR_CRITERIA_META.map((item, idx) => {
+                    {CONTRACTOR_CRITERIA_META.map((item) => {
                       const currentLabel = tempContractorWeights.labels?.[item.key] ?? item.defaultLabel;
                       const currentDesc = tempContractorWeights.descriptions?.[item.key] ?? item.defaultDesc;
                       const currentWeight = tempContractorWeights[item.key] ?? item.defaultWeight;
@@ -1406,7 +1386,7 @@ export default function SettingsView({
                         <div key={item.key} className="bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5 shadow-2xs">
                           <div className="flex justify-between items-center gap-2">
                             <div className="flex-1">
-                              <span className="text-[10px] uppercase font-black text-slate-400 block">Dimension {idx + 1}</span>
+                              <span className="text-[10px] uppercase font-black text-slate-400 block">Evaluation Group {item.groupNumber}</span>
                               <input
                                 type="text"
                                 value={currentLabel}
@@ -1529,15 +1509,14 @@ export default function SettingsView({
 
                 {(() => {
                   const calcContractorSum = (w: ContractorScoringWeights) => {
-                    const fidic = Number(w.fidic) || 0;
-                    const pm = Number(w.projectMgmt) || 0;
-                    const evm = Number(w.evm) || 0;
-                    const kpi = Number(w.kpi) || 0;
-                    const linear = Number(w.linear) || 0;
-                    const rfi = Number(w.rfi ?? 20);
-                    const mob = Number(w.resourceMobilization ?? 5);
+                    const g1 = Number(w.scheduleProgress ?? 20);
+                    const g2 = Number(w.evmPerformance ?? 15);
+                    const g3 = Number(w.costTimeCompliance ?? 20);
+                    const g4 = Number(w.resourceRisk ?? 15);
+                    const g5 = Number(w.qaQc ?? 20);
+                    const g6 = Number(w.kpisGovernance ?? 10);
                     const custom = (w.customCriteria || []).reduce((acc, c) => acc + (Number(c.weight) || 0), 0);
-                    return fidic + pm + evm + kpi + linear + rfi + mob + custom;
+                    return g1 + g2 + g3 + g4 + g5 + g6 + custom;
                   };
 
                   const currentSum = calcContractorSum(tempContractorWeights);

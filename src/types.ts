@@ -1824,49 +1824,156 @@ export interface CustomScoringCriterion {
 }
 
 export interface ContractorScoringWeights {
-  fidic: number;               // FIDIC Contract Compliance (Bonds & Guarantees)
-  projectMgmt: number;         // Project Management (Time Overrun & Schedule)
-  evm: number;                 // EVM Performance Metrics (CPI & SPI)
-  kpi: number;                 // KPIs & Quality Milestones
-  linear: number;              // Linear Layer Physical Progress
-  rfi?: number;                // Technical RFIs Performance
-  materialApproval?: number;   // Material Approval Submittals
-  workInspection?: number;     // Work Inspections (WIR) Performance
-  resourceMobilization?: number; // Mobilization of Resources (Equipment & Personnel)
+  scheduleProgress: number;      // 1. Schedule & Progress Performance (Default: 20%)
+  evmPerformance: number;        // 2. Earned Value Management (EVM) (Default: 15%)
+  costTimeCompliance: number;    // 3. Cost, Time Overruns & Compliance (Default: 20%)
+  resourceRisk: number;          // 4. Resource Mobilization & Risk Management (Default: 15%)
+  qaQc: number;                  // 5. Quality Assurance & Control (QA/QC) (Default: 20%)
+  kpisGovernance: number;        // 6. Key Performance Indicators (KPIs) & Governance (Default: 10%)
+  // Legacy optional fields retained for backwards migration compatibility
+  fidic?: number;
+  projectMgmt?: number;
+  evm?: number;
+  kpi?: number;
+  linear?: number;
+  rfi?: number;
+  materialApproval?: number;
+  workInspection?: number;
+  resourceMobilization?: number;
   labels?: Record<string, string>; // Custom editable labels for each criterion
   descriptions?: Record<string, string>; // Custom editable descriptions for each criterion
   customCriteria?: CustomScoringCriterion[];
   [key: string]: any;
 }
 
+export type ContractorAuditWeightKey =
+  | 'scheduleProgress'
+  | 'evmPerformance'
+  | 'costTimeCompliance'
+  | 'resourceRisk'
+  | 'qaQc'
+  | 'kpisGovernance';
+
+export const CONTRACTOR_AUDIT_GROUP_META: Array<{
+  key: ContractorAuditWeightKey;
+  groupNumber: 1 | 2 | 3 | 4 | 5 | 6;
+  specialistGroupId: 'schedule_progress' | 'evm_performance' | 'cost_time_compliance' | 'resource_risk' | 'qa_qc' | 'kpis_governance';
+  defaultLabel: string;
+  defaultDesc: string;
+  defaultWeight: number;
+}> = [
+  {
+    key: 'scheduleProgress',
+    groupNumber: 1,
+    specialistGroupId: 'schedule_progress',
+    defaultLabel: '1. Schedule & Progress Performance',
+    defaultDesc: 'Monthly & linear plan vs actual, cumulative plan variance, amendments log incorporation, recovery & look-ahead',
+    defaultWeight: 20
+  },
+  {
+    key: 'evmPerformance',
+    groupNumber: 2,
+    specialistGroupId: 'evm_performance',
+    defaultLabel: '2. Earned Value Management (EVM)',
+    defaultDesc: 'Schedule Performance Index (SPI >= 1.0) & SV, Cost Performance Index (CPI >= 1.0) & CV, Earned Value realization & EAC forecasting',
+    defaultWeight: 15
+  },
+  {
+    key: 'costTimeCompliance',
+    groupNumber: 3,
+    specialistGroupId: 'cost_time_compliance',
+    defaultLabel: '3. Cost, Time Overruns & Compliance',
+    defaultDesc: 'Cost & time overrun tiered penalties (0% / 0-10% / 10-20% / >20%), cash flow & IPC accuracy, valid bonds & insurance, claims & variations',
+    defaultWeight: 20
+  },
+  {
+    key: 'resourceRisk',
+    groupNumber: 4,
+    specialistGroupId: 'resource_risk',
+    defaultLabel: '4. Resource Mobilization & Risk Management',
+    defaultDesc: 'Monthly resource deployment vs plan, project risk exposure (<50% full marks), risk register mitigation & HSE exposure',
+    defaultWeight: 15
+  },
+  {
+    key: 'qaQc',
+    groupNumber: 5,
+    specialistGroupId: 'qa_qc',
+    defaultLabel: '5. Quality Assurance & Control (QA/QC)',
+    defaultDesc: 'Specification & workmanship compliance, ITP & lab testing, NCR closure (zero critical NCRs), QA/QC records & as-builts',
+    defaultWeight: 20
+  },
+  {
+    key: 'kpisGovernance',
+    groupNumber: 6,
+    specialistGroupId: 'kpis_governance',
+    defaultLabel: '6. Key Performance Indicators (KPIs) & Governance',
+    defaultDesc: 'Core KPI scorecard (milestones, quality, HSE), reporting & EVM data accuracy, responsiveness & RFI turnaround',
+    defaultWeight: 10
+  }
+];
+
 export const DEFAULT_CONTRACTOR_SCORING_WEIGHTS: ContractorScoringWeights = {
-  fidic: 15,
-  projectMgmt: 15,
-  evm: 15,
-  kpi: 15,
-  linear: 15,
-  rfi: 20,
-  resourceMobilization: 5,
+  scheduleProgress: 20,
+  evmPerformance: 15,
+  costTimeCompliance: 20,
+  resourceRisk: 15,
+  qaQc: 20,
+  kpisGovernance: 10,
   labels: {
-    fidic: '1. FIDIC Contract Compliance',
-    projectMgmt: '2. Project Management (Time)',
-    evm: '3. EVM Metrics (CPI & SPI)',
-    kpi: '4. KPIs & Quality Milestones',
-    linear: '5. Linear Layer Physical Progress',
-    rfi: '6. Technical RFIs, Material Approvals & WIR Performance',
-    resourceMobilization: '7. Resource Mobilization'
+    scheduleProgress: '1. Schedule & Progress Performance',
+    evmPerformance: '2. Earned Value Management (EVM)',
+    costTimeCompliance: '3. Cost, Time Overruns & Compliance',
+    resourceRisk: '4. Resource Mobilization & Risk Management',
+    qaQc: '5. Quality Assurance & Control (QA/QC)',
+    kpisGovernance: '6. Key Performance Indicators (KPIs) & Governance'
   },
   descriptions: {
-    fidic: 'Performance/Mobilization Guarantees & Risk notices',
-    projectMgmt: 'Schedule overrun & EOT extension compliance',
-    evm: 'Cost Efficiency Index (CPI) & Schedule Performance (SPI)',
-    kpi: 'Key milestone completions & critical risk mitigations',
-    linear: 'Earthwork, Subgrade, Subbase, Basecourse, & Asphalt pavement layers',
-    rfi: 'RFI response, material submittals & WIR inspection pass rates',
-    resourceMobilization: 'Equipment, machinery & key personnel site presence'
+    scheduleProgress: 'Monthly & linear plan vs actual, cumulative plan variance, amendments log incorporation, recovery & look-ahead',
+    evmPerformance: 'Schedule Performance Index (SPI >= 1.0) & SV, Cost Performance Index (CPI >= 1.0) & CV, Earned Value realization & EAC forecasting',
+    costTimeCompliance: 'Cost & time overrun tiered penalties (0% / 0-10% / 10-20% / >20%), cash flow & IPC accuracy, valid bonds & insurance, claims & variations',
+    resourceRisk: 'Monthly resource deployment vs plan, project risk exposure (<50% full marks), risk register mitigation & HSE exposure',
+    qaQc: 'Specification & workmanship compliance, ITP & lab testing, NCR closure (zero critical NCRs), QA/QC records & as-builts',
+    kpisGovernance: 'Core KPI scorecard (milestones, quality, HSE), reporting & EVM data accuracy, responsiveness & RFI turnaround'
   },
   customCriteria: []
 };
+
+export function normalizeContractorScoringWeights(raw?: any): ContractorScoringWeights {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    typeof raw.scheduleProgress === 'number' &&
+    typeof raw.evmPerformance === 'number' &&
+    typeof raw.costTimeCompliance === 'number' &&
+    typeof raw.resourceRisk === 'number' &&
+    typeof raw.qaQc === 'number' &&
+    typeof raw.kpisGovernance === 'number'
+  ) {
+    return {
+      scheduleProgress: raw.scheduleProgress,
+      evmPerformance: raw.evmPerformance,
+      costTimeCompliance: raw.costTimeCompliance,
+      resourceRisk: raw.resourceRisk,
+      qaQc: raw.qaQc,
+      kpisGovernance: raw.kpisGovernance,
+      labels: {
+        ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.labels,
+        ...(raw.labels || {})
+      },
+      descriptions: {
+        ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.descriptions,
+        ...(raw.descriptions || {})
+      },
+      customCriteria: Array.isArray(raw.customCriteria) ? raw.customCriteria : []
+    };
+  }
+  return {
+    ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS,
+    labels: { ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.labels },
+    descriptions: { ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.descriptions },
+    customCriteria: []
+  };
+}
 
 export interface ConsultantScoringWeights {
   sla: number;     // Default 25: Submittal SLA & RFI Turnaround

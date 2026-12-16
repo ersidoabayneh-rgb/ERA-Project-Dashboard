@@ -39,7 +39,7 @@ import {
   Unlock
 } from 'lucide-react';
 
-import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
+import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, normalizeContractorScoringWeights, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
 import { createProjectHistoryEntry } from './lib/projectAuditDiff';
 import { getProjectDlpInfo } from './lib/dlpUtils';
 import { syncProjectQuantitiesAndLinear } from './utils/quantityLinearSync';
@@ -1192,29 +1192,12 @@ export default function App() {
     try {
       const saved = localStorage.getItem('era_contractor_scoring_weights');
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (typeof parsed.fidic === 'number' && typeof parsed.projectMgmt === 'number' &&
-            typeof parsed.evm === 'number' && typeof parsed.kpi === 'number' && typeof parsed.linear === 'number') {
-          if (parsed.labels) {
-            delete parsed.labels.materialApproval;
-            delete parsed.labels.workInspection;
-            if (parsed.labels.resourceMobilization && (parsed.labels.resourceMobilization.startsWith('9.') || parsed.labels.resourceMobilization.startsWith('8.'))) {
-              parsed.labels.resourceMobilization = '7. Resource Mobilization';
-            }
-          }
-          if (parsed.descriptions) {
-            delete parsed.descriptions.materialApproval;
-            delete parsed.descriptions.workInspection;
-          }
-          delete parsed.materialApproval;
-          delete parsed.workInspection;
-          return parsed;
-        }
+        return normalizeContractorScoringWeights(JSON.parse(saved));
       }
     } catch (e) {
       console.warn('Failed to parse contractor weights', e);
     }
-    return DEFAULT_CONTRACTOR_SCORING_WEIGHTS;
+    return normalizeContractorScoringWeights();
   });
 
   const [consultantWeights, setConsultantWeights] = useState<ConsultantScoringWeights>(() => {
@@ -2343,22 +2326,9 @@ let isBatchSyncRunning = false;
           if (docSnap && docSnap.exists()) {
             const data = docSnap.data();
             if (data && data.contractorWeights) {
-              const sanitized = { ...data.contractorWeights };
-              delete sanitized.materialApproval;
-              delete sanitized.workInspection;
-              if (sanitized.labels) {
-                delete sanitized.labels.materialApproval;
-                delete sanitized.labels.workInspection;
-                if (sanitized.labels.resourceMobilization && (sanitized.labels.resourceMobilization.startsWith('9.') || sanitized.labels.resourceMobilization.startsWith('8.'))) {
-                  sanitized.labels.resourceMobilization = '7. Resource Mobilization';
-                }
-              }
-              if (sanitized.descriptions) {
-                delete sanitized.descriptions.materialApproval;
-                delete sanitized.descriptions.workInspection;
-              }
-              setContractorWeights(sanitized);
-              safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(sanitized));
+              const normalized = normalizeContractorScoringWeights(data.contractorWeights);
+              setContractorWeights(normalized);
+              safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(normalized));
             }
             if (data && data.consultantWeights) {
               setConsultantWeights(data.consultantWeights);

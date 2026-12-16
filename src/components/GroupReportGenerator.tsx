@@ -71,7 +71,7 @@ import {
   setStoredEfyYear, 
   subscribeEfyYearChange 
 } from '../lib/dateUtils';
-import { Project, User, formatAccounting, isProjectClosed, ContractorScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, ConsultantScoringWeights, DEFAULT_CONSULTANT_SCORING_WEIGHTS, CustomScoringCriterion, SupervisionConsultantInfo, ProgressPlan, ProgressPlanHistoryItem, ConsultantInvoice } from '../types';
+import { Project, User, formatAccounting, isProjectClosed, ContractorScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, CONTRACTOR_AUDIT_GROUP_META, normalizeContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONSULTANT_SCORING_WEIGHTS, CustomScoringCriterion, SupervisionConsultantInfo, ProgressPlan, ProgressPlanHistoryItem, ConsultantInvoice } from '../types';
 import { getProgressHealth, getHealthBadgeClass } from '../lib/healthUtils';
 import { sortProgressPlanHistoryDescending } from './DashboardView';
 import { getCanonicalProgressPlanMonthKey, parseProgressPlanMonthRank } from '../lib/monthlySync';
@@ -1385,29 +1385,12 @@ export default function GroupReportGenerator({
     try {
       const saved = localStorage.getItem('era_contractor_scoring_weights');
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (typeof parsed.fidic === 'number' && typeof parsed.projectMgmt === 'number' &&
-            typeof parsed.evm === 'number' && typeof parsed.kpi === 'number' && typeof parsed.linear === 'number') {
-          if (parsed.labels) {
-            delete parsed.labels.materialApproval;
-            delete parsed.labels.workInspection;
-            if (parsed.labels.resourceMobilization && (parsed.labels.resourceMobilization.startsWith('9.') || parsed.labels.resourceMobilization.startsWith('8.'))) {
-              parsed.labels.resourceMobilization = '7. Resource Mobilization';
-            }
-          }
-          if (parsed.descriptions) {
-            delete parsed.descriptions.materialApproval;
-            delete parsed.descriptions.workInspection;
-          }
-          delete parsed.materialApproval;
-          delete parsed.workInspection;
-          return parsed;
-        }
+        return normalizeContractorScoringWeights(JSON.parse(saved));
       }
     } catch (e) {
       console.warn('Failed to parse contractor weights', e);
     }
-    return DEFAULT_CONTRACTOR_SCORING_WEIGHTS;
+    return normalizeContractorScoringWeights();
   });
 
   // Consultant scoring weights state (Master Admin editable)
@@ -1430,6 +1413,7 @@ export default function GroupReportGenerator({
   const [isEditingWeightsModalOpen, setIsEditingWeightsModalOpen] = useState(false);
   const [tempContractorWeights, setTempContractorWeights] = useState<ContractorScoringWeights>(contractorWeights);
   const [tempConsultantWeights, setTempConsultantWeights] = useState<ConsultantScoringWeights>(consultantWeights);
+  const [weightsSaveToast, setWeightsSaveToast] = useState<string | null>(null);
 
   // Listen to Firestore scoring weights configuration database in real-time
   useEffect(() => {
@@ -1440,8 +1424,9 @@ export default function GroupReportGenerator({
         if (docSnap && docSnap.exists()) {
           const data = docSnap.data();
           if (data && data.contractorWeights) {
-            setContractorWeights(data.contractorWeights);
-            safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(data.contractorWeights));
+            const normalized = normalizeContractorScoringWeights(data.contractorWeights);
+            setContractorWeights(normalized);
+            safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(normalized));
           }
           if (data && data.consultantWeights) {
             setConsultantWeights(data.consultantWeights);
@@ -1731,15 +1716,15 @@ export default function GroupReportGenerator({
     const asphaltPct = asphaltData.pct;
     const asphaltPlan = asphaltData.plan;
 
-    // 6. Comprehensive Weightage-Based Score Calculation
-    // Total: 100 Points across Master Admin customizable dimensions:
-    const wFidic = Number(contractorWeights.fidic ?? 15);
-    const wPm = Number(contractorWeights.projectMgmt ?? 15);
-    const wEvm = Number(contractorWeights.evm ?? 15);
-    const wKpi = Number(contractorWeights.kpi ?? 15);
-    const wLinear = Number(contractorWeights.linear ?? 15);
-    const wRfi = Number(contractorWeights.rfi ?? 20);
-    const wResourceMobilization = Number(contractorWeights.resourceMobilization ?? 5);
+    // 6. Comprehensive Weightage-Based Score Calculation (6-Group Contractor Audit Model)
+    const normalizedWeights = normalizeContractorScoringWeights(contractorWeights);
+    const wFidic = Number(normalizedWeights.costTimeCompliance ?? 20);
+    const wPm = Number(normalizedWeights.scheduleProgress ?? 20);
+    const wEvm = Number(normalizedWeights.evmPerformance ?? 15);
+    const wKpi = Number(normalizedWeights.kpisGovernance ?? 10);
+    const wLinear = Number(normalizedWeights.scheduleProgress ?? 20);
+    const wRfi = Number(normalizedWeights.qaQc ?? 20);
+    const wResourceMobilization = Number(normalizedWeights.resourceRisk ?? 15);
 
     // Dimension 1: FIDIC Contract Compliance (Bonds, Securities & Risk Register Obligations)
     const validBondsCount = totalBonds > 0 ? Math.max(0, totalBonds - expiredBondsCount) : 0;
@@ -1856,23 +1841,30 @@ export default function GroupReportGenerator({
     const bcVar = Number((origBasecourseTotal - planBasecourseKm).toFixed(1));
     const acVar = Number((origAsphaltTotal - planAsphaltKm).toFixed(1));
 
-    const specificLayersRatio = Number(((sgRatio + capRatio + sbRatio + bcRatio + acRatio) / 5).toFixed(1));
+    const hasCappingLayer = p.hasCappingLayer !== false;
+    const layerRatiosForMean = hasCappingLayer
+      ? [sgRatio, capRatio, sbRatio, bcRatio, acRatio]
+      : [sgRatio, sbRatio, bcRatio, acRatio];
+    const specificLayersRatio = Number((layerRatiosForMean.reduce((a, b) => a + b, 0) / layerRatiosForMean.length).toFixed(1));
     const linearScorePct = Math.min(100, Math.max(0, Math.round(specificLayersRatio)));
     const linearEarned = Number(((linearScorePct / 100) * wLinear).toFixed(2));
     const linearRating: 'Compliant' | 'Minor Deficiency' | 'Critical Breach' = linearScorePct >= 80 ? 'Compliant' : (linearScorePct >= 65 ? 'Minor Deficiency' : 'Critical Breach');
     
-    const linearPlanTarget = `Subgrade: ${planSubgradeKm}k, Capping: ${planCappingKm}k, Subbase: ${planSubbaseKm}k, Base: ${planBasecourseKm}k, Asphalt: ${planAsphaltKm}k (Main + Spur Sum)`;
-    const linearAccomplishment = `Subgrade: ${origSubgradeTotal.toFixed(1)}k, Capping: ${origCappingTotal.toFixed(1)}k, Subbase: ${origSubbaseTotal.toFixed(1)}k, Base: ${origBasecourseTotal.toFixed(1)}k, Asphalt: ${origAsphaltTotal.toFixed(1)}k`;
-    const linearVariance = `SG: ${sgVar >= 0 ? '+' : ''}${sgVar}k, Cap: ${capVar >= 0 ? '+' : ''}${capVar}k, SB: ${sbVar >= 0 ? '+' : ''}${sbVar}k, BC: ${bcVar >= 0 ? '+' : ''}${bcVar}k, AC: ${acVar >= 0 ? '+' : ''}${acVar}k`;
+    const linearPlanTarget = `Subgrade: ${planSubgradeKm.toFixed(2)} km${hasCappingLayer ? `, Capping: ${planCappingKm.toFixed(2)} km` : ''}, Subbase: ${planSubbaseKm.toFixed(2)} km, Base: ${planBasecourseKm.toFixed(2)} km, Asphalt: ${planAsphaltKm.toFixed(2)} km (Main + Spur)`;
+    const linearAccomplishment = `Subgrade: ${origSubgradeTotal.toFixed(2)} km${hasCappingLayer ? `, Capping: ${origCappingTotal.toFixed(2)} km` : ''}, Subbase: ${origSubbaseTotal.toFixed(2)} km, Base: ${origBasecourseTotal.toFixed(2)} km, Asphalt: ${origAsphaltTotal.toFixed(2)} km`;
+    const linearVariance = `SG: ${sgVar >= 0 ? '+' : ''}${sgVar.toFixed(1)} km${hasCappingLayer ? `, Cap: ${capVar >= 0 ? '+' : ''}${capVar.toFixed(1)} km` : ''}, SB: ${sbVar >= 0 ? '+' : ''}${sbVar.toFixed(1)} km, BC: ${bcVar >= 0 ? '+' : ''}${bcVar.toFixed(1)} km, AC: ${acVar >= 0 ? '+' : ''}${acVar.toFixed(1)} km`;
     const linearAccomplishmentRatio = Math.round(specificLayersRatio);
-    const linearDetails = `Specific Pavement Layers Evaluation: Overall Baseline Plan is the sum of Main road and spur road (Subgrade: ${origSubgradeTotal.toFixed(1)}/${planSubgradeKm} Km [Main: ${mainPlanSubgrade}k + Spur: ${spurPlanSubgrade}k] (${Math.round(sgRatio)}%), Capping: ${origCappingTotal.toFixed(1)}/${planCappingKm} Km [Main: ${mainPlanCapping}k + Spur: ${spurPlanCapping}k] (${Math.round(capRatio)}%), Subbase: ${origSubbaseTotal.toFixed(1)}/${planSubbaseKm} Km [Main: ${mainPlanSubbase}k + Spur: ${spurPlanSubbase}k] (${Math.round(sbRatio)}%), Basecourse: ${origBasecourseTotal.toFixed(1)}/${planBasecourseKm} Km [Main: ${mainPlanBasecourse}k + Spur: ${spurPlanBasecourse}k] (${Math.round(bcRatio)}%), Asphalt: ${origAsphaltTotal.toFixed(1)}/${planAsphaltKm} Km [Main: ${mainPlanAsphalt}k + Spur: ${spurPlanAsphalt}k] (${Math.round(acRatio)}%)). Mean Specific Layer Compliance: ${specificLayersRatio}%.`;
+    const linearDetails = `Specific Pavement Layers Evaluation: Overall Baseline Plan is the sum of Main road and spur road (Subgrade: ${origSubgradeTotal.toFixed(2)}/${planSubgradeKm.toFixed(2)} km [Main: ${mainPlanSubgrade.toFixed(1)} km + Spur: ${spurPlanSubgrade.toFixed(1)} km] (${Math.round(sgRatio)}%), ${hasCappingLayer ? `Capping: ${origCappingTotal.toFixed(2)}/${planCappingKm.toFixed(2)} km [Main: ${mainPlanCapping.toFixed(1)} km + Spur: ${spurPlanCapping.toFixed(1)} km] (${Math.round(capRatio)}%), ` : 'Capping: N/A (Not in Contract Scope), '}Subbase: ${origSubbaseTotal.toFixed(2)}/${planSubbaseKm.toFixed(2)} km [Main: ${mainPlanSubbase.toFixed(1)} km + Spur: ${spurPlanSubbase.toFixed(1)} km] (${Math.round(sbRatio)}%), Basecourse: ${origBasecourseTotal.toFixed(2)}/${planBasecourseKm.toFixed(2)} km [Main: ${mainPlanBasecourse.toFixed(1)} km + Spur: ${spurPlanBasecourse.toFixed(1)} km] (${Math.round(bcRatio)}%), Asphalt: ${origAsphaltTotal.toFixed(2)}/${planAsphaltKm.toFixed(2)} km [Main: ${mainPlanAsphalt.toFixed(1)} km + Spur: ${spurPlanAsphalt.toFixed(1)} km] (${Math.round(acRatio)}%)). Mean Specific Layer Compliance: ${specificLayersRatio}%.`;
     const linearScore = linearEarned;
 
-    const totalPlanKm = Number((planSubgradeKm + planCappingKm + planSubbaseKm + planBasecourseKm + planAsphaltKm).toFixed(1));
-    const totalExecKm = Number((origSubgradeTotal + origCappingTotal + origSubbaseTotal + origBasecourseTotal + origAsphaltTotal).toFixed(1));
+    const totalPlanKm = Number((planSubgradeKm + (hasCappingLayer ? planCappingKm : 0) + planSubbaseKm + planBasecourseKm + planAsphaltKm).toFixed(2));
+    const totalExecKm = Number((origSubgradeTotal + (hasCappingLayer ? origCappingTotal : 0) + origSubbaseTotal + origBasecourseTotal + origAsphaltTotal).toFixed(2));
     const varianceKm = Number((totalExecKm - totalPlanKm).toFixed(2));
     const linearRatio = specificLayersRatio;
-    const averageLayerPct = Math.round((subgradePct + cappingPct + subbasePct + basecoursePct + asphaltPct) / 5);
+    const layerPctsForAvg = hasCappingLayer
+      ? [subgradePct, cappingPct, subbasePct, basecoursePct, asphaltPct]
+      : [subgradePct, subbasePct, basecoursePct, asphaltPct];
+    const averageLayerPct = Math.round(layerPctsForAvg.reduce((a, b) => a + b, 0) / layerPctsForAvg.length);
 
     // Submittals List (shared & cleanly separated for Dimensions 6, 7, 8)
     const rawSubs = (p.supervisionConsultant?.submittalKpis && p.supervisionConsultant.submittalKpis.length > 0) 
@@ -1991,10 +1983,10 @@ export default function GroupReportGenerator({
       });
     }
 
-    const specEval = evaluateContractorProjectAudit(p);
+    const specEval = evaluateContractorProjectAudit(p, undefined, 'monthly', normalizedWeights);
     const specialistAudit = specEval.specialistAudit;
 
-    const totalWeightsSum = 100;
+    const totalWeightsSum = specialistAudit.finalScore.totalMaxWeight || 100;
     const totalEarnedPoints = specEval.totalPointsEarned;
 
     const complianceScore = Math.max(0, Math.min(100, Math.round(specEval.compositeScorePct)));
@@ -2051,114 +2043,20 @@ export default function GroupReportGenerator({
       hexColor = '#dc2626';
     }
 
-    const dimensionBreakdown = [
-      {
-        key: 'fidic',
-        label: contractorWeights.labels?.fidic || '1. FIDIC Contract Compliance',
-        desc: contractorWeights.descriptions?.fidic || 'Performance/Mobilization Guarantees & Risk notices',
-        weight: wFidic,
-        scorePct: fidicScorePct,
-        earned: fidicEarned,
-        status: fidicRating,
-        details: fidicDetails,
-        planTarget: fidicPlanTarget,
-        accomplishment: fidicAccomplishment,
-        variance: fidicVariance,
-        accomplishmentRatio: fidicAccomplishmentRatio
-      },
-      {
-        key: 'projectMgmt',
-        label: contractorWeights.labels?.projectMgmt || '2. Progress vs. Original Plan (Time)',
-        desc: contractorWeights.descriptions?.projectMgmt || 'Physical progress compared with original baseline plan & schedule compliance',
-        weight: wPm,
-        scorePct: pmScorePct,
-        earned: pmEarned,
-        status: pmRating,
-        details: pmDetails,
-        planTarget: pmPlanTarget,
-        accomplishment: pmAccomplishment,
-        variance: pmVariance,
-        accomplishmentRatio: pmAccomplishmentRatio
-      },
-      {
-        key: 'evm',
-        label: contractorWeights.labels?.evm || '3. EVM Metrics (CPI & SPI)',
-        desc: contractorWeights.descriptions?.evm || 'Cost Efficiency Index (CPI) & Schedule Performance (SPI)',
-        weight: wEvm,
-        scorePct: evmScorePct,
-        earned: evmEarned,
-        status: evmRating,
-        details: evmDetails,
-        planTarget: evmPlanTarget,
-        accomplishment: evmAccomplishment,
-        variance: evmVariance,
-        accomplishmentRatio: evmAccomplishmentRatio
-      },
-      {
-        key: 'kpi',
-        label: contractorWeights.labels?.kpi || '4. KPIs & Quality Milestones',
-        desc: contractorWeights.descriptions?.kpi || 'Key milestone completions & critical risk mitigations',
-        weight: wKpi,
-        scorePct: kpiScorePct,
-        earned: kpiEarned,
-        status: kpiRating,
-        details: kpiDetails,
-        planTarget: kpiPlanTarget,
-        accomplishment: kpiAccomplishment,
-        variance: kpiVariance,
-        accomplishmentRatio: kpiAccomplishmentRatio
-      },
-      {
-        key: 'linear',
-        label: contractorWeights.labels?.linear || '5. Specific Pavement Layers Progress',
-        desc: contractorWeights.descriptions?.linear || 'Specific Pavement Layers: Subgrade, Capping, Subbase, Basecourse, & Asphalt',
-        weight: wLinear,
-        scorePct: linearScorePct,
-        earned: linearEarned,
-        status: linearRating,
-        details: linearDetails,
-        planTarget: linearPlanTarget,
-        accomplishment: linearAccomplishment,
-        variance: linearVariance,
-        accomplishmentRatio: linearAccomplishmentRatio,
-        specificLayers: [
-          { key: 'sg', name: '5.1 Subgrade Layer', planKm: planSubgradeKm, mainPlanKm: mainPlanSubgrade, spurPlanKm: spurPlanSubgrade, actualKm: origSubgradeTotal, varianceKm: sgVar, ratio: Math.round(sgRatio), status: sgRatio >= 80 ? 'Compliant' : (sgRatio >= 65 ? 'Minor Deficiency' : 'Critical Breach'), details: `Subgrade: ${origSubgradeTotal.toFixed(1)} km constructed vs Overall Plan ${planSubgradeKm} km (Main: ${mainPlanSubgrade}k + Spur: ${spurPlanSubgrade}k) [${sgVar >= 0 ? '+' : ''}${sgVar} km variance, ${Math.round(sgRatio)}% achievement].` },
-          { key: 'cap', name: '5.2 Capping Layer', planKm: planCappingKm, mainPlanKm: mainPlanCapping, spurPlanKm: spurPlanCapping, actualKm: origCappingTotal, varianceKm: capVar, ratio: Math.round(capRatio), status: capRatio >= 80 ? 'Compliant' : (capRatio >= 65 ? 'Minor Deficiency' : 'Critical Breach'), details: `Capping: ${origCappingTotal.toFixed(1)} km constructed vs Overall Plan ${planCappingKm} km (Main: ${mainPlanCapping}k + Spur: ${spurPlanCapping}k) [${capVar >= 0 ? '+' : ''}${capVar} km variance, ${Math.round(capRatio)}% achievement].` },
-          { key: 'sb', name: '5.3 Subbase Layer', planKm: planSubbaseKm, mainPlanKm: mainPlanSubbase, spurPlanKm: spurPlanSubbase, actualKm: origSubbaseTotal, varianceKm: sbVar, ratio: Math.round(sbRatio), status: sbRatio >= 80 ? 'Compliant' : (sbRatio >= 65 ? 'Minor Deficiency' : 'Critical Breach'), details: `Subbase: ${origSubbaseTotal.toFixed(1)} km constructed vs Overall Plan ${planSubbaseKm} km (Main: ${mainPlanSubbase}k + Spur: ${spurPlanSubbase}k) [${sbVar >= 0 ? '+' : ''}${sbVar} km variance, ${Math.round(sbRatio)}% achievement].` },
-          { key: 'bc', name: '5.4 Basecourse Layer', planKm: planBasecourseKm, mainPlanKm: mainPlanBasecourse, spurPlanKm: spurPlanBasecourse, actualKm: origBasecourseTotal, varianceKm: bcVar, ratio: Math.round(bcRatio), status: bcRatio >= 80 ? 'Compliant' : (bcRatio >= 65 ? 'Minor Deficiency' : 'Critical Breach'), details: `Basecourse: ${origBasecourseTotal.toFixed(1)} km constructed vs Overall Plan ${planBasecourseKm} km (Main: ${mainPlanBasecourse}k + Spur: ${spurPlanBasecourse}k) [${bcVar >= 0 ? '+' : ''}${bcVar} km variance, ${Math.round(bcRatio)}% achievement].` },
-          { key: 'ac', name: '5.5 Asphalt Concrete Layer', planKm: planAsphaltKm, mainPlanKm: mainPlanAsphalt, spurPlanKm: spurPlanAsphalt, actualKm: origAsphaltTotal, varianceKm: acVar, ratio: Math.round(acRatio), status: acRatio >= 80 ? 'Compliant' : (acRatio >= 65 ? 'Minor Deficiency' : 'Critical Breach'), details: `Asphalt: ${origAsphaltTotal.toFixed(1)} km constructed vs Overall Plan ${planAsphaltKm} km (Main: ${mainPlanAsphalt}k + Spur: ${spurPlanAsphalt}k) [${acVar >= 0 ? '+' : ''}${acVar} km variance, ${Math.round(acRatio)}% achievement].` }
-        ]
-      },
-      {
-        key: 'rfi',
-        label: contractorWeights.labels?.rfi || '6. Technical RFIs, Material Approvals & WIR Performance',
-        desc: contractorWeights.descriptions?.rfi || 'RFI response, material submittals & WIR inspection pass rates',
-        weight: wRfi,
-        scorePct: rfiScorePct,
-        earned: rfiEarned,
-        status: rfiRating,
-        details: rfiDetails,
-        planTarget: rfiPlanTarget,
-        accomplishment: rfiAccomplishment,
-        variance: rfiVariance,
-        accomplishmentRatio: rfiAccomplishmentRatio
-      },
-      {
-        key: 'resourceMobilization',
-        label: contractorWeights.labels?.resourceMobilization || '7. Resource Mobilization',
-        desc: contractorWeights.descriptions?.resourceMobilization || 'Equipment, machinery & key personnel site presence',
-        weight: wResourceMobilization,
-        scorePct: resourceScorePct,
-        earned: resourceEarned,
-        status: resourceRating,
-        details: resourceDetails,
-        planTarget: resourcePlanTarget,
-        accomplishment: resourceAccomplishment,
-        variance: resourceVariance,
-        accomplishmentRatio: resourceAccomplishmentRatio
-      },
-      ...customDimensionItems
-    ];
+    const dimensionBreakdown = specialistAudit.groups.map(g => ({
+      key: g.id,
+      label: `${g.groupNumber}. ${g.name}`,
+      desc: g.objective,
+      weight: g.maxWeight,
+      scorePct: g.scorePct,
+      earned: g.earnedPoints,
+      status: (g.scorePct >= 75 ? 'Compliant' : g.scorePct >= 60 ? 'Minor Deficiency' : 'Critical Breach') as 'Compliant' | 'Minor Deficiency' | 'Critical Breach',
+      details: g.summaryFinding,
+      planTarget: `${g.maxWeight.toFixed(0)} pts (${g.maxWeight}% Weight)`,
+      accomplishment: `${g.earnedPoints.toFixed(2)} pts (${g.scorePct.toFixed(1)}%)`,
+      variance: `-${g.deductionPoints.toFixed(2)} pts deducted`,
+      accomplishmentRatio: Math.round(g.scorePct)
+    }));
 
     const clauses = dimensionBreakdown.map(d => ({
       id: d.key,
@@ -2281,6 +2179,8 @@ export default function GroupReportGenerator({
       officialRecommendation,
       contractorEvaluation,
       specialistAudit,
+      hasCappingLayer,
+      contractorMonthlyComp: specialistAudit.monthlyPhysicalPlanComparison,
       totalWeightsSum,
       totalEarnedPoints
     };
@@ -4983,11 +4883,12 @@ export default function GroupReportGenerator({
         "• Combined Overall Score: 50% SLA + 50% Technical Audit   • Rating Scale: Grade A (90-100%) | Grade B (75-89%) | Grade C (60-74%) | Grade D (50-59%) | Grade Failed (<50%)", 48, curY + 24
       );
     } else {
+      const nw = normalizeContractorScoringWeights(contractorWeights);
       doc.text(
-        "• Group 1: Schedule & Progress (20%) — Plan vs Actual, Amendments & Look-Ahead   • Group 2: Earned Value Management (15%) — SPI/SV, CPI/CV & EAC   • Group 3: Cost/Time Overruns & Compliance (20%)", 48, curY + 18
+        `• Group 1: Schedule & Progress (${nw.scheduleProgress}%) — Plan vs Actual, Amendments & Look-Ahead   • Group 2: Earned Value Management (${nw.evmPerformance}%) — SPI/SV, CPI/CV & EAC   • Group 3: Cost/Time Overruns & Compliance (${nw.costTimeCompliance}%)`, 48, curY + 18
       );
       doc.text(
-        "• Group 4: Resource Mobilization & Risk (15%) — Risk <50% full marks   • Group 5: QA/QC (20%) — Specs, ITP, Zero Critical NCRs   • Group 6: KPIs & Governance (10%)   • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)", 48, curY + 24
+        `• Group 4: Resource Mobilization & Risk (${nw.resourceRisk}%) — Risk <50% full marks   • Group 5: QA/QC (${nw.qaQc}%) — Specs, ITP, Zero Critical NCRs   • Group 6: KPIs & Governance (${nw.kpisGovernance}%)   • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)`, 48, curY + 24
       );
     }
 
@@ -5009,13 +4910,13 @@ export default function GroupReportGenerator({
       ipc_claims: 125,
       score_rating: 126.89
     } : {
-      name: 110,
-      contract_details: 130,
-      schedule: 115,
-      evm: 95,
-      linear: 130,
-      bonds_risks: 95,
-      score_rating: 86
+      name: 105,
+      contract_details: 122,
+      schedule: 120,
+      evm: 88,
+      linear: 150,
+      bonds_risks: 90,
+      score_rating: 86.89
     };
 
     const colX = isConsultantAudit ? {
@@ -5083,11 +4984,11 @@ export default function GroupReportGenerator({
       } else {
         const headerNameLines = doc.splitTextToSize("PROJECT IDENTIFIER / TITLE", (colWidths as any).name - 12);
         const headerContractDetailsLines = doc.splitTextToSize("CONTRACT DETAILS", (colWidths as any).contract_details - 12);
-        const headerScheduleLines = doc.splitTextToSize("ORIGINAL PLAN VS ACC. (%)", (colWidths as any).schedule - 12);
+        const headerScheduleLines = doc.splitTextToSize("PLAN VS ACC. & CTR MONTHLY", (colWidths as any).schedule - 12);
         const headerEvmLines = doc.splitTextToSize("EVM INDICES (CPI / SPI)", (colWidths as any).evm - 12);
-        const headerLinearLines = doc.splitTextToSize("SPECIFIC PAVEMENT LAYERS", (colWidths as any).linear - 12);
+        const headerLinearLines = doc.splitTextToSize("SPECIFIC PAVEMENT LAYERS (KM)", (colWidths as any).linear - 12);
         const headerBondsRisksLines = doc.splitTextToSize("GUARANTEES, QA & RFIS", (colWidths as any).bonds_risks - 12);
-        const headerScoreRatingLines = doc.splitTextToSize("COMPLIANCE & GRADE", (colWidths as any).score_rating - 12);
+        const headerScoreRatingLines = doc.splitTextToSize("WEIGHTED SCORE & GRADE", (colWidths as any).score_rating - 12);
 
         const maxHeaderLines = Math.max(
           headerNameLines.length,
@@ -5250,7 +5151,7 @@ export default function GroupReportGenerator({
 
       // 1.5 Contract Details Lines
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
+      doc.setFontSize(10.5);
       const contractDetailsW = (colWidths.contract_details ?? 120) - 12;
       const contractorLines = doc.splitTextToSize(`Contractor: ${p.contractor || 'N/A'}`, contractDetailsW);
       const consultantLines = doc.splitTextToSize(`Consultant: ${p.consultant || 'N/A'}`, contractDetailsW);
@@ -5263,38 +5164,56 @@ export default function GroupReportGenerator({
         ...origCostLines
       ];
 
-      // 2. Schedule (Original Plan vs Accomplished) Lines
+      // 2. Schedule (Original Plan vs Accomplished + Contractor Monthly Plan Score) Lines
+      const ctrMo = audit.contractorMonthlyComp;
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
-      const scheduleW = (colWidths.schedule ?? 120) - 12;
+      doc.setFontSize(10);
+      const scheduleW = (colWidths.schedule ?? 120) - 10;
       const sLine1 = doc.splitTextToSize(`Orig. Plan: ${audit.plannedProgressPct.toFixed(1)}%`, scheduleW);
-      const sLine2 = doc.splitTextToSize(`Acc: ${(p.physicalProgress || 0).toFixed(1)}%`, scheduleW);
-      const sLine3 = doc.splitTextToSize(`Var: ${audit.progressVariancePct >= 0 ? '+' : ''}${audit.progressVariancePct.toFixed(1)}%`, scheduleW);
-      const sLine4 = doc.splitTextToSize(`Status: ${audit.scheduleStatusText}`, scheduleW);
+      const sLine2 = doc.splitTextToSize(`Cum. Acc: ${(p.physicalProgress || 0).toFixed(1)}%`, scheduleW);
+      const sLine3 = doc.splitTextToSize(`Cum. Var: ${audit.progressVariancePct >= 0 ? '+' : ''}${audit.progressVariancePct.toFixed(1)}%`, scheduleW);
+      const sLine4 = doc.splitTextToSize(
+        ctrMo
+          ? `Ctr Mo (${ctrMo.monthLabel}): ${ctrMo.actualAccomplishment.toFixed(2)} / ${ctrMo.contractorPlan.toFixed(2)} ${ctrMo.unit}`
+          : `Ctr Mo: N/A`,
+        scheduleW
+      );
+      const sLine5 = doc.splitTextToSize(
+        ctrMo
+          ? `Ctr Mo Score: ${ctrMo.contractorScorePct.toFixed(1)}% (${ctrMo.weightedPointsEarned.toFixed(2)}/${ctrMo.weightedPointsMax.toFixed(2)} pts)`
+          : `Ctr Mo Score: N/A`,
+        scheduleW
+      );
+      const sLine6 = doc.splitTextToSize(`Status: ${audit.scheduleStatusText}`, scheduleW);
 
       // 3. EVM Lines
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
-      const evmW = (colWidths.evm ?? 100) - 12;
+      doc.setFontSize(10.5);
+      const evmW = (colWidths.evm ?? 88) - 10;
       const evmLine1 = doc.splitTextToSize(`CPI Index: ${audit.CPI.toFixed(3)}`, evmW);
       const evmLine2 = doc.splitTextToSize(`SPI Index: ${audit.SPI.toFixed(3)}`, evmW);
       const evmLine3 = doc.splitTextToSize(audit.CPI >= 1.0 ? 'Under Budget' : 'Overspending', evmW);
       const evmLine4 = doc.splitTextToSize(audit.SPI >= 1.0 ? 'Ahead Sched.' : 'Behind Sched.', evmW);
 
-      // 4. Specific Pavement Layers Lines
+      // 4. Specific Pavement Layers Lines (with explicit km description for each layer)
       doc.setFont('times', 'normal');
-      doc.setFontSize(11);
-      const linearW = (colWidths.linear ?? 150) - 12;
-      const linLine1 = doc.splitTextToSize(`Subgrade: ${audit.origSubgradeTotal.toFixed(1)}k (Plan: ${audit.planSubgradeKm}k [M:${audit.mainPlanSubgrade}k+S:${audit.spurPlanSubgrade}k], ${Math.round(audit.sgRatio)}%)`, linearW);
-      const linLine2 = doc.splitTextToSize(`Capping: ${audit.origCappingTotal.toFixed(1)}k (Plan: ${audit.planCappingKm}k [M:${audit.mainPlanCapping}k+S:${audit.spurPlanCapping}k], ${Math.round(audit.capRatio)}%)`, linearW);
-      const linLine3 = doc.splitTextToSize(`Subbase: ${audit.origSubbaseTotal.toFixed(1)}k (Plan: ${audit.planSubbaseKm}k [M:${audit.mainPlanSubbase}k+S:${audit.spurPlanSubbase}k], ${Math.round(audit.sbRatio)}%)`, linearW);
-      const linLine4 = doc.splitTextToSize(`Basecourse: ${audit.origBasecourseTotal.toFixed(1)}k (Plan: ${audit.planBasecourseKm}k [M:${audit.mainPlanBasecourse}k+S:${audit.spurPlanBasecourse}k], ${Math.round(audit.bcRatio)}%)`, linearW);
-      const linLine5 = doc.splitTextToSize(`Asphalt: ${audit.origAsphaltTotal.toFixed(1)}k (Plan: ${audit.planAsphaltKm}k [M:${audit.mainPlanAsphalt}k+S:${audit.spurPlanAsphalt}k], ${Math.round(audit.acRatio)}%)`, linearW);
+      doc.setFontSize(9.5);
+      const linearW = (colWidths.linear ?? 150) - 10;
+      const linLine1 = doc.splitTextToSize(`Subgrade: ${audit.origSubgradeTotal.toFixed(2)} km / ${audit.planSubgradeKm.toFixed(2)} km Plan (M:${audit.mainPlanSubgrade.toFixed(1)}+S:${audit.spurPlanSubgrade.toFixed(1)} km, Var ${audit.sgVar >= 0 ? '+' : ''}${audit.sgVar.toFixed(1)} km, ${Math.round(audit.sgRatio)}%)`, linearW);
+      const linLine2 = doc.splitTextToSize(
+        audit.hasCappingLayer
+          ? `Capping: ${audit.origCappingTotal.toFixed(2)} km / ${audit.planCappingKm.toFixed(2)} km Plan (M:${audit.mainPlanCapping.toFixed(1)}+S:${audit.spurPlanCapping.toFixed(1)} km, Var ${audit.capVar >= 0 ? '+' : ''}${audit.capVar.toFixed(1)} km, ${Math.round(audit.capRatio)}%)`
+          : `Capping: N/A (Not in Contract Scope)`,
+        linearW
+      );
+      const linLine3 = doc.splitTextToSize(`Subbase: ${audit.origSubbaseTotal.toFixed(2)} km / ${audit.planSubbaseKm.toFixed(2)} km Plan (M:${audit.mainPlanSubbase.toFixed(1)}+S:${audit.spurPlanSubbase.toFixed(1)} km, Var ${audit.sbVar >= 0 ? '+' : ''}${audit.sbVar.toFixed(1)} km, ${Math.round(audit.sbRatio)}%)`, linearW);
+      const linLine4 = doc.splitTextToSize(`Basecourse: ${audit.origBasecourseTotal.toFixed(2)} km / ${audit.planBasecourseKm.toFixed(2)} km Plan (M:${audit.mainPlanBasecourse.toFixed(1)}+S:${audit.spurPlanBasecourse.toFixed(1)} km, Var ${audit.bcVar >= 0 ? '+' : ''}${audit.bcVar.toFixed(1)} km, ${Math.round(audit.bcRatio)}%)`, linearW);
+      const linLine5 = doc.splitTextToSize(`Asphalt: ${audit.origAsphaltTotal.toFixed(2)} km / ${audit.planAsphaltKm.toFixed(2)} km Plan (M:${audit.mainPlanAsphalt.toFixed(1)}+S:${audit.spurPlanAsphalt.toFixed(1)} km, Var ${audit.acVar >= 0 ? '+' : ''}${audit.acVar.toFixed(1)} km, ${Math.round(audit.acRatio)}%)`, linearW);
 
       // 5. Guarantees, QA, RFIs & Mobilization Lines
       doc.setFont('times', 'normal');
-      doc.setFontSize(11);
-      const bondsRisksW = (colWidths.bonds_risks ?? 120) - 12;
+      doc.setFontSize(10);
+      const bondsRisksW = (colWidths.bonds_risks ?? 90) - 10;
       const grLine1 = doc.splitTextToSize(`Guarantees: ${audit.totalBonds - audit.expiredBondsCount}/${audit.totalBonds} Valid`, bondsRisksW);
       const grLine2 = doc.splitTextToSize(`Risks: ${audit.activeRisksCount} (${audit.criticalRisksCount} Crit.)`, bondsRisksW);
       const grLine3 = doc.splitTextToSize(`RFIs: ${audit.approvedRfiCount}/${audit.totalRfiCount} (${audit.rfiScorePct}%)`, bondsRisksW);
@@ -5302,25 +5221,26 @@ export default function GroupReportGenerator({
       const grLine5 = doc.splitTextToSize(`Quality/WIR: ${audit.wirScorePct}% Pass`, bondsRisksW);
       const grLine6 = doc.splitTextToSize(`Mobil.: ${audit.resourceScorePct}% Site`, bondsRisksW);
 
-      // 6. Compliance Score & Grade Lines
+      // 6. Compliance Score, Weightage Points & Grade Lines
       doc.setFont('times', 'bold');
-      doc.setFontSize(12);
-      const scoreLine = doc.splitTextToSize(`Score: ${audit.complianceScore}%`, colWidths.score_rating - 12);
-      const gradeLine = doc.splitTextToSize(`Grade ${audit.ratingCode}`, colWidths.score_rating - 12);
+      doc.setFontSize(11);
+      const scoreLine = doc.splitTextToSize(`Score: ${audit.complianceScore}%`, colWidths.score_rating - 10);
+      const wtPointsLine = doc.splitTextToSize(`Wt: ${audit.totalEarnedPoints.toFixed(2)}/${audit.totalWeightsSum.toFixed(0)} pts`, colWidths.score_rating - 10);
+      const gradeLine = doc.splitTextToSize(`Grade ${audit.ratingCode}`, colWidths.score_rating - 10);
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
-      const classLine = doc.splitTextToSize(audit.ratingClass, colWidths.score_rating - 12);
+      doc.setFontSize(10);
+      const classLine = doc.splitTextToSize(audit.ratingClass, colWidths.score_rating - 10);
 
-      // Pre-calculate heights using 11-12pt Times New Roman
-      const nameHeight = titleLines.length * 15 + 12;
-      const cDetailsHeight = cDetailsLines.length * 15 + 12;
-      const scheduleHeight = (sLine1.length + sLine2.length + sLine3.length + sLine4.length) * 15 + 12;
-      const evmHeight = (evmLine1.length + evmLine2.length + evmLine3.length + evmLine4.length) * 15 + 12;
-      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLine5.length) * 14 + 12;
-      const bondsHeight = (grLine1.length + grLine2.length + grLine3.length + grLine4.length + grLine5.length + grLine6.length) * 13 + 12;
-      const scoreHeight = (scoreLine.length + gradeLine.length + classLine.length) * 15 + 12;
+      // Pre-calculate heights matching exact rendering font sizes
+      const nameHeight = titleLines.length * 15 + 14;
+      const cDetailsHeight = cDetailsLines.length * 13.5 + 14;
+      const scheduleHeight = (sLine1.length + sLine2.length + sLine3.length + sLine4.length + sLine5.length + sLine6.length) * 12.5 + 14;
+      const evmHeight = (evmLine1.length + evmLine2.length + evmLine3.length + evmLine4.length) * 13.5 + 14;
+      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLine5.length) * 11.5 + 14;
+      const bondsHeight = (grLine1.length + grLine2.length + grLine3.length + grLine4.length + grLine5.length + grLine6.length) * 12.5 + 14;
+      const scoreHeight = (scoreLine.length + wtPointsLine.length + gradeLine.length + classLine.length) * 13.5 + 14;
 
-      const rowHeight = Math.max(nameHeight, cDetailsHeight, scheduleHeight, evmHeight, linearHeight, bondsHeight, scoreHeight, 68);
+      const rowHeight = Math.max(nameHeight, cDetailsHeight, scheduleHeight, evmHeight, linearHeight, bondsHeight, scoreHeight, 76);
 
       // Prevent overflow, add new page with header
       if (curY + rowHeight > pageHeight - 55) {
@@ -5357,30 +5277,30 @@ export default function GroupReportGenerator({
       doc.setFont('times', 'bold');
       doc.setFontSize(12);
       doc.setTextColor(15, 23, 42);
-      let yOffsetN = curY + 18;
+      let yOffsetN = curY + 17;
       titleLines.forEach((line: string) => {
-        doc.text(line, colX.name + 6, yOffsetN);
+        doc.text(line, colX.name + 5, yOffsetN);
         yOffsetN += 15;
       });
 
       // 1.5 Render Contract Details
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
+      doc.setFontSize(10.5);
       doc.setTextColor(71, 85, 105);
-      let yOffsetC = curY + 18;
+      let yOffsetC = curY + 16;
       cDetailsLines.forEach((line: string) => {
-        doc.text(line, colX.contract_details + 6, yOffsetC);
-        yOffsetC += 15;
+        doc.text(line, colX.contract_details + 5, yOffsetC);
+        yOffsetC += 13.5;
       });
 
-      // 2. Render Schedule Audit
+      // 2. Render Schedule Audit & Contractor Monthly Plan Score
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
+      doc.setFontSize(10);
       doc.setTextColor(71, 85, 105);
-      let yOffsetS = curY + 18;
+      let yOffsetS = curY + 15;
 
-      sLine1.forEach((line: string) => { doc.text(line, colX.schedule + 6, yOffsetS); yOffsetS += 15; });
-      sLine2.forEach((line: string) => { doc.text(line, colX.schedule + 6, yOffsetS); yOffsetS += 15; });
+      sLine1.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
+      sLine2.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
       
       if (audit.scheduleStatus === 'Critical') {
         doc.setFont('times', 'bold');
@@ -5392,43 +5312,54 @@ export default function GroupReportGenerator({
         doc.setFont('times', 'bold');
         doc.setTextColor(22, 163, 74);
       }
-      sLine3.forEach((line: string) => { doc.text(line, colX.schedule + 6, yOffsetS); yOffsetS += 15; });
+      sLine3.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
+
+      doc.setFont('times', 'normal');
+      doc.setTextColor(30, 58, 138);
+      sLine4.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
+
+      doc.setFont('times', 'bold');
+      if (ctrMo && ctrMo.contractorScorePct >= 85) doc.setTextColor(22, 163, 74);
+      else if (ctrMo && ctrMo.contractorScorePct >= 65) doc.setTextColor(217, 119, 6);
+      else doc.setTextColor(220, 38, 38);
+      sLine5.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
 
       doc.setFont('times', 'normal');
       doc.setTextColor(71, 85, 105);
-      sLine4.forEach((line: string) => { doc.text(line, colX.schedule + 6, yOffsetS); yOffsetS += 15; });
+      sLine6.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
 
       // 3. Render EVM Indices
-      let yOffsetE = curY + 18;
+      let yOffsetE = curY + 16;
       doc.setFont('times', 'bold');
+      doc.setFontSize(10.5);
       doc.setTextColor(15, 23, 42);
-      evmLine1.forEach((line: string) => { doc.text(line, colX.evm + 6, yOffsetE); yOffsetE += 15; });
-      evmLine2.forEach((line: string) => { doc.text(line, colX.evm + 6, yOffsetE); yOffsetE += 15; });
+      evmLine1.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
+      evmLine2.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
 
       doc.setFont('times', 'normal');
       doc.setTextColor(audit.CPI >= 1.0 ? 22 : 220, audit.CPI >= 1.0 ? 163 : 38, audit.CPI >= 1.0 ? 74 : 38);
-      evmLine3.forEach((line: string) => { doc.text(line, colX.evm + 6, yOffsetE); yOffsetE += 15; });
+      evmLine3.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
 
       doc.setTextColor(audit.SPI >= 1.0 ? 22 : 220, audit.SPI >= 1.0 ? 163 : 38, audit.SPI >= 1.0 ? 74 : 38);
-      evmLine4.forEach((line: string) => { doc.text(line, colX.evm + 6, yOffsetE); yOffsetE += 15; });
+      evmLine4.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
 
-      // 4. Render Linear Progress
+      // 4. Render Linear Progress (km descriptions, font size aligned with splitTextToSize)
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
-      doc.setTextColor(71, 85, 105);
-      let yOffsetL = curY + 18;
-      linLine1.forEach((line: string) => { doc.text(line, colX.linear + 6, yOffsetL); yOffsetL += 15; });
-      linLine2.forEach((line: string) => { doc.text(line, colX.linear + 6, yOffsetL); yOffsetL += 15; });
-      linLine3.forEach((line: string) => { doc.text(line, colX.linear + 6, yOffsetL); yOffsetL += 15; });
-      linLine4.forEach((line: string) => { doc.text(line, colX.linear + 6, yOffsetL); yOffsetL += 15; });
-      linLine5.forEach((line: string) => { doc.text(line, colX.linear + 6, yOffsetL); yOffsetL += 15; });
+      doc.setFontSize(9.5);
+      doc.setTextColor(51, 65, 85);
+      let yOffsetL = curY + 15;
+      linLine1.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
+      linLine2.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
+      linLine3.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
+      linLine4.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
+      linLine5.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
 
       // 5. Render Guarantees, QA, RFIs & Mobilization
-      let yOffsetB = curY + 16;
+      let yOffsetB = curY + 15;
       doc.setFont('times', 'normal');
-      doc.setFontSize(10.5);
+      doc.setFontSize(10);
       doc.setTextColor(71, 85, 105);
-      grLine1.forEach((line: string) => { doc.text(line, colX.bonds_risks + 6, yOffsetB); yOffsetB += 13; });
+      grLine1.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
 
       if (audit.expiredBondsCount > 0) {
         doc.setFont('times', 'bold');
@@ -5437,21 +5368,24 @@ export default function GroupReportGenerator({
         doc.setFont('times', 'normal');
         doc.setTextColor(22, 163, 74);
       }
-      grLine2.forEach((line: string) => { doc.text(line, colX.bonds_risks + 6, yOffsetB); yOffsetB += 13; });
+      grLine2.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
 
       doc.setFont('times', 'normal');
       doc.setTextColor(71, 85, 105);
-      grLine3.forEach((line: string) => { doc.text(line, colX.bonds_risks + 6, yOffsetB); yOffsetB += 13; });
-      grLine4.forEach((line: string) => { doc.text(line, colX.bonds_risks + 6, yOffsetB); yOffsetB += 13; });
-      grLine5.forEach((line: string) => { doc.text(line, colX.bonds_risks + 6, yOffsetB); yOffsetB += 13; });
-      grLine6.forEach((line: string) => { doc.text(line, colX.bonds_risks + 6, yOffsetB); yOffsetB += 13; });
+      grLine3.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
+      grLine4.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
+      grLine5.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
+      grLine6.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
 
-      // 6. Render Compliance Score & Grade
-      let yOffsetSc = curY + 18;
+      // 6. Render Compliance Score, Weightage Points & Grade
+      let yOffsetSc = curY + 16;
       doc.setFont('times', 'bold');
-      doc.setFontSize(12);
+      doc.setFontSize(11);
       doc.setTextColor(15, 23, 42);
-      scoreLine.forEach((line: string) => { doc.text(line, colX.score_rating + 6, yOffsetSc); yOffsetSc += 15; });
+      scoreLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
+
+      doc.setTextColor(30, 58, 138);
+      wtPointsLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
 
       if (audit.complianceScore >= 85) {
         doc.setTextColor(22, 163, 74);
@@ -5462,12 +5396,12 @@ export default function GroupReportGenerator({
       } else {
         doc.setTextColor(220, 38, 38);
       }
-      gradeLine.forEach((line: string) => { doc.text(line, colX.score_rating + 6, yOffsetSc); yOffsetSc += 15; });
+      gradeLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
 
       doc.setFont('times', 'normal');
-      doc.setFontSize(12);
+      doc.setFontSize(10);
       doc.setTextColor(100, 116, 139);
-      classLine.forEach((line: string) => { doc.text(line, colX.score_rating + 6, yOffsetSc); yOffsetSc += 15; });
+      classLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
 
       curY += rowHeight;
     });
@@ -5801,7 +5735,7 @@ export default function GroupReportGenerator({
       });
     } else {
       // =========================================================================
-      // PART II: PROJECT CONTROLS & CONTRACT ADMINISTRATION SPECIALIST (5-GROUP MATRIX)
+      // PART II: PROJECT CONTROLS & CONTRACT ADMINISTRATION SPECIALIST DOSSIER
       // =========================================================================
       processedProjects.forEach((p) => {
         const audit = getAuditMetrics(p);
@@ -5820,7 +5754,7 @@ export default function GroupReportGenerator({
         doc.setFontSize(9.5);
         doc.setTextColor(255, 255, 255);
         doc.text(
-          `CONTRACTOR EVALUATION DOSSIER (6-GROUP SPECIALIST AUDIT) — ${p.name.toUpperCase()} (${spec.selectedMonth})`,
+          `CONTRACTOR EVALUATION DOSSIER (${spec.groups.length}-GROUP SPECIALIST AUDIT) — ${p.name.toUpperCase()} (${spec.selectedMonth})`,
           48,
           curY + 15
         );
@@ -5841,8 +5775,231 @@ export default function GroupReportGenerator({
         execLines.forEach((l: string) => { doc.text(l, 48, ey); ey += 10; });
         curY += execH + 8;
 
-        // 2. Group Breakdown (1-6) Table
-        const gColW = { group: 165, maxW: 55, earned: 60, deduct: 60, pct: 50, justification: 371.89 };
+        // 1B. Contractor Monthly Physical Accomplishment vs. Contractor Plan Score Box
+        const ctrComp = spec.monthlyPhysicalPlanComparison;
+        if (ctrComp) {
+          const boxH = 34;
+          if (curY + boxH > pageHeight - 55) {
+            doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+          }
+          doc.setFillColor(239, 246, 255); // soft blue
+          doc.rect(40, curY, pageWidth - 80, boxH, 'F');
+          doc.setDrawColor(147, 197, 253);
+          doc.rect(40, curY, pageWidth - 80, boxH, 'S');
+          doc.setFillColor(37, 99, 235);
+          doc.rect(40, curY, 4, boxH, 'F');
+
+          doc.setFont('times', 'bold');
+          doc.setFontSize(8.5);
+          doc.setTextColor(30, 58, 138);
+          doc.text(
+            `CONTRACTOR MONTHLY PHYSICAL ACCOMPLISHMENT VS. CONTRACTOR PLAN (${ctrComp.monthLabel})`,
+            49,
+            curY + 12
+          );
+
+          doc.setFont('times', 'normal');
+          doc.setFontSize(8);
+          doc.setTextColor(30, 41, 59);
+          const varSign = ctrComp.contractorVariance >= 0 ? '+' : '';
+          doc.text(
+            `Contractor Plan: ${ctrComp.contractorPlan.toFixed(2)} ${ctrComp.unit}   |   Actual Accomplishment: ${ctrComp.actualAccomplishment.toFixed(2)} ${ctrComp.unit}   |   Variance: ${varSign}${ctrComp.contractorVariance.toFixed(2)} ${ctrComp.unit} (${ctrComp.contractorRatioPct.toFixed(1)}% of Plan)   |   ERA Plan: ${ctrComp.eraPlan.toFixed(2)} ${ctrComp.unit} (${ctrComp.eraRatioPct.toFixed(1)}%)`,
+            49,
+            curY + 25
+          );
+
+          doc.setFont('times', 'bold');
+          doc.setFontSize(8.5);
+          if (ctrComp.contractorScorePct >= 85) doc.setTextColor(22, 163, 74);
+          else if (ctrComp.contractorScorePct >= 65) doc.setTextColor(217, 119, 6);
+          else doc.setTextColor(220, 38, 38);
+          doc.text(
+            `SCORE GIVEN: ${ctrComp.contractorScorePct.toFixed(1)}% (${ctrComp.weightedPointsEarned.toFixed(2)} / ${ctrComp.weightedPointsMax.toFixed(2)} wt pts)`,
+            pageWidth - 260,
+            curY + 12
+          );
+
+          curY += boxH + 8;
+        }
+
+        // 1C. Specific Pavement Layers Linear Progress (km Description) Table
+        const layerRows = [
+          {
+            name: 'Subgrade',
+            applicable: true,
+            mainPlan: audit.mainPlanSubgrade,
+            spurPlan: audit.spurPlanSubgrade,
+            totalPlan: audit.planSubgradeKm,
+            exec: audit.origSubgradeTotal,
+            variance: audit.sgVar,
+            ratio: audit.sgRatio,
+            desc: `${audit.origSubgradeTotal.toFixed(2)} km executed out of ${audit.planSubgradeKm.toFixed(2)} km planned (Main: ${audit.mainPlanSubgrade.toFixed(1)} km + Spur: ${audit.spurPlanSubgrade.toFixed(1)} km)`
+          },
+          {
+            name: 'Capping Layer',
+            applicable: audit.hasCappingLayer,
+            mainPlan: audit.mainPlanCapping,
+            spurPlan: audit.spurPlanCapping,
+            totalPlan: audit.planCappingKm,
+            exec: audit.origCappingTotal,
+            variance: audit.capVar,
+            ratio: audit.capRatio,
+            desc: audit.hasCappingLayer
+              ? `${audit.origCappingTotal.toFixed(2)} km executed out of ${audit.planCappingKm.toFixed(2)} km planned (Main: ${audit.mainPlanCapping.toFixed(1)} km + Spur: ${audit.spurPlanCapping.toFixed(1)} km)`
+              : 'Not Applicable in Contract Scope (No Capping Layer)'
+          },
+          {
+            name: 'Subbase',
+            applicable: true,
+            mainPlan: audit.mainPlanSubbase,
+            spurPlan: audit.spurPlanSubbase,
+            totalPlan: audit.planSubbaseKm,
+            exec: audit.origSubbaseTotal,
+            variance: audit.sbVar,
+            ratio: audit.sbRatio,
+            desc: `${audit.origSubbaseTotal.toFixed(2)} km executed out of ${audit.planSubbaseKm.toFixed(2)} km planned (Main: ${audit.mainPlanSubbase.toFixed(1)} km + Spur: ${audit.spurPlanSubbase.toFixed(1)} km)`
+          },
+          {
+            name: 'Basecourse',
+            applicable: true,
+            mainPlan: audit.mainPlanBasecourse,
+            spurPlan: audit.spurPlanBasecourse,
+            totalPlan: audit.planBasecourseKm,
+            exec: audit.origBasecourseTotal,
+            variance: audit.bcVar,
+            ratio: audit.bcRatio,
+            desc: `${audit.origBasecourseTotal.toFixed(2)} km executed out of ${audit.planBasecourseKm.toFixed(2)} km planned (Main: ${audit.mainPlanBasecourse.toFixed(1)} km + Spur: ${audit.spurPlanBasecourse.toFixed(1)} km)`
+          },
+          {
+            name: 'Asphalt Concrete',
+            applicable: true,
+            mainPlan: audit.mainPlanAsphalt,
+            spurPlan: audit.spurPlanAsphalt,
+            totalPlan: audit.planAsphaltKm,
+            exec: audit.origAsphaltTotal,
+            variance: audit.acVar,
+            ratio: audit.acRatio,
+            desc: `${audit.origAsphaltTotal.toFixed(2)} km executed out of ${audit.planAsphaltKm.toFixed(2)} km planned (Main: ${audit.mainPlanAsphalt.toFixed(1)} km + Spur: ${audit.spurPlanAsphalt.toFixed(1)} km)`
+          }
+        ];
+
+        const lColW = { layer: 95, mainP: 66, spurP: 66, totP: 70, exec: 70, varKm: 70, pct: 50, desc: 274.89 };
+        const lColX = {
+          layer: 40,
+          mainP: 40 + lColW.layer,
+          spurP: 40 + lColW.layer + lColW.mainP,
+          totP: 40 + lColW.layer + lColW.mainP + lColW.spurP,
+          exec: 40 + lColW.layer + lColW.mainP + lColW.spurP + lColW.totP,
+          varKm: 40 + lColW.layer + lColW.mainP + lColW.spurP + lColW.totP + lColW.exec,
+          pct: 40 + lColW.layer + lColW.mainP + lColW.spurP + lColW.totP + lColW.exec + lColW.varKm,
+          desc: 40 + lColW.layer + lColW.mainP + lColW.spurP + lColW.totP + lColW.exec + lColW.varKm + lColW.pct
+        };
+
+        const drawLayerHdr = (y: number) => {
+          doc.setFillColor(51, 65, 85);
+          doc.rect(40, y, pageWidth - 80, 16, 'F');
+          doc.setFont('times', 'bold');
+          doc.setFontSize(7.2);
+          doc.setTextColor(255, 255, 255);
+          doc.text('PAVEMENT LAYER', lColX.layer + 4, y + 11);
+          doc.text('MAIN (KM)', lColX.mainP + 4, y + 11);
+          doc.text('SPUR (KM)', lColX.spurP + 4, y + 11);
+          doc.text('PLAN (KM)', lColX.totP + 4, y + 11);
+          doc.text('EXEC (KM)', lColX.exec + 4, y + 11);
+          doc.text('VAR (KM)', lColX.varKm + 4, y + 11);
+          doc.text('ACHV %', lColX.pct + 4, y + 11);
+          doc.text('LAYER KM DESCRIPTION', lColX.desc + 4, y + 11);
+          return 16;
+        };
+
+        if (curY + 40 > pageHeight - 55) {
+          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+        }
+        curY += drawLayerHdr(curY);
+
+        layerRows.forEach((lr, lIdx) => {
+          doc.setFont('times', 'normal');
+          doc.setFontSize(7.5);
+          const descLines = doc.splitTextToSize(lr.desc, lColW.desc - 8);
+          const lRowH = Math.max(16, descLines.length * 9 + 6);
+          if (curY + lRowH > pageHeight - 55) {
+            doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+            curY += drawLayerHdr(curY);
+          }
+
+          doc.setFillColor(lIdx % 2 === 0 ? 248 : 255, lIdx % 2 === 0 ? 250 : 255, lIdx % 2 === 0 ? 252 : 255);
+          doc.rect(40, curY, pageWidth - 80, lRowH, 'F');
+          doc.setDrawColor(203, 213, 225);
+          doc.rect(40, curY, pageWidth - 80, lRowH, 'S');
+          doc.line(lColX.mainP, curY, lColX.mainP, curY + lRowH);
+          doc.line(lColX.spurP, curY, lColX.spurP, curY + lRowH);
+          doc.line(lColX.totP, curY, lColX.totP, curY + lRowH);
+          doc.line(lColX.exec, curY, lColX.exec, curY + lRowH);
+          doc.line(lColX.varKm, curY, lColX.varKm, curY + lRowH);
+          doc.line(lColX.pct, curY, lColX.pct, curY + lRowH);
+          doc.line(lColX.desc, curY, lColX.desc, curY + lRowH);
+
+          doc.setFont('times', 'bold');
+          doc.setFontSize(7.5);
+          doc.setTextColor(15, 23, 42);
+          doc.text(lr.name, lColX.layer + 4, curY + 11);
+
+          doc.setFont('times', 'normal');
+          doc.setTextColor(51, 65, 85);
+          if (lr.applicable) {
+            doc.text(`${lr.mainPlan.toFixed(2)} km`, lColX.mainP + 4, curY + 11);
+            doc.text(`${lr.spurPlan.toFixed(2)} km`, lColX.spurP + 4, curY + 11);
+            doc.text(`${lr.totalPlan.toFixed(2)} km`, lColX.totP + 4, curY + 11);
+            doc.setFont('times', 'bold');
+            doc.setTextColor(15, 23, 42);
+            doc.text(`${lr.exec.toFixed(2)} km`, lColX.exec + 4, curY + 11);
+            doc.setTextColor(lr.variance >= 0 ? 22 : 185, lr.variance >= 0 ? 163 : 28, lr.variance >= 0 ? 74 : 28);
+            doc.text(`${lr.variance >= 0 ? '+' : ''}${lr.variance.toFixed(2)} km`, lColX.varKm + 4, curY + 11);
+            doc.setTextColor(lr.ratio >= 80 ? 22 : lr.ratio >= 60 ? 217 : 185, lr.ratio >= 80 ? 163 : lr.ratio >= 60 ? 119 : 28, lr.ratio >= 80 ? 74 : lr.ratio >= 60 ? 6 : 28);
+            doc.text(`${lr.ratio.toFixed(1)}%`, lColX.pct + 4, curY + 11);
+          } else {
+            doc.text('N/A', lColX.mainP + 4, curY + 11);
+            doc.text('N/A', lColX.spurP + 4, curY + 11);
+            doc.text('N/A', lColX.totP + 4, curY + 11);
+            doc.text('N/A', lColX.exec + 4, curY + 11);
+            doc.text('N/A', lColX.varKm + 4, curY + 11);
+            doc.text('N/A', lColX.pct + 4, curY + 11);
+          }
+
+          doc.setFont('times', 'normal');
+          doc.setTextColor(71, 85, 105);
+          let ly = curY + 10;
+          descLines.forEach((l: string) => { doc.text(l, lColX.desc + 4, ly); ly += 9; });
+          curY += lRowH;
+        });
+
+        // Total / Mean Layer km Summary Row
+        const totLayerH = 16;
+        if (curY + totLayerH > pageHeight - 55) {
+          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+        }
+        doc.setFillColor(241, 245, 249);
+        doc.rect(40, curY, pageWidth - 80, totLayerH, 'F');
+        doc.setDrawColor(148, 163, 184);
+        doc.rect(40, curY, pageWidth - 80, totLayerH, 'S');
+        doc.setFont('times', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text('ALL LAYERS SUM', lColX.layer + 4, curY + 11);
+        doc.text(`${audit.totalPlanKm.toFixed(2)} km`, lColX.totP + 4, curY + 11);
+        doc.text(`${audit.totalExecKm.toFixed(2)} km`, lColX.exec + 4, curY + 11);
+        doc.text(`${audit.varianceKm >= 0 ? '+' : ''}${audit.varianceKm.toFixed(2)} km`, lColX.varKm + 4, curY + 11);
+        doc.text(`${audit.specificLayersRatio.toFixed(1)}%`, lColX.pct + 4, curY + 11);
+        doc.setFont('times', 'normal');
+        doc.text(
+          `Cumulative across ${audit.hasCappingLayer ? 5 : 4} active layers: ${audit.totalExecKm.toFixed(2)} km executed vs ${audit.totalPlanKm.toFixed(2)} km planned`,
+          lColX.desc + 4,
+          curY + 11
+        );
+        curY += totLayerH + 10;
+
+        // 2. Group Breakdown & Specific Criteria Weightage Score Table
+        const gColW = { group: 175, maxW: 56, earned: 66, deduct: 52, pct: 46, justification: 366.89 };
         const gColX = {
           group: 40,
           maxW: 40 + gColW.group,
@@ -5856,69 +6013,164 @@ export default function GroupReportGenerator({
           doc.setFillColor(30, 41, 59);
           doc.rect(40, y, pageWidth - 80, 18, 'F');
           doc.setFont('times', 'bold');
-          doc.setFontSize(7.5);
+          doc.setFontSize(7.2);
           doc.setTextColor(255, 255, 255);
-          doc.text('EVALUATION GROUP (1-6)', gColX.group + 4, y + 12);
-          doc.text('MAX WT', gColX.maxW + 4, y + 12);
-          doc.text('EARNED', gColX.earned + 4, y + 12);
-          doc.text('DEDUCT', gColX.deduct + 4, y + 12);
+          doc.text('GROUP & SPECIFIC CRITERION', gColX.group + 4, y + 12);
+          doc.text('WEIGHT / MAX', gColX.maxW + 3, y + 12);
+          doc.text('WT SCORE GIVEN', gColX.earned + 3, y + 12);
+          doc.text('DEDUCTED', gColX.deduct + 4, y + 12);
           doc.text('SCORE %', gColX.pct + 4, y + 12);
           doc.text('ITEMIZED DEDUCTIONS & SUPPORTING EVIDENCE / METRICS', gColX.justification + 4, y + 12);
           return 18;
         };
 
+        if (curY + 46 > pageHeight - 55) {
+          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+        }
         curY += drawSpecHdr(curY);
 
-        spec.groups.forEach((grp, gIdx) => {
+        const totalPossibleWeight = spec.finalScore.totalMaxWeight || 100;
+
+        spec.groups.forEach((grp) => {
+          // 2A. Group Subtotal / Header Row
           doc.setFont('times', 'bold');
           doc.setFontSize(8);
-          const grpTitleLines = doc.splitTextToSize(`${grp.groupNumber}. ${grp.name}`, gColW.group - 8);
+          const grpTitleLines = doc.splitTextToSize(`GROUP ${grp.groupNumber}: ${grp.name.toUpperCase()}`, gColW.group - 8);
           doc.setFont('times', 'normal');
           doc.setFontSize(7.5);
-          const subText = grp.subCriteria.map(sc => `[${sc.id} ${sc.earnedPoints.toFixed(2)}/${sc.maxPoints}] ${sc.deductionJustification}`).join(' | ');
-          const justLines = doc.splitTextToSize(subText, gColW.justification - 8);
-          const rowH = Math.max(grpTitleLines.length * 10 + 10, justLines.length * 9 + 10, 28);
+          const grpJustLines = doc.splitTextToSize(`Group Summary: ${grp.summaryFinding}`, gColW.justification - 8);
+          const grpRowH = Math.max(grpTitleLines.length * 9.5 + 8, grpJustLines.length * 9 + 8, 20);
 
-          if (curY + rowH > pageHeight - 60) {
+          if (curY + grpRowH > pageHeight - 55) {
             doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
             curY += drawSpecHdr(curY);
           }
 
-          doc.setFillColor(gIdx % 2 === 0 ? 248 : 255, gIdx % 2 === 0 ? 250 : 255, gIdx % 2 === 0 ? 252 : 255);
-          doc.rect(40, curY, pageWidth - 80, rowH, 'F');
-          doc.setDrawColor(203, 213, 225);
-          doc.rect(40, curY, pageWidth - 80, rowH, 'S');
-          doc.line(gColX.maxW, curY, gColX.maxW, curY + rowH);
-          doc.line(gColX.earned, curY, gColX.earned, curY + rowH);
-          doc.line(gColX.deduct, curY, gColX.deduct, curY + rowH);
-          doc.line(gColX.pct, curY, gColX.pct, curY + rowH);
-          doc.line(gColX.justification, curY, gColX.justification, curY + rowH);
+          doc.setFillColor(226, 232, 240); // slate-200 group subtotal strip
+          doc.rect(40, curY, pageWidth - 80, grpRowH, 'F');
+          doc.setDrawColor(148, 163, 184);
+          doc.rect(40, curY, pageWidth - 80, grpRowH, 'S');
+          doc.line(gColX.maxW, curY, gColX.maxW, curY + grpRowH);
+          doc.line(gColX.earned, curY, gColX.earned, curY + grpRowH);
+          doc.line(gColX.deduct, curY, gColX.deduct, curY + grpRowH);
+          doc.line(gColX.pct, curY, gColX.pct, curY + grpRowH);
+          doc.line(gColX.justification, curY, gColX.justification, curY + grpRowH);
 
           doc.setFont('times', 'bold');
-          doc.setFontSize(8);
+          doc.setFontSize(7.8);
           doc.setTextColor(15, 23, 42);
-          let gy = curY + 11;
-          grpTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 4, gy); gy += 10; });
+          let gy = curY + 10;
+          grpTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 4, gy); gy += 9.5; });
 
-          doc.text(`${grp.maxWeight} pts`, gColX.maxW + 6, curY + 12);
-          doc.text(`${grp.earnedPoints.toFixed(2)}`, gColX.earned + 6, curY + 12);
+          doc.text(`${grp.maxWeight.toFixed(1)}% (${grp.maxWeight.toFixed(1)}p)`, gColX.maxW + 3, curY + 11);
+          doc.setTextColor(30, 58, 138);
+          doc.text(`${grp.earnedPoints.toFixed(2)} / ${grp.maxWeight.toFixed(2)}`, gColX.earned + 3, curY + 11);
           doc.setTextColor(185, 28, 28);
-          doc.text(`-${grp.deductionPoints.toFixed(2)}`, gColX.deduct + 6, curY + 12);
+          doc.text(`-${grp.deductionPoints.toFixed(2)}`, gColX.deduct + 4, curY + 11);
           doc.setTextColor(15, 23, 42);
-          doc.text(`${grp.scorePct.toFixed(1)}%`, gColX.pct + 6, curY + 12);
+          doc.text(`${grp.scorePct.toFixed(1)}%`, gColX.pct + 4, curY + 11);
 
-          doc.setFont('times', 'normal');
-          doc.setFontSize(7.5);
-          doc.setTextColor(51, 65, 85);
-          let jy = curY + 10;
-          justLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, jy); jy += 9; });
+          doc.setFont('times', 'bold');
+          doc.setFontSize(7.3);
+          doc.setTextColor(30, 41, 59);
+          let gjy = curY + 10;
+          grpJustLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, gjy); gjy += 9; });
 
-          curY += rowH;
+          curY += grpRowH;
+
+          // 2B. Specific Sub-Criterion Rows with Explicit Weightage Score
+          grp.subCriteria.forEach((sc, scIdx) => {
+            doc.setFont('times', 'bold');
+            doc.setFontSize(7.5);
+            const scTitleLines = doc.splitTextToSize(`${sc.id}: ${sc.name}`, gColW.group - 12);
+            const evidenceStr = (sc.evidenceMetrics || [])
+              .slice(0, 3)
+              .map(em => `${em.label}: ${em.value}`)
+              .join(' | ');
+            const scDescText = evidenceStr
+              ? `${sc.deductionJustification} [Metrics: ${evidenceStr}]`
+              : sc.deductionJustification;
+            doc.setFont('times', 'normal');
+            doc.setFontSize(7.2);
+            const scJustLines = doc.splitTextToSize(scDescText, gColW.justification - 8);
+            const scRowH = Math.max(scTitleLines.length * 9 + 8, scJustLines.length * 8.5 + 8, 20);
+
+            if (curY + scRowH > pageHeight - 55) {
+              doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+              curY += drawSpecHdr(curY);
+            }
+
+            doc.setFillColor(scIdx % 2 === 0 ? 255 : 248, scIdx % 2 === 0 ? 255 : 250, scIdx % 2 === 0 ? 255 : 252);
+            doc.rect(40, curY, pageWidth - 80, scRowH, 'F');
+            doc.setDrawColor(203, 213, 225);
+            doc.rect(40, curY, pageWidth - 80, scRowH, 'S');
+            doc.line(gColX.maxW, curY, gColX.maxW, curY + scRowH);
+            doc.line(gColX.earned, curY, gColX.earned, curY + scRowH);
+            doc.line(gColX.deduct, curY, gColX.deduct, curY + scRowH);
+            doc.line(gColX.pct, curY, gColX.pct, curY + scRowH);
+            doc.line(gColX.justification, curY, gColX.justification, curY + scRowH);
+
+            doc.setFont('times', 'normal');
+            doc.setFontSize(7.4);
+            doc.setTextColor(30, 41, 59);
+            let sy = curY + 10;
+            scTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 8, sy); sy += 9; });
+
+            const scWeightPct = totalPossibleWeight > 0 ? (sc.maxPoints / totalPossibleWeight) * 100 : 0;
+            doc.setFont('times', 'normal');
+            doc.setFontSize(7.3);
+            doc.setTextColor(71, 85, 105);
+            doc.text(`${scWeightPct.toFixed(1)}% (${sc.maxPoints.toFixed(2)})`, gColX.maxW + 3, curY + 10);
+
+            doc.setFont('times', 'bold');
+            doc.setTextColor(15, 23, 42);
+            doc.text(`${sc.earnedPoints.toFixed(2)} / ${sc.maxPoints.toFixed(2)}`, gColX.earned + 3, curY + 10);
+
+            doc.setFont('times', 'normal');
+            doc.setTextColor(sc.deductionPoints > 0 ? 185 : 22, sc.deductionPoints > 0 ? 28 : 163, sc.deductionPoints > 0 ? 28 : 74);
+            doc.text(`-${sc.deductionPoints.toFixed(2)}`, gColX.deduct + 4, curY + 10);
+
+            doc.setFont('times', 'bold');
+            if (sc.scorePct >= 85) doc.setTextColor(22, 163, 74);
+            else if (sc.scorePct >= 65) doc.setTextColor(217, 119, 6);
+            else doc.setTextColor(185, 28, 28);
+            doc.text(`${sc.scorePct.toFixed(1)}%`, gColX.pct + 4, curY + 10);
+
+            doc.setFont('times', 'normal');
+            doc.setFontSize(7.1);
+            doc.setTextColor(51, 65, 85);
+            let sjy = curY + 10;
+            scJustLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, sjy); sjy += 8.5; });
+
+            curY += scRowH;
+          });
         });
+
+        // Grand Total Row on Criteria Table
+        const grandRowH = 20;
+        if (curY + grandRowH > pageHeight - 55) {
+          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+        }
+        doc.setFillColor(30, 41, 59);
+        doc.rect(40, curY, pageWidth - 80, grandRowH, 'F');
+        doc.setFont('times', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(255, 255, 255);
+        doc.text(`TOTAL WEIGHTED COMPLIANCE (${spec.groups.length} GROUPS)`, gColX.group + 4, curY + 13);
+        doc.text(`100% (${spec.finalScore.totalMaxWeight.toFixed(0)})`, gColX.maxW + 3, curY + 13);
+        doc.text(`${spec.finalScore.totalEarnedPoints.toFixed(2)} / ${spec.finalScore.totalMaxWeight.toFixed(0)}`, gColX.earned + 3, curY + 13);
+        doc.text(`-${spec.finalScore.totalDeductions.toFixed(2)}`, gColX.deduct + 4, curY + 13);
+        doc.text(`${spec.finalScore.compositeScorePct.toFixed(1)}%`, gColX.pct + 4, curY + 13);
+        doc.text(
+          `${spec.finalScore.classification}  |  Scale ${spec.finalScore.scaleValue.toFixed(2)} / 5.00`,
+          gColX.justification + 4,
+          curY + 13
+        );
+        curY += grandRowH + 4;
 
         // 3. Action Plan & 4. Final Weighted Score Footer Box
         const actSummary = spec.actionPlan.slice(0, 4).map(a => `[${a.priority} • Due ${a.deadline}] ${a.area}: ${a.requiredAction}`).join(' | ');
-        const finalText = `FINAL WEIGHTED SCORE: ${spec.finalScore.totalEarnedPoints.toFixed(2)} / 100 pts (${spec.finalScore.compositeScorePct.toFixed(1)}%) — ${spec.finalScore.classification} (Scale ${spec.finalScore.scaleValue.toFixed(2)}/5.00, Deductions: -${spec.finalScore.totalDeductions.toFixed(2)} pts) | ACTION PLAN: ${actSummary}`;
+        const finalText = `FINAL WEIGHTED SCORE: ${spec.finalScore.totalEarnedPoints.toFixed(2)} / ${spec.finalScore.totalMaxWeight.toFixed(0)} pts (${spec.finalScore.compositeScorePct.toFixed(1)}%) — ${spec.finalScore.classification} (Scale ${spec.finalScore.scaleValue.toFixed(2)}/5.00, Deductions: -${spec.finalScore.totalDeductions.toFixed(2)} pts) | ACTION PLAN: ${actSummary}`;
         doc.setFont('times', 'bold');
         doc.setFontSize(7.5);
         const finalLines = doc.splitTextToSize(finalText, pageWidth - 96);
@@ -5927,11 +6179,11 @@ export default function GroupReportGenerator({
           doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
         }
         doc.setFillColor(238, 242, 255);
-        doc.rect(40, curY + 6, pageWidth - 80, finalH, 'F');
+        doc.rect(40, curY + 4, pageWidth - 80, finalH, 'F');
         doc.setDrawColor(165, 180, 252);
-        doc.rect(40, curY + 6, pageWidth - 80, finalH, 'S');
+        doc.rect(40, curY + 4, pageWidth - 80, finalH, 'S');
         doc.setTextColor(30, 27, 75);
-        let fy = curY + 17;
+        let fy = curY + 15;
         finalLines.forEach((l: string) => { doc.text(l, 48, fy); fy += 9.5; });
         curY += finalH + 14;
       });
@@ -11669,17 +11921,21 @@ export default function GroupReportGenerator({
                   </div>
                 )}
 
-                {auditPerspective === 'contractor' && (
+                {auditPerspective === 'contractor' && (() => {
+                  const nw = normalizeContractorScoringWeights(contractorWeights);
+                  const customList = (nw.customCriteria || []).filter(c => (Number(c.weight) || 0) > 0);
+                  const totalGroupsCount = CONTRACTOR_AUDIT_GROUP_META.length + (customList.length > 0 ? 1 : 0);
+                  return (
                   <div className="bg-slate-50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 p-2.5 rounded-xl text-2xs space-y-1.5 text-slate-600 dark:text-slate-400">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 font-black uppercase text-slate-700 dark:text-zinc-200 tracking-wider text-[10px]">
-                        <span>📋 PROJECT CONTROLS &amp; CONTRACT ADMINISTRATION SPECIALIST — 6 WEIGHTED EVALUATION GROUPS</span>
+                        <span>📋 PROJECT CONTROLS &amp; CONTRACT ADMINISTRATION SPECIALIST — {totalGroupsCount} WEIGHTED EVALUATION GROUPS</span>
                       </div>
                       {isMasterAdmin && (
                         <button
                           type="button"
                           onClick={() => {
-                            setTempContractorWeights(contractorWeights);
+                            setTempContractorWeights(normalizeContractorScoringWeights(contractorWeights));
                             setTempConsultantWeights(consultantWeights);
                             setIsEditingWeightsModalOpen(true);
                           }}
@@ -11691,34 +11947,40 @@ export default function GroupReportGenerator({
                         </button>
                       )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 text-center text-[10px]">
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">20% WEIGHT (20 pts)</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">1. Schedule &amp; Progress Performance</span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-indigo-300/80 dark:border-indigo-700/60 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">15% WEIGHT (15 pts)</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">2. Earned Value Management (EVM)</span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">20% WEIGHT (20 pts)</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">3. Cost, Time Overruns &amp; Compliance</span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">15% WEIGHT (15 pts)</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">4. Resource Mobilization &amp; Risk Mgmt</span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">20% WEIGHT (20 pts)</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">5. Quality Assurance &amp; Control (QA/QC)</span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">10% WEIGHT (10 pts)</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">6. KPIs &amp; Governance</span>
-                      </div>
+                    <div className={`grid grid-cols-1 sm:grid-cols-3 ${customList.length > 0 ? 'lg:grid-cols-7' : 'lg:grid-cols-6'} gap-1.5 text-center text-[10px]`}>
+                      {CONTRACTOR_AUDIT_GROUP_META.map((item) => {
+                        const wt = Number(nw[item.key] ?? item.defaultWeight);
+                        const lbl = nw.labels?.[item.key] ?? item.defaultLabel;
+                        const desc = nw.descriptions?.[item.key] ?? item.defaultDesc;
+                        const isEvm = item.key === 'evmPerformance';
+                        return (
+                          <div
+                            key={item.key}
+                            title={desc}
+                            className={`bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border shadow-2xs ${
+                              isEvm
+                                ? 'border-indigo-300/80 dark:border-indigo-700/60'
+                                : 'border-slate-200/80 dark:border-slate-800'
+                            }`}
+                          >
+                            <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{wt}% WEIGHT ({wt} pts)</span>
+                            <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{lbl}</span>
+                          </div>
+                        );
+                      })}
+                      {customList.length > 0 && (() => {
+                        const customWt = customList.reduce((s, c) => s + (Number(c.weight) || 0), 0);
+                        return (
+                          <div className="bg-indigo-50/60 dark:bg-indigo-950/30 p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 shadow-2xs">
+                            <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{customWt}% WEIGHT ({customWt} pts)</span>
+                            <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">7. Custom Criteria ({customList.length})</span>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </div>
             )}
 
@@ -14329,6 +14591,20 @@ export default function GroupReportGenerator({
         currentUser={currentUserObj}
       />
 
+      {weightsSaveToast && (
+        <div className="fixed bottom-5 right-5 z-[60] max-w-md bg-emerald-600 text-white px-4 py-3 rounded-xl shadow-xl border border-emerald-400 flex items-start gap-2.5 text-xs">
+          <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="flex-1 font-semibold leading-snug">{weightsSaveToast}</div>
+          <button
+            type="button"
+            onClick={() => setWeightsSaveToast(null)}
+            className="text-emerald-100 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* MASTER ADMIN ONLY: Compliance & Grade Scoring Model Weight Distribution Modal */}
       {isEditingWeightsModalOpen && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50">
@@ -14400,13 +14676,12 @@ export default function GroupReportGenerator({
               {(() => {
                 const currentSum = auditPerspective === 'contractor'
                   ? (
-                      Number(tempContractorWeights.fidic || 0) +
-                      Number(tempContractorWeights.projectMgmt || 0) +
-                      Number(tempContractorWeights.evm || 0) +
-                      Number(tempContractorWeights.kpi || 0) +
-                      Number(tempContractorWeights.linear || 0) +
-                      Number(tempContractorWeights.rfi ?? 20) +
-                      Number(tempContractorWeights.resourceMobilization ?? 5) +
+                      Number(tempContractorWeights.scheduleProgress ?? 20) +
+                      Number(tempContractorWeights.evmPerformance ?? 15) +
+                      Number(tempContractorWeights.costTimeCompliance ?? 20) +
+                      Number(tempContractorWeights.resourceRisk ?? 15) +
+                      Number(tempContractorWeights.qaQc ?? 20) +
+                      Number(tempContractorWeights.kpisGovernance ?? 10) +
                       (tempContractorWeights.customCriteria || []).reduce((s, c) => s + (Number(c.weight) || 0), 0)
                     )
                   : (
@@ -14421,7 +14696,7 @@ export default function GroupReportGenerator({
 
                 const autoBalance = () => {
                   if (auditPerspective === 'contractor') {
-                    const keys = ['fidic', 'projectMgmt', 'evm', 'kpi', 'linear', 'rfi', 'resourceMobilization'] as const;
+                    const keys = ['scheduleProgress', 'evmPerformance', 'costTimeCompliance', 'resourceRisk', 'qaQc', 'kpisGovernance'] as const;
                     const customList = tempContractorWeights.customCriteria || [];
                     const items: { key?: string; customIndex?: number; val: number }[] = [];
                     keys.forEach((k) => items.push({ key: k, val: Number(tempContractorWeights[k] ?? (DEFAULT_CONTRACTOR_SCORING_WEIGHTS as any)[k] ?? 0) }));
@@ -14541,7 +14816,7 @@ export default function GroupReportGenerator({
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <h4 className="font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 text-[11px] flex items-center gap-2">
-                      <span>PROJECT CONTRACTOR EVALUATION DIMENSIONS & CRITERIA</span>
+                      <span>PROJECT CONTRACTOR EVALUATION GROUPS (ALIGNED WITH COMPLIANCE &amp; PERFORMANCE AUDIT)</span>
                     </h4>
                     <div className="flex items-center gap-2">
                       <button
@@ -14565,7 +14840,7 @@ export default function GroupReportGenerator({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setTempContractorWeights(DEFAULT_CONTRACTOR_SCORING_WEIGHTS)}
+                        onClick={() => setTempContractorWeights(normalizeContractorScoringWeights())}
                         className="text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 font-bold text-xs cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -14575,15 +14850,7 @@ export default function GroupReportGenerator({
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {[
-                      { key: 'fidic', defaultLabel: '1. FIDIC Contract Compliance', defaultDesc: 'Performance/Mobilization Guarantees & Risk notices', defaultWeight: 15 },
-                      { key: 'projectMgmt', defaultLabel: '2. Project Management (Time)', defaultDesc: 'Schedule overrun & EOT extension compliance', defaultWeight: 15 },
-                      { key: 'evm', defaultLabel: '3. EVM Metrics (CPI & SPI)', defaultDesc: 'Cost Efficiency Index (CPI) & Schedule Performance (SPI)', defaultWeight: 15 },
-                      { key: 'kpi', defaultLabel: '4. KPIs & Quality Milestones', defaultDesc: 'Key milestone completions & critical risk mitigations', defaultWeight: 15 },
-                      { key: 'linear', defaultLabel: '5. Linear Layer Physical Progress', defaultDesc: 'Earthwork, Subgrade, Subbase, Basecourse, & Asphalt pavement layers', defaultWeight: 15 },
-                      { key: 'rfi', defaultLabel: '6. Technical RFIs, Material Approvals & WIR Performance', defaultDesc: 'RFI response, material submittals & WIR inspection pass rates', defaultWeight: 20 },
-                      { key: 'resourceMobilization', defaultLabel: '7. Resource Mobilization', defaultDesc: 'Equipment, machinery & key personnel site presence', defaultWeight: 5 }
-                    ].map((item) => {
+                    {CONTRACTOR_AUDIT_GROUP_META.map((item) => {
                       const currentLabel = tempContractorWeights.labels?.[item.key] ?? item.defaultLabel;
                       const currentDesc = tempContractorWeights.descriptions?.[item.key] ?? item.defaultDesc;
                       const currentWeight = tempContractorWeights[item.key] ?? item.defaultWeight;
@@ -14892,7 +15159,7 @@ export default function GroupReportGenerator({
                 type="button"
                 onClick={() => {
                   if (auditPerspective === 'contractor') {
-                    setTempContractorWeights(DEFAULT_CONTRACTOR_SCORING_WEIGHTS);
+                    setTempContractorWeights(normalizeContractorScoringWeights());
                   } else {
                     setTempConsultantWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS);
                   }
@@ -14915,13 +15182,12 @@ export default function GroupReportGenerator({
                 {(() => {
                   const currentSum = auditPerspective === 'contractor'
                     ? (
-                        Number(tempContractorWeights.fidic || 0) +
-                        Number(tempContractorWeights.projectMgmt || 0) +
-                        Number(tempContractorWeights.evm || 0) +
-                        Number(tempContractorWeights.kpi || 0) +
-                        Number(tempContractorWeights.linear || 0) +
-                        Number(tempContractorWeights.rfi ?? 20) +
-                        Number(tempContractorWeights.resourceMobilization ?? 5) +
+                        Number(tempContractorWeights.scheduleProgress ?? 20) +
+                        Number(tempContractorWeights.evmPerformance ?? 15) +
+                        Number(tempContractorWeights.costTimeCompliance ?? 20) +
+                        Number(tempContractorWeights.resourceRisk ?? 15) +
+                        Number(tempContractorWeights.qaQc ?? 20) +
+                        Number(tempContractorWeights.kpisGovernance ?? 10) +
                         (tempContractorWeights.customCriteria || []).reduce((s, c) => s + (Number(c.weight) || 0), 0)
                       )
                     : (
@@ -14940,13 +15206,17 @@ export default function GroupReportGenerator({
                       disabled={!isValid}
                       onClick={async () => {
                         if (!isValid) return;
-                        safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(tempContractorWeights));
+                        const cleanContractor = normalizeContractorScoringWeights(tempContractorWeights);
+                        safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(cleanContractor));
                         safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(tempConsultantWeights));
-                        setContractorWeights(tempContractorWeights);
+                        setContractorWeights(cleanContractor);
                         setConsultantWeights(tempConsultantWeights);
-                        await safeSyncScoringWeights(tempContractorWeights, tempConsultantWeights, currentUserObj?.username);
+                        await safeSyncScoringWeights(cleanContractor, tempConsultantWeights, currentUserObj?.username);
                         setIsEditingWeightsModalOpen(false);
-                        alert(`✅ Master Admin Update Successful!\n\nAll criteria names, descriptions, and weight distribution for ${auditPerspective === 'contractor' ? 'Project Contractor' : 'Supervision Consultant'} scoring model have been saved to the database and applied across all reports.`);
+                        setWeightsSaveToast(
+                          `Master Admin update saved: ${auditPerspective === 'contractor' ? 'Project Contractor' : 'Supervision Consultant'} scoring model weight distribution applied across all reports.`
+                        );
+                        setTimeout(() => setWeightsSaveToast(null), 5000);
                       }}
                       className={`px-5 py-2 text-xs font-black rounded-xl transition flex items-center gap-2 cursor-pointer shadow-sm ${
                         isValid

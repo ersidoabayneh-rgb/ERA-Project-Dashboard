@@ -16,6 +16,7 @@ import {
   Scale,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   TrendingUp,
   Users
 } from 'lucide-react';
@@ -39,7 +40,8 @@ const GROUP_ICONS: Record<SpecialistGroupId, React.ReactNode> = {
   cost_time_compliance: <DollarSign className="w-4 h-4" />,
   resource_risk: <Users className="w-4 h-4" />,
   qa_qc: <ShieldCheck className="w-4 h-4" />,
-  kpis_governance: <TrendingUp className="w-4 h-4" />
+  kpis_governance: <TrendingUp className="w-4 h-4" />,
+  custom_criteria: <Sliders className="w-4 h-4" />
 };
 
 export default function SpecialistContractorAuditPanel({
@@ -56,7 +58,8 @@ export default function SpecialistContractorAuditPanel({
     cost_time_compliance: true,
     resource_risk: true,
     qa_qc: true,
-    kpis_governance: true
+    kpis_governance: true,
+    custom_criteria: true
   });
 
   const toggleGroup = (id: string) => {
@@ -372,7 +375,7 @@ export default function SpecialistContractorAuditPanel({
               Contractor Compliance &amp; Performance Audit — {audit.projectName}
             </h3>
             <p className="text-xs text-indigo-200/85">
-              Contractor: <strong className="text-white">{audit.contractorName}</strong> &bull; 6-Group Weighted Evaluation Framework (20% Schedule, 15% Earned Value Management, 20% Cost/Time/Compliance, 15% Resources/Risk, 20% QA/QC, 10% KPIs/Governance)
+              Contractor: <strong className="text-white">{audit.contractorName}</strong> &bull; {audit.groups.length}-Group Weighted Evaluation Framework ({audit.groups.map(g => `${g.maxWeight}% ${g.name.split(' ')[0]}`).join(', ')})
             </p>
           </div>
 

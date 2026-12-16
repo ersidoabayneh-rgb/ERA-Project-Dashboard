@@ -60,6 +60,9 @@ export interface ProgressKpiCalculationResult {
   monthlyVariance: number;          // actualMonth - eraMonth
   monthlySpi: number;               // actualMonth / eraMonth
   monthlyPp1Score: number;          // min(100, max(0, monthlyPerformanceRatio))
+  contractorMonthlyRatioPct?: number; // ((actualMonth / contractorMonthPlan) * 100)
+  contractorMonthlyScorePct?: number; // min(100, max(0, contractorMonthlyRatioPct))
+  contractorMonthlyVariance?: number; // actualMonth - contractorMonthPlan
   monthlyFormulaExplanation: string;
 
   // Cumulative To-Date (% of Actual Divided by Plan)
@@ -454,6 +457,9 @@ export function calculateProgressKpiScores(
           : typeof histItem.contractorMonth === 'number'
             ? histItem.contractorMonth
             : 0;
+      if (typeof histItem.contractorMonth === 'number' && Number.isFinite(histItem.contractorMonth)) {
+        contractorMonthPlan = round2(histItem.contractorMonth);
+      }
       actualMonthAccomplishment = typeof histItem.actualMonth === 'number' ? histItem.actualMonth : 0;
       eraTodatePlan =
         typeof histItem.eraTodate === 'number'
@@ -478,6 +484,9 @@ export function calculateProgressKpiScores(
 
       if (project.progressPlan) {
         eraMonthPlan = project.progressPlan.era?.month ?? 0;
+        if (typeof project.progressPlan.contractor?.month === 'number' && Number.isFinite(project.progressPlan.contractor.month)) {
+          contractorMonthPlan = round2(project.progressPlan.contractor.month);
+        }
         actualMonthAccomplishment = project.progressPlan.actual?.month ?? 0;
         eraTodatePlan = project.progressPlan.era?.todate ?? 0;
         actualTodateAccomplishment = project.progressPlan.actual?.todate ?? 0;
@@ -509,9 +518,15 @@ export function calculateProgressKpiScores(
           const prevAct = typeof prev.actual === 'number' ? prev.actual : parseFloat(String(prev.actual || 0));
           eraMonthPlan = Math.max(0, eraTodatePlan - prevPlan);
           actualMonthAccomplishment = Math.max(0, actualTodateAccomplishment - prevAct);
+          if (contractorMonthPlan === undefined && (rev > 0 || orig > 0)) {
+            contractorMonthPlan = rev > 0 ? Math.max(0, rev - prevRev) : eraMonthPlan;
+          }
         } else {
           eraMonthPlan = eraTodatePlan;
           actualMonthAccomplishment = actualTodateAccomplishment;
+          if (contractorMonthPlan === undefined && (rev > 0 || orig > 0)) {
+            contractorMonthPlan = rev > 0 ? rev : eraMonthPlan;
+          }
         }
         source = `Monthly Cumulative S-Curve Baseline (${monthKey})`;
       } else {
@@ -533,10 +548,18 @@ export function calculateProgressKpiScores(
     }
   }
 
+  // Fallback for contractorMonthPlan if EFY contractor cell was blank but current status report has contractor.month
+  if (contractorMonthPlan === undefined && typeof project.progressPlan?.contractor?.month === 'number' && project.progressPlan.contractor.month > 0) {
+    contractorMonthPlan = round2(project.progressPlan.contractor.month);
+  }
+
   // Ensure non-negative numbers (keep 3-decimal Km precision when using Daily Km)
   const decimals = unit === 'Km' ? 3 : 2;
   const fixVal = (v: number) => Math.max(0, Number(v.toFixed(decimals)));
   eraMonthPlan = fixVal(eraMonthPlan);
+  if (contractorMonthPlan !== undefined) {
+    contractorMonthPlan = fixVal(contractorMonthPlan);
+  }
   actualMonthAccomplishment = fixVal(actualMonthAccomplishment);
   eraTodatePlan = fixVal(eraTodatePlan);
   actualTodateAccomplishment = fixVal(actualTodateAccomplishment);
@@ -551,6 +574,16 @@ export function calculateProgressKpiScores(
   const monthlyVariance = Number((actualMonthAccomplishment - eraMonthPlan).toFixed(decimals));
   const monthlySpi = eraMonthPlan > 0 ? Number((actualMonthAccomplishment / eraMonthPlan).toFixed(3)) : 1.0;
   const monthlyPp1Score = Number(Math.min(100, Math.max(0, monthlyPerformanceRatio)).toFixed(2));
+
+  const effectiveCtrPlan = contractorMonthPlan !== undefined && contractorMonthPlan > 0 ? contractorMonthPlan : eraMonthPlan;
+  const contractorMonthlyRatioPct =
+    effectiveCtrPlan > 0
+      ? Number(((actualMonthAccomplishment / effectiveCtrPlan) * 100).toFixed(2))
+      : actualMonthAccomplishment > 0
+        ? 100
+        : 0;
+  const contractorMonthlyScorePct = Number(Math.min(100, Math.max(0, contractorMonthlyRatioPct)).toFixed(2));
+  const contractorMonthlyVariance = Number((actualMonthAccomplishment - effectiveCtrPlan).toFixed(decimals));
 
   const cumulativePerformanceRatio =
     eraTodatePlan > 0
@@ -644,12 +677,15 @@ export function calculateProgressKpiScores(
     unit,
     calculationBasis: preferredBasis,
     eraMonthPlan,
-    contractorMonthPlan,
+    contractorMonthPlan: contractorMonthPlan !== undefined ? contractorMonthPlan : eraMonthPlan,
     actualMonthAccomplishment,
     monthlyPerformanceRatio,
     monthlyVariance,
     monthlySpi,
     monthlyPp1Score,
+    contractorMonthlyRatioPct,
+    contractorMonthlyScorePct,
+    contractorMonthlyVariance,
     monthlyFormulaExplanation,
     eraTodatePlan,
     actualTodateAccomplishment,

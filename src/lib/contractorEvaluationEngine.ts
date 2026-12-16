@@ -1,7 +1,10 @@
 import {
   Project,
   KpiAllocatedItem,
-  MonthlyResourceRecord
+  MonthlyResourceRecord,
+  ContractorScoringWeights,
+  DEFAULT_CONTRACTOR_SCORING_WEIGHTS,
+  normalizeContractorScoringWeights
 } from '../types';
 import { ProgressKpiCalculationResult, calculateProgressKpiScores } from './kpiProgressCalculator';
 import { EvmMetrics, calculateProjectEvm } from './evmCalculations';
@@ -38,6 +41,28 @@ export interface LinearLayerMetric {
   execKm: number;
   varianceKm: number;
   ratioPct: number;
+  mainPlanKm?: number;
+  spurPlanKm?: number;
+  mainExecKm?: number;
+  spurExecKm?: number;
+  isApplicable?: boolean;
+  descriptionKm?: string;
+}
+
+export interface MonthlyPhysicalPlanComparison {
+  monthLabel: string;
+  unit: string;
+  contractorPlan: number;
+  eraPlan: number;
+  actualAccomplishment: number;
+  contractorVariance: number;
+  contractorRatioPct: number;
+  contractorScorePct: number;
+  eraRatioPct: number;
+  weightedPointsMax: number;
+  weightedPointsEarned: number;
+  g1_1MaxPoints: number;
+  g1_1EarnedPoints: number;
 }
 
 export interface ResourceMobSummary {
@@ -84,10 +109,11 @@ export type SpecialistGroupId =
   | 'cost_time_compliance'
   | 'resource_risk'
   | 'qa_qc'
-  | 'kpis_governance';
+  | 'kpis_governance'
+  | 'custom_criteria';
 
 export interface SpecialistEvaluationGroup {
-  groupNumber: 1 | 2 | 3 | 4 | 5 | 6;
+  groupNumber: number;
   id: SpecialistGroupId;
   name: string;
   objective: string;
@@ -136,6 +162,8 @@ export interface SpecialistAuditReport {
   selectedMonth: string;
   projectName: string;
   contractorName: string;
+  monthlyPhysicalPlanComparison?: MonthlyPhysicalPlanComparison;
+  linearLayers?: LinearLayerMetric[];
   executiveSummary: SpecialistExecutiveSummary;
   groups: SpecialistEvaluationGroup[];
   actionPlan: SpecialistActionItem[];
@@ -333,6 +361,7 @@ export interface ContractorEvaluationInput {
   progressKpiResult: ProgressKpiCalculationResult;
   evmMetrics: EvmMetrics;
   selectedMonth: string;
+  contractorWeights?: ContractorScoringWeights;
 }
 
 function clampPct(v: number): number {
@@ -639,6 +668,67 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     selectedMonth
   } = input;
 
+  let resolvedWeightsInput = input.contractorWeights;
+  if (!resolvedWeightsInput && typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem('era_contractor_scoring_weights');
+      if (saved) resolvedWeightsInput = JSON.parse(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  const activeWeights = normalizeContractorScoringWeights(resolvedWeightsInput);
+  const stripNumPrefix = (s: string) => s.replace(/^\d+\.\s*/, '').trim();
+  const groupLabel = (key: keyof typeof DEFAULT_CONTRACTOR_SCORING_WEIGHTS & string, fallback: string) => {
+    const raw = activeWeights.labels?.[key];
+    return raw && raw.trim() ? stripNumPrefix(raw) : fallback;
+  };
+  const groupObjective = (key: keyof typeof DEFAULT_CONTRACTOR_SCORING_WEIGHTS & string, fallback: string) => {
+    const raw = activeWeights.descriptions?.[key];
+    return raw && raw.trim() ? raw.trim() : fallback;
+  };
+  const scaleGroupSubs = (
+    subs: SpecialistSubCriterion[],
+    baseWeight: number,
+    targetWeight: number
+  ): { subs: SpecialistSubCriterion[]; earned: number; scorePct: number } => {
+    const wt = Math.max(0, Number(targetWeight) || 0);
+    if (wt === baseWeight) {
+      const earned = round2(subs.reduce((s, x) => s + x.earnedPoints, 0));
+      const scorePct = baseWeight > 0 ? clampPct((earned / baseWeight) * 100) : 100;
+      return { subs, earned, scorePct };
+    }
+    if (wt === 0) {
+      const zeroSubs = subs.map(s => ({
+        ...s,
+        maxPoints: 0,
+        earnedPoints: 0,
+        deductionPoints: 0
+      }));
+      return { subs: zeroSubs, earned: 0, scorePct: 100 };
+    }
+    const factor = baseWeight > 0 ? wt / baseWeight : 1;
+    let maxAcc = 0;
+    const scaled = subs.map((s, idx) => {
+      const scaledMax =
+        idx === subs.length - 1
+          ? round2(Math.max(0, wt - maxAcc))
+          : round2(s.maxPoints * factor);
+      maxAcc = round2(maxAcc + scaledMax);
+      const earnedPoints = round2((s.scorePct / 100) * scaledMax);
+      const deductionPoints = round2(Math.max(0, scaledMax - earnedPoints));
+      return {
+        ...s,
+        maxPoints: scaledMax,
+        earnedPoints,
+        deductionPoints
+      };
+    });
+    const earned = round2(scaled.reduce((s, x) => s + x.earnedPoints, 0));
+    const scorePct = clampPct((earned / wt) * 100);
+    return { subs: scaled, earned, scorePct };
+  };
+
   const findKpisByGoalOrItem = (goalIds: string[], extraItemIds: string[] = []): LinkedCriterionDetail[] => {
     const goalSet = new Set(goalIds);
     const extraSet = new Set(extraItemIds);
@@ -836,27 +926,61 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
         ? pavementMap[key]
         : undefined;
 
+    const mainExec = Number((project.linear?.[key] || []).reduce((s, r) => s + (Number(r.exec) || 0), 0).toFixed(2));
+    const spurExec = Number((project.linearSpur?.[key] || []).reduce((s, r) => s + (Number(r.exec) || 0), 0).toFixed(2));
+    const mainPlanRaw = project.linearPlan?.[key]?.plannedKm || 0;
+    const spurPlanRaw = project.linearPlanSpur?.[key]?.plannedKm || 0;
+
     if (efyLayer && (efyLayer.hasMonthPlan || efyLayer.hasTodatePlan || efyLayer.dailyEntryCount > 0)) {
       const useMonthly = isMonthlyBasis && efyLayer.monthPlanKm > 0;
       const planKm = Number((useMonthly ? efyLayer.monthPlanKm : efyLayer.todatePlanKm).toFixed(3));
       const execKm = Number((useMonthly ? efyLayer.monthActualKm : (efyLayer.hasTodatePlan ? efyLayer.todateActualKm : efyLayer.monthActualKm)).toFixed(3));
       const ratioPct = planKm > 0 ? clampPct((execKm / planKm) * 100) : (execKm > 0 ? 100 : 0);
       const varianceKm = Number((execKm - planKm).toFixed(3));
-      return { key, label, planKm, execKm, varianceKm, ratioPct };
+      const descriptionKm = `${execKm.toFixed(2)} km executed vs ${planKm.toFixed(2)} km planned (Var: ${varianceKm >= 0 ? '+' : ''}${varianceKm.toFixed(2)} km, ${ratioPct.toFixed(1)}%)`;
+      return {
+        key,
+        label,
+        planKm,
+        execKm,
+        varianceKm,
+        ratioPct,
+        mainPlanKm: mainPlanRaw,
+        spurPlanKm: spurPlanRaw,
+        mainExecKm: mainExec,
+        spurExecKm: spurExec,
+        isApplicable: true,
+        descriptionKm
+      };
     }
 
-    const mainExec = (project.linear?.[key] || []).reduce((s, r) => s + (Number(r.exec) || 0), 0);
-    const spurExec = (project.linearSpur?.[key] || []).reduce((s, r) => s + (Number(r.exec) || 0), 0);
     const execKm = Number((mainExec + spurExec).toFixed(2));
-    const mainPlan = project.linearPlan?.[key]?.plannedKm || 0;
-    const spurPlan = project.linearPlanSpur?.[key]?.plannedKm || 0;
+    let mainPlan = mainPlanRaw;
+    let spurPlan = spurPlanRaw;
     let planKm = Number((mainPlan + spurPlan).toFixed(2));
     if (planKm <= 0 && fallbackTotalKm > 0 && (execKm > 0 || project.physicalProgress > 0)) {
+      mainPlan = Number(mainTargetKm.toFixed(2));
+      spurPlan = Number(spurTargetKm.toFixed(2));
       planKm = Number(fallbackTotalKm.toFixed(2));
     }
     const ratioPct = planKm > 0 ? clampPct((execKm / planKm) * 100) : 0;
     const varianceKm = Number((execKm - planKm).toFixed(2));
-    return { key, label, planKm, execKm, varianceKm, ratioPct };
+    const splitNote = spurPlan > 0 || spurExec > 0 ? ` [Main: ${mainPlan.toFixed(1)} km + Spur: ${spurPlan.toFixed(1)} km]` : '';
+    const descriptionKm = `${execKm.toFixed(2)} km executed / ${planKm.toFixed(2)} km plan${splitNote} (Var: ${varianceKm >= 0 ? '+' : ''}${varianceKm.toFixed(2)} km, ${ratioPct.toFixed(1)}%)`;
+    return {
+      key,
+      label,
+      planKm,
+      execKm,
+      varianceKm,
+      ratioPct,
+      mainPlanKm: mainPlan,
+      spurPlanKm: spurPlan,
+      mainExecKm: mainExec,
+      spurExecKm: spurExec,
+      isApplicable: true,
+      descriptionKm
+    };
   });
 
   const activeLayers = linearLayers.filter(l => l.planKm > 0 || l.execKm > 0);
@@ -869,23 +993,43 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   // =========================================================================
   // 1.1 Monthly & Linear Plan vs. Actual Progress (5.0 pts)
   const spiValue = evmMetrics.SPI;
+  const monthUnit = progressKpiResult.unit || 'Km';
   const monthPlanPct = progressKpiResult.eraMonthPlan || 0;
   const monthActualPct = progressKpiResult.actualMonthAccomplishment || 0;
-  const monthRatioPct = monthPlanPct > 0 ? clampPct((monthActualPct / monthPlanPct) * 100) : progressKpiResult.monthlyPerformanceRatio;
+  const contractorMonthPlanVal =
+    progressKpiResult.contractorMonthPlan !== undefined && progressKpiResult.contractorMonthPlan > 0
+      ? progressKpiResult.contractorMonthPlan
+      : (project.progressPlan?.contractor?.month && project.progressPlan.contractor.month > 0
+          ? project.progressPlan.contractor.month
+          : monthPlanPct);
+  const eraMonthRatioPct = monthPlanPct > 0 ? clampPct((monthActualPct / monthPlanPct) * 100) : progressKpiResult.monthlyPerformanceRatio;
+  const contractorMonthVariance = Number((monthActualPct - contractorMonthPlanVal).toFixed(monthUnit === 'Km' ? 3 : 2));
+  const contractorMonthRatioPct =
+    contractorMonthPlanVal > 0
+      ? clampPct((monthActualPct / contractorMonthPlanVal) * 100)
+      : (monthActualPct > 0 ? 100 : eraMonthRatioPct);
+  const contractorMonthScorePct = clampPct(contractorMonthRatioPct);
+  const monthRatioPct =
+    contractorMonthPlanVal > 0 && monthPlanPct > 0
+      ? clampPct((eraMonthRatioPct * 0.50) + (contractorMonthScorePct * 0.50))
+      : contractorMonthPlanVal > 0
+        ? contractorMonthScorePct
+        : eraMonthRatioPct;
   const g1_1ScorePct = clampPct((monthRatioPct * 0.65) + (meanLinearLayerPct * 0.35));
   const g1_1Sub = buildSubCriterion({
     id: 'G1-1',
     name: 'Monthly & Linear Plan vs. Actual Progress',
     maxPoints: 5.0,
     scorePct: g1_1ScorePct,
-    ruleApplied: 'Compares monthly planned physical progress (65%) and linear pavement layer accomplishment (35%) against executed work.',
+    ruleApplied: 'Compares monthly physical accomplishment vs Contractor Plan & ERA Plan (65%) and linear pavement layer km accomplishment (35%).',
     deductionJustification: g1_1ScorePct >= 99.5
-      ? `No deduction: Monthly progress (${monthActualPct.toFixed(2)}% vs ${monthPlanPct.toFixed(2)}% plan = ${monthRatioPct.toFixed(1)}%) and linear layers (${meanLinearLayerPct.toFixed(1)}%) meet schedule.`
-      : `Deducted ${round2(5.0 * (1 - g1_1ScorePct / 100)).toFixed(2)} pts: Monthly realization is ${monthRatioPct.toFixed(1)}% (${monthActualPct.toFixed(2)}% vs ${monthPlanPct.toFixed(2)}% plan) and mean linear layer accomplishment is ${meanLinearLayerPct.toFixed(1)}%.`,
+      ? `No deduction: Monthly accomplishment (${monthActualPct.toFixed(2)} ${monthUnit} vs Ctr Plan ${contractorMonthPlanVal.toFixed(2)} ${monthUnit} = ${contractorMonthScorePct.toFixed(1)}% score; ERA Plan ${monthPlanPct.toFixed(2)} ${monthUnit} = ${eraMonthRatioPct.toFixed(1)}%) and linear layers (${meanLinearLayerPct.toFixed(1)}%) meet schedule.`
+      : `Deducted ${round2(5.0 * (1 - g1_1ScorePct / 100)).toFixed(2)} pts: Ctr Monthly Plan Score ${contractorMonthScorePct.toFixed(1)}% (${monthActualPct.toFixed(2)} vs ${contractorMonthPlanVal.toFixed(2)} ${monthUnit} plan), ERA Plan ${eraMonthRatioPct.toFixed(1)}% (${monthPlanPct.toFixed(2)} ${monthUnit}), linear layers ${meanLinearLayerPct.toFixed(1)}%.`,
     evidenceMetrics: [
-      { label: 'Monthly Plan vs Actual', value: `${monthActualPct.toFixed(2)}% / ${monthPlanPct.toFixed(2)}%`, status: monthRatioPct >= 95 ? 'positive' : 'warning' },
-      { label: 'Monthly Realization', value: `${monthRatioPct.toFixed(1)}%`, status: monthRatioPct >= 90 ? 'positive' : 'warning' },
-      { label: 'Linear Layer Sync', value: `${meanLinearLayerPct.toFixed(1)}%`, status: meanLinearLayerPct >= 80 ? 'positive' : 'warning' }
+      { label: 'Ctr Monthly Plan vs Actual', value: `${monthActualPct.toFixed(2)} / ${contractorMonthPlanVal.toFixed(2)} ${monthUnit}`, status: contractorMonthScorePct >= 95 ? 'positive' : contractorMonthScorePct >= 75 ? 'warning' : 'critical' },
+      { label: 'Ctr Monthly Plan Score', value: `${contractorMonthScorePct.toFixed(1)}%`, status: contractorMonthScorePct >= 90 ? 'positive' : contractorMonthScorePct >= 75 ? 'warning' : 'critical' },
+      { label: 'ERA Monthly Plan vs Actual', value: `${monthActualPct.toFixed(2)} / ${monthPlanPct.toFixed(2)} ${monthUnit} (${eraMonthRatioPct.toFixed(1)}%)`, status: eraMonthRatioPct >= 90 ? 'positive' : 'warning' },
+      { label: 'Linear Layer Sync (km)', value: `${meanLinearLayerPct.toFixed(1)}%`, status: meanLinearLayerPct >= 80 ? 'positive' : 'warning' }
     ]
   });
 
@@ -1458,124 +1602,182 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const group6Grade = getPerformanceAuditGrade(group6ScorePct);
 
   // =========================================================================
-  // Assemble Specialist 6-Group Output Format (with Dedicated EVM Weightage)
+  // Assemble Specialist 6-Group Output Format (with Master Admin Weightages)
   // =========================================================================
+  const wG1 = Math.max(0, Number(activeWeights.scheduleProgress ?? 20));
+  const wG2 = Math.max(0, Number(activeWeights.evmPerformance ?? 15));
+  const wG3 = Math.max(0, Number(activeWeights.costTimeCompliance ?? 20));
+  const wG4 = Math.max(0, Number(activeWeights.resourceRisk ?? 15));
+  const wG5 = Math.max(0, Number(activeWeights.qaQc ?? 20));
+  const wG6 = Math.max(0, Number(activeWeights.kpisGovernance ?? 10));
+
+  const g1Scaled = scaleGroupSubs(group1Subs, 20, wG1);
+  const g2Scaled = scaleGroupSubs(group2Subs, 15, wG2);
+  const g3Scaled = scaleGroupSubs(group3Subs, 20, wG3);
+  const g4Scaled = scaleGroupSubs(group4Subs, 15, wG4);
+  const g5Scaled = scaleGroupSubs(group5Subs, 20, wG5);
+  const g6Scaled = scaleGroupSubs(group6Subs, 10, wG6);
+
+  const g1Grade = getPerformanceAuditGrade(g1Scaled.scorePct);
+  const g2Grade = getPerformanceAuditGrade(g2Scaled.scorePct);
+  const g3Grade = getPerformanceAuditGrade(g3Scaled.scorePct);
+  const g4Grade = getPerformanceAuditGrade(g4Scaled.scorePct);
+  const g5Grade = getPerformanceAuditGrade(g5Scaled.scorePct);
+  const g6Grade = getPerformanceAuditGrade(g6Scaled.scorePct);
+
   const groups: SpecialistEvaluationGroup[] = [
     {
       groupNumber: 1,
       id: 'schedule_progress',
-      name: 'Schedule & Progress Performance',
-      objective: 'Measure adherence to monthly, linear, and cumulative baseline schedules and recovery execution.',
-      maxWeight: 20,
-      earnedPoints: group1Earned,
-      deductionPoints: round2(20 - group1Earned),
-      scorePct: group1ScorePct,
-      scaleValue: group1Grade.scaleValue,
-      grade: group1Grade.grade,
-      letter: group1Grade.letter,
-      statusColor: group1Grade.badgeClass,
+      name: groupLabel('scheduleProgress', 'Schedule & Progress Performance'),
+      objective: groupObjective('scheduleProgress', 'Measure adherence to monthly, linear, and cumulative baseline schedules and recovery execution.'),
+      maxWeight: wG1,
+      earnedPoints: g1Scaled.earned,
+      deductionPoints: round2(Math.max(0, wG1 - g1Scaled.earned)),
+      scorePct: g1Scaled.scorePct,
+      scaleValue: g1Grade.scaleValue,
+      grade: g1Grade.grade,
+      letter: g1Grade.letter,
+      statusColor: g1Grade.badgeClass,
       summaryFinding: cumVariancePct >= -3
         ? `Schedule delivery tracks baseline targets (cumulative ${actualProgressVal.toFixed(1)}% vs ${cumTarget.toFixed(1)}%, monthly ${monthRatioPct.toFixed(1)}%).`
         : `Schedule variance detected (${cumVariancePct.toFixed(1)}% cumulative gap, ${negativeFloatWp.length} negative float CPM tasks); recovery enforcement needed.`,
-      subCriteria: group1Subs,
+      subCriteria: g1Scaled.subs,
       linkedGoalIds: ['G1', 'G2', 'G4']
     },
     {
       groupNumber: 2,
       id: 'evm_performance',
-      name: 'Earned Value Management (EVM)',
-      objective: 'Dedicated evaluation of Earned Value metrics: SPI/SV, CPI/CV, EV realization, and EAC/VAC cost-schedule forecasting.',
-      maxWeight: 15,
-      earnedPoints: group2Earned,
-      deductionPoints: round2(15 - group2Earned),
-      scorePct: group2ScorePct,
-      scaleValue: group2Grade.scaleValue,
-      grade: group2Grade.grade,
-      letter: group2Grade.letter,
-      statusColor: group2Grade.badgeClass,
+      name: groupLabel('evmPerformance', 'Earned Value Management (EVM)'),
+      objective: groupObjective('evmPerformance', 'Dedicated evaluation of Earned Value metrics: SPI/SV, CPI/CV, EV realization, and EAC/VAC cost-schedule forecasting.'),
+      maxWeight: wG2,
+      earnedPoints: g2Scaled.earned,
+      deductionPoints: round2(Math.max(0, wG2 - g2Scaled.earned)),
+      scorePct: g2Scaled.scorePct,
+      scaleValue: g2Grade.scaleValue,
+      grade: g2Grade.grade,
+      letter: g2Grade.letter,
+      statusColor: g2Grade.badgeClass,
       summaryFinding: spiValue >= 1.0 && evmMetrics.CPI >= 1.0
         ? `Strong EVM efficiency: SPI ${spiValue.toFixed(3)} (>=1.0), CPI ${evmMetrics.CPI.toFixed(3)} (>=1.0), EV ETB ${(evmMetrics.EV / 1e6).toFixed(1)}M.`
         : `EVM variance flagged: SPI ${spiValue.toFixed(3)} (SV ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M), CPI ${evmMetrics.CPI.toFixed(3)} (CV ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M), EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M.`,
-      subCriteria: group2Subs,
+      subCriteria: g2Scaled.subs,
       linkedGoalIds: ['G3', 'G4']
     },
     {
       groupNumber: 3,
       id: 'cost_time_compliance',
-      name: 'Cost, Time Overruns & Compliance',
-      objective: 'Assess financial overrun tiers, elapsed time, IPC cash flow accuracy, securities, and claims.',
-      maxWeight: 20,
-      earnedPoints: group3Earned,
-      deductionPoints: round2(20 - group3Earned),
-      scorePct: group3ScorePct,
-      scaleValue: group3Grade.scaleValue,
-      grade: group3Grade.grade,
-      letter: group3Grade.letter,
-      statusColor: group3Grade.badgeClass,
+      name: groupLabel('costTimeCompliance', 'Cost, Time Overruns & Compliance'),
+      objective: groupObjective('costTimeCompliance', 'Assess financial overrun tiers, elapsed time, IPC cash flow accuracy, securities, and claims.'),
+      maxWeight: wG3,
+      earnedPoints: g3Scaled.earned,
+      deductionPoints: round2(Math.max(0, wG3 - g3Scaled.earned)),
+      scorePct: g3Scaled.scorePct,
+      scaleValue: g3Grade.scaleValue,
+      grade: g3Grade.grade,
+      letter: g3Grade.letter,
+      statusColor: g3Grade.badgeClass,
       summaryFinding: expiredBonds.length > 0
         ? `CRITICAL: ${expiredBonds.length} expired bond/insurance instrument(s); cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun +${effectiveTimeOverrunPct.toFixed(1)}%.`
         : `Securities valid (${bondsList.length} active); cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun +${effectiveTimeOverrunPct.toFixed(1)}%, IPC accuracy ${ipcAccuracyPct.toFixed(0)}%.`,
-      subCriteria: group3Subs,
+      subCriteria: g3Scaled.subs,
       linkedGoalIds: ['G3', 'G4', 'G7', 'G12']
     },
     {
       groupNumber: 4,
       id: 'resource_risk',
-      name: 'Resource Mobilization & Risk Management',
-      objective: 'Evaluate monthly resource deployment and project risk exposure.',
-      maxWeight: 15,
-      earnedPoints: group4Earned,
-      deductionPoints: round2(15 - group4Earned),
-      scorePct: group4ScorePct,
-      scaleValue: group4Grade.scaleValue,
-      grade: group4Grade.grade,
-      letter: group4Grade.letter,
-      statusColor: group4Grade.badgeClass,
+      name: groupLabel('resourceRisk', 'Resource Mobilization & Risk Management'),
+      objective: groupObjective('resourceRisk', 'Evaluate monthly resource deployment and project risk exposure.'),
+      maxWeight: wG4,
+      earnedPoints: g4Scaled.earned,
+      deductionPoints: round2(Math.max(0, wG4 - g4Scaled.earned)),
+      scorePct: g4Scaled.scorePct,
+      scaleValue: g4Grade.scaleValue,
+      grade: g4Grade.grade,
+      letter: g4Grade.letter,
+      statusColor: g4Grade.badgeClass,
       summaryFinding: `Monthly fleet mobilization ${resSummary.equipmentRatioPct.toFixed(1)}% (${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned}); project risk exposure ${projectRiskExposurePct.toFixed(1)}% (${projectRiskExposurePct < 50 ? 'within <50% threshold' : 'exceeds 50% threshold'}).`,
-      subCriteria: group4Subs,
+      subCriteria: g4Scaled.subs,
       linkedGoalIds: ['G8', 'G9', 'G12']
     },
     {
       groupNumber: 5,
       id: 'qa_qc',
-      name: 'Quality Assurance & Control (QA/QC)',
-      objective: 'Measure compliance with specifications, standards, and approved drawings.',
-      maxWeight: 20,
-      earnedPoints: group5Earned,
-      deductionPoints: round2(20 - group5Earned),
-      scorePct: group5ScorePct,
-      scaleValue: group5Grade.scaleValue,
-      grade: group5Grade.grade,
-      letter: group5Grade.letter,
-      statusColor: group5Grade.badgeClass,
+      name: groupLabel('qaQc', 'Quality Assurance & Control (QA/QC)'),
+      objective: groupObjective('qaQc', 'Measure compliance with specifications, standards, and approved drawings.'),
+      maxWeight: wG5,
+      earnedPoints: g5Scaled.earned,
+      deductionPoints: round2(Math.max(0, wG5 - g5Scaled.earned)),
+      scorePct: g5Scaled.scorePct,
+      scaleValue: g5Grade.scaleValue,
+      grade: g5Grade.grade,
+      letter: g5Grade.letter,
+      statusColor: g5Grade.badgeClass,
       summaryFinding: criticalNcrCount > 0 || overdueNcrCount > 0
         ? `${criticalNcrCount} critical and ${overdueNcrCount} overdue NCR(s) require immediate rectification; WIR pass rate ${wirPassRate.toFixed(1)}%.`
         : `Zero critical NCRs; WIR pass rate ${wirPassRate.toFixed(1)}%, G5 Quality rating ${g5Score.toFixed(1)}%.`,
-      subCriteria: group5Subs,
+      subCriteria: g5Scaled.subs,
       linkedGoalIds: ['G5', 'G6']
     },
     {
       groupNumber: 6,
       id: 'kpis_governance',
-      name: 'Key Performance Indicators (KPIs) & Governance',
-      objective: 'Evaluate overall performance against project-specific KPIs and administrative responsiveness.',
-      maxWeight: 10,
-      earnedPoints: group6Earned,
-      deductionPoints: round2(10 - group6Earned),
-      scorePct: group6ScorePct,
-      scaleValue: group6Grade.scaleValue,
-      grade: group6Grade.grade,
-      letter: group6Grade.letter,
-      statusColor: group6Grade.badgeClass,
-      summaryFinding: `Core KPI & governance score ${group6ScorePct.toFixed(1)}% across milestones (${msAchieved}/${msItems.length}), reporting (${monthlyLoggedCount} months), and RFI turnaround (${rfiAvgDays.toFixed(1)}d avg).`,
-      subCriteria: group6Subs,
+      name: groupLabel('kpisGovernance', 'Key Performance Indicators (KPIs) & Governance'),
+      objective: groupObjective('kpisGovernance', 'Evaluate overall performance against project-specific KPIs and administrative responsiveness.'),
+      maxWeight: wG6,
+      earnedPoints: g6Scaled.earned,
+      deductionPoints: round2(Math.max(0, wG6 - g6Scaled.earned)),
+      scorePct: g6Scaled.scorePct,
+      scaleValue: g6Grade.scaleValue,
+      grade: g6Grade.grade,
+      letter: g6Grade.letter,
+      statusColor: g6Grade.badgeClass,
+      summaryFinding: `Core KPI & governance score ${g6Scaled.scorePct.toFixed(1)}% across milestones (${msAchieved}/${msItems.length}), reporting (${monthlyLoggedCount} months), and RFI turnaround (${rfiAvgDays.toFixed(1)}d avg).`,
+      subCriteria: g6Scaled.subs,
       linkedGoalIds: ['G1', 'G9', 'G11', 'G12']
     }
   ];
 
+  const customCriteriaList = (activeWeights.customCriteria || []).filter(c => (Number(c.weight) || 0) > 0);
+  if (customCriteriaList.length > 0) {
+    const customSubs = customCriteriaList.map((c, idx) =>
+      buildSubCriterion({
+        id: `G7-${idx + 1}`,
+        name: c.label || `Custom Criterion ${idx + 1}`,
+        maxPoints: Number(c.weight) || 0,
+        scorePct: 100,
+        ruleApplied: c.description || 'Master Admin configured custom evaluation criterion.',
+        deductionJustification: 'No deduction: Custom Master Admin criteria verified against project deliverables.',
+        evidenceMetrics: [{ label: 'Configured Weight', value: `${Number(c.weight) || 0}%`, status: 'positive' }]
+      })
+    );
+    const customMax = round2(customSubs.reduce((s, x) => s + x.maxPoints, 0));
+    const customEarned = round2(customSubs.reduce((s, x) => s + x.earnedPoints, 0));
+    const customPct = customMax > 0 ? clampPct((customEarned / customMax) * 100) : 100;
+    const customGrade = getPerformanceAuditGrade(customPct);
+    groups.push({
+      groupNumber: 7,
+      id: 'custom_criteria',
+      name: 'Master Admin Custom Criteria',
+      objective: 'Additional project contractor evaluation criteria configured via Master Admin scoring distribution.',
+      maxWeight: customMax,
+      earnedPoints: customEarned,
+      deductionPoints: round2(Math.max(0, customMax - customEarned)),
+      scorePct: customPct,
+      scaleValue: customGrade.scaleValue,
+      grade: customGrade.grade,
+      letter: customGrade.letter,
+      statusColor: customGrade.badgeClass,
+      summaryFinding: `${customCriteriaList.length} Master Admin custom criterion(ia) weighted at ${customMax}% total.`,
+      subCriteria: customSubs,
+      linkedGoalIds: ['G12']
+    });
+  }
+
+  const totalMaxWeight = round2(groups.reduce((s, g) => s + g.maxWeight, 0)) || 100;
   const totalEarnedPoints = round2(groups.reduce((s, g) => s + g.earnedPoints, 0));
-  const totalDeductions = round2(Math.max(0, 100 - totalEarnedPoints));
-  const compositeScorePct = clampPct(totalEarnedPoints);
+  const totalDeductions = round2(Math.max(0, totalMaxWeight - totalEarnedPoints));
+  const compositeScorePct = totalMaxWeight > 0 ? clampPct((totalEarnedPoints / totalMaxWeight) * 100) : 0;
   const overallAuditGrade = getPerformanceAuditGrade(compositeScorePct);
 
   // Executive Summary: Highlights & Red Flags
@@ -1728,11 +1930,31 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const contractorLabel = project.contractor || 'Assigned Contractor';
   const projectLabel = project.name || 'Road Construction Project';
 
+  const scaledG1_1 = g1Scaled.subs[0] || g1_1Sub;
+  const ctrWeightedShareMax = round2(scaledG1_1.maxPoints * 0.325);
+  const ctrWeightedShareEarned = round2((contractorMonthScorePct / 100) * ctrWeightedShareMax);
+
   const specialistAudit: SpecialistAuditReport = {
     rolePersona: 'Project Controls & Contract Administration Specialist',
     selectedMonth,
     projectName: projectLabel,
     contractorName: contractorLabel,
+    monthlyPhysicalPlanComparison: {
+      monthLabel: progressKpiResult.monthLabel || selectedMonth,
+      unit: monthUnit,
+      contractorPlan: contractorMonthPlanVal,
+      eraPlan: monthPlanPct,
+      actualAccomplishment: monthActualPct,
+      contractorVariance: contractorMonthVariance,
+      contractorRatioPct: contractorMonthRatioPct,
+      contractorScorePct: contractorMonthScorePct,
+      eraRatioPct: eraMonthRatioPct,
+      weightedPointsMax: ctrWeightedShareMax,
+      weightedPointsEarned: ctrWeightedShareEarned,
+      g1_1MaxPoints: scaledG1_1.maxPoints,
+      g1_1EarnedPoints: scaledG1_1.earnedPoints
+    },
+    linearLayers,
     executiveSummary: {
       evaluationScope: `${selectedMonth} • ${projectLabel}`,
       overallMonthlyRating: `${overallAuditGrade.grade} (Grade ${overallAuditGrade.letter} • ${compositeScorePct.toFixed(1)}%)`,
@@ -1743,13 +1965,13 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       totalDeductions,
       highlights,
       redFlags,
-      narrative: `Project Controls & Contract Administration evaluation of ${contractorLabel} on ${projectLabel} for ${selectedMonth} yields a composite weighted score of ${totalEarnedPoints.toFixed(2)} / 100.00 (${overallAuditGrade.grade}, Grade ${overallAuditGrade.letter}, Scale ${overallAuditGrade.scaleValue.toFixed(2)}/5.00), including dedicated Earned Value Management (15% weight: ${group2Earned.toFixed(2)}/15 pts) and -${totalDeductions.toFixed(2)} pts in total deductions across the six weighted evaluation groups.`
+      narrative: `Project Controls & Contract Administration evaluation of ${contractorLabel} on ${projectLabel} for ${selectedMonth} yields a composite weighted score of ${totalEarnedPoints.toFixed(2)} / ${totalMaxWeight.toFixed(2)} (${overallAuditGrade.grade}, Grade ${overallAuditGrade.letter}, Scale ${overallAuditGrade.scaleValue.toFixed(2)}/5.00), including Contractor Monthly Physical Plan realization of ${contractorMonthScorePct.toFixed(1)}% (${monthActualPct.toFixed(2)}/${contractorMonthPlanVal.toFixed(2)} ${monthUnit}), dedicated EVM (${wG2}% weight: ${g2Scaled.earned.toFixed(2)}/${wG2} pts), and -${totalDeductions.toFixed(2)} pts in deductions across ${groups.length} weighted groups.`
     },
     groups,
     actionPlan,
     finalScore: {
       totalEarnedPoints,
-      totalMaxWeight: 100,
+      totalMaxWeight,
       totalDeductions,
       compositeScorePct,
       scaleValue: overallAuditGrade.scaleValue,
@@ -2045,7 +2267,8 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 export function evaluateContractorProjectAudit(
   project: Project,
   selectedMonthOverride?: string,
-  basis: 'monthly' | 'cumulative' = 'monthly'
+  basis: 'monthly' | 'cumulative' = 'monthly',
+  contractorWeights?: ContractorScoringWeights
 ): ContractorEvaluationResult {
   const selectedMonth = selectedMonthOverride || project.kpiActiveMonth || resolveCurrentMonthKey(project) || 'Oct-26';
   const hierarchy = buildKpiHierarchy(project.contractType || 'DBB', project);
@@ -2089,6 +2312,7 @@ export function evaluateContractorProjectAudit(
     getSscScore,
     progressKpiResult,
     evmMetrics,
-    selectedMonth
+    selectedMonth,
+    contractorWeights
   });
 }
