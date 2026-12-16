@@ -706,11 +706,14 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
             <div className="p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-slate-150 dark:border-slate-750">
               <div className="overflow-x-auto select-none pb-3">
                 <div className="w-full flex flex-nowrap gap-6 py-4 px-2 items-start justify-start min-w-max relative">
-                  {networkLevels.map((lvl) => (
+                  {networkLevels.map((lvl, lvlIdx) => (
                     <div key={lvl.level} className="w-[280px] shrink-0 flex flex-col gap-6 relative items-center">
-                      {/* Level Column Identifier Stream Header */}
-                      <div className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 mb-2 shadow-3xs w-full text-center">
-                        Dependency Level {lvl.level} ({lvl.nodes.length} tasks)
+                      {/* Level Column Identifier Stream Header with Arrow Linkage */}
+                      <div className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 mb-2 shadow-3xs w-full text-center flex items-center justify-between">
+                        <span>Level {lvl.level} ({lvl.nodes.length} tasks)</span>
+                        {lvlIdx < networkLevels.length - 1 && (
+                          <span className="text-blue-500 font-extrabold text-xs" title="Sequence Progression Arrow">➔</span>
+                        )}
                       </div>
 
                       <div className="w-full flex flex-col gap-4">
@@ -735,16 +738,23 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                             onMouseEnter={() => setHoveredActivityId(node.id)}
                             onMouseLeave={() => setHoveredActivityId(null)}
                           >
-                            {/* AON Structured Visual Card */}
-                            <div className={`rounded-xl overflow-hidden border shadow-sm ${
-                              isCritical 
-                                ? (isHovered ? 'border-red-500 shadow-red-500/20 bg-rose-500/10' : 'border-red-400 dark:border-red-500/70 bg-rose-500/5')
-                                : (isHovered ? 'border-blue-500 shadow-blue-500/20 bg-blue-500/10' : 'border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/80')
-                            } ${
-                              isRelatedPredecessor ? 'ring-2 ring-amber-400/80 ring-offset-1 dark:ring-offset-slate-900 border-amber-400' : ''
-                            } ${
-                              isRelatedSuccessor ? 'ring-2 ring-emerald-500/80 ring-offset-1 dark:ring-offset-slate-900 border-emerald-500' : ''
-                            }`}>
+                            {/* AON Structured Visual Card with Predecessor Link Arrows */}
+                            <div className="relative pt-3">
+                              {node.predecessors && (
+                                <div className="absolute top-0 left-1/2 -translate-x-1/2 bg-blue-600 dark:bg-blue-700 text-white font-mono text-[9px] font-extrabold px-2 py-0.5 rounded-full shadow-xs flex items-center gap-1 z-20 border border-blue-400/80 whitespace-nowrap">
+                                  <span>➔</span>
+                                  <span>Link: {node.predecessors} ({node.depType || 'FS'}{node.lag !== undefined && node.lag !== 0 ? `+${node.lag}d` : ''})</span>
+                                </div>
+                              )}
+                              <div className={`rounded-xl overflow-hidden border shadow-sm ${
+                                isCritical 
+                                  ? (isHovered ? 'border-red-500 shadow-red-500/20 bg-rose-500/10' : 'border-red-400 dark:border-red-500/70 bg-rose-500/5')
+                                  : (isHovered ? 'border-blue-500 shadow-blue-500/20 bg-blue-500/10' : 'border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/80')
+                              } ${
+                                isRelatedPredecessor ? 'ring-2 ring-amber-400/80 ring-offset-1 dark:ring-offset-slate-900 border-amber-400' : ''
+                              } ${
+                                isRelatedSuccessor ? 'ring-2 ring-emerald-500/80 ring-offset-1 dark:ring-offset-slate-900 border-emerald-500' : ''
+                              }`}>
                               
                               {/* Row 1: ES | Dur | EF */}
                               <div className="grid grid-cols-3 text-[10px] font-mono border-b border-slate-200 dark:border-slate-700/60 divide-x divide-slate-150 dark:divide-slate-700 bg-slate-50/70 dark:bg-slate-900/60 text-center text-slate-500 dark:text-slate-400 font-bold">
@@ -795,6 +805,7 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                                   LF: <span className="text-slate-700 dark:text-slate-300">{node.lft}</span>
                                 </div>
                               </div>
+                            </div>
                             </div>
 
                             {/* Node relation stream badges on hover */}

@@ -22,7 +22,8 @@ import {
   Sparkles,
   Layers,
   ShieldAlert,
-  TrendingUp
+  TrendingUp,
+  Download
 } from 'lucide-react';
 import { Project, formatAccounting } from '../types';
 import { calculateProjectEvm } from '../lib/evmCalculations';
@@ -35,6 +36,8 @@ import { computeComprehensiveDailyOperationsSummary } from '../lib/dailyActiviti
 import CpmLinearComparison from './CpmLinearComparison';
 import YearlyCostForecastSection from './YearlyCostForecastSection';
 import DataIntegrityDashboard from './DataIntegrityDashboard';
+import { evaluateContractorProjectAudit } from '../lib/contractorEvaluationEngine';
+import SpecialistContractorAuditPanel from './SpecialistContractorAuditPanel';
 
 interface ComprehensiveAnalysisViewProps {
   project: Project;
@@ -42,7 +45,7 @@ interface ComprehensiveAnalysisViewProps {
   isReadonly?: boolean;
 }
 
-type AnalysisSectionTab = 'summary' | 'forecast' | 'operations' | 'schedule' | 'fidic';
+type AnalysisSectionTab = 'summary' | 'forecast' | 'operations' | 'schedule' | 'fidic' | 'evaluation';
 
 export default function ComprehensiveAnalysisView({
   project,
@@ -50,6 +53,24 @@ export default function ComprehensiveAnalysisView({
   isReadonly = false
 }: ComprehensiveAnalysisViewProps) {
   const [activeSection, setActiveSection] = useState<AnalysisSectionTab>('summary');
+  const [auditMonthOverride, setAuditMonthOverride] = useState<string>('');
+
+  const availableAuditMonths = useMemo(() => {
+    const months = new Set<string>();
+    (project.monthly || []).forEach(m => {
+      if (m.month) months.add(m.month);
+    });
+    (project.monthlyResourceRecords || []).forEach(r => {
+      if (r.monthName) months.add(r.monthName);
+      else if (r.month) months.add(r.month);
+    });
+    return Array.from(months);
+  }, [project]);
+
+  const specialistAuditResult = useMemo(
+    () => evaluateContractorProjectAudit(project, auditMonthOverride || undefined),
+    [project, auditMonthOverride]
+  );
 
   // Core EVM & Progress Baseline
   const evm = useMemo(() => calculateProjectEvm(project), [project]);
@@ -310,7 +331,8 @@ export default function ComprehensiveAnalysisView({
               { id: 'forecast', label: 'Cost Forecast' },
               { id: 'operations', label: 'Field Operations' },
               { id: 'schedule', label: 'Schedule & Integrity' },
-              { id: 'fidic', label: 'FIDIC & Recommendations' }
+              { id: 'fidic', label: 'FIDIC & Recommendations' },
+              { id: 'evaluation', label: '📋 Monthly Evaluation Matrix' }
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -1031,6 +1053,44 @@ export default function ComprehensiveAnalysisView({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 7. MONTHLY PERFORMANCE EVALUATION & SCORING MATRIX TAB */}
+      {activeSection === 'evaluation' && (
+        <div className="space-y-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl p-5 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/60 pb-3">
+            <div>
+              <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <ClipboardList className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                Compliance &amp; Performance Audit — Contractor Evaluation Matrix
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Live Project Controls &amp; Contract Administration Specialist evaluation across six weighted groups (with dedicated 15% Earned Value Management) for {specialistAuditResult.specialistAudit.selectedMonth}.
+              </p>
+            </div>
+            {availableAuditMonths.length > 0 && (
+              <div className="flex items-center gap-2 text-xs">
+                <label className="font-bold text-slate-600 dark:text-slate-300">Audit Month:</label>
+                <select
+                  value={auditMonthOverride}
+                  onChange={e => setAuditMonthOverride(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-mono text-xs"
+                >
+                  <option value="">Latest ({specialistAuditResult.specialistAudit.selectedMonth})</option>
+                  {availableAuditMonths.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <SpecialistContractorAuditPanel
+            audit={specialistAuditResult.specialistAudit}
+            theme="light"
+            onPrintOrExport={() => window.print()}
+          />
         </div>
       )}
     </div>

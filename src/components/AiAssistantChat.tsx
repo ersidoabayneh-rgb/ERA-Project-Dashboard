@@ -364,8 +364,15 @@ export default function AiAssistantChat({ project, currentUserObj, onProjectUpda
     const seriesList = (project.series || []).slice(0, 5).map(s => `- ${s.desc}: Contract: ${s.contractAmt} ETB, Executed: ${s.execAmt} ETB (${s.progress}%)`).join('\n');
     const riskList = (project.risks || []).slice(0, 3).map(r => `- [${r.status}] ${r.category}: ${r.description}`).join('\n');
     
-    const prompt = `Conduct a comprehensive ERA Project Health Audit for "${project.name}" (Contract Type: ${project.contractType || 'FIDIC Red Book'}).
-Key Parameters:
+    const prompt = `Act as a Project Controls & Contract Administration Specialist. Evaluate the contractor's performance for "${project.name}" (Contract Type: ${project.contractType || 'FIDIC Red Book'}) across six weighted evaluation groups:
+1. Schedule & Progress Performance (20%): Monthly & linear plan vs actual, cumulative plan variance, amendments log incorporation, recovery & look-ahead.
+2. Earned Value Management (EVM) (15%): Schedule Performance Index (SPI >=1.0 full marks, proportional <1.0) & SV, Cost Performance Index (CPI >=1.0 full marks, proportional <1.0) & CV, Earned Value realization & EAC/BAC/VAC forecasting.
+3. Cost, Time Overruns & Compliance (20%): Cost & time overrun tiered scoring (0% full, 0-10% & 10-20% proportional, >20% zero), cash flow & IPC accuracy, valid bonds & insurance, claims & variations.
+4. Resource Mobilization & Risk Management (15%): Monthly resource deployment vs plan, project risk (<50% full marks, proportional toward/above 60%), risk register & HSE.
+5. Quality Assurance & Control (20%): Specification compliance, ITP/lab testing, NCR closure (full marks for zero critical NCRs), QA/QC documentation.
+6. Key Performance Indicators & Governance (10%): Core KPI scorecard, reporting/EVM data accuracy, responsiveness & RFI turnaround.
+
+Project Telemetry:
 - Contractor: ${project.contractor}
 - Consultant: ${project.consultant}
 - Physical Accomplishment: ${project.physicalProgress}%
@@ -377,7 +384,7 @@ ${seriesList || 'No series loaded'}
 Active Project Risks:
 ${riskList || 'No critical risks recorded'}
 
-Please evaluate progress alignment, schedule slippage risk, IPC cashflow health, and outline 3 actionable contractual directives for the Resident Engineer under FIDIC terms.`;
+Format the output strictly into: Executive Summary, Group Breakdown (1–6) with deductions/metrics, Action Plan with deadlines, and Final Weighted Score & Performance Classification.`;
 
     handleSendMessage(prompt);
   };

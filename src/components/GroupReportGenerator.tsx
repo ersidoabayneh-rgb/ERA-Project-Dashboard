@@ -101,6 +101,8 @@ import {
 } from '../data/consultantEvaluationMatrix';
 import { ColumnResizer } from './ColumnResizer';
 import { ThemeSettings } from '../types';
+import { evaluateContractorProjectAudit } from '../lib/contractorEvaluationEngine';
+import SpecialistContractorAuditPanel from './SpecialistContractorAuditPanel';
 
 const getLengthClass = (text: string) => {
   const len = (text || '').length;
@@ -1989,13 +1991,13 @@ export default function GroupReportGenerator({
       });
     }
 
-    const totalWeightsSum = wFidic + wPm + wEvm + wKpi + wLinear + wRfi + wResourceMobilization + customCriteriaTotalWeight;
-    const totalEarnedPoints = fidicEarned + pmEarned + evmEarned + kpiEarned + linearEarned + rfiEarned + resourceEarned + customCriteriaEarned;
+    const specEval = evaluateContractorProjectAudit(p);
+    const specialistAudit = specEval.specialistAudit;
 
-    const rawComplianceScore = totalWeightsSum > 0 
-      ? Math.round((totalEarnedPoints / totalWeightsSum) * 100) 
-      : Math.round(totalEarnedPoints);
-    const complianceScore = Math.max(0, Math.min(100, rawComplianceScore));
+    const totalWeightsSum = 100;
+    const totalEarnedPoints = specEval.totalPointsEarned;
+
+    const complianceScore = Math.max(0, Math.min(100, Math.round(specEval.compositeScorePct)));
 
     const progressVsTimeScore = pmScore;
     const linearLayersScore = linearScore;
@@ -2021,39 +2023,29 @@ export default function GroupReportGenerator({
       activeBreaches.push("EOT Time Overrun exceeds 20%");
     }
 
-    let ratingClass = 'Grade A: Exceptional Performance / Low Risk';
-    let ratingCode = 'A';
+    const ratingCode = specialistAudit.finalScore.letter;
+    let ratingClass = `Grade ${ratingCode}: ${specialistAudit.finalScore.classification}`;
     let textColor = 'text-emerald-600 dark:text-emerald-400';
     let bgColor = 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40';
     let hexColor = '#16a34a';
 
     if (complianceScore >= 90) {
-      ratingClass = 'Grade A: Exceptional Performance / Low Risk';
-      ratingCode = 'A';
       textColor = 'text-emerald-600 dark:text-emerald-400';
       bgColor = 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40';
       hexColor = '#16a34a';
     } else if (complianceScore >= 75) {
-      ratingClass = 'Grade B: Satisfactory / Minor Variance';
-      ratingCode = 'B';
       textColor = 'text-teal-600 dark:text-teal-400';
       bgColor = 'bg-teal-50 dark:bg-teal-950/20 border border-teal-100 dark:border-teal-900/40';
       hexColor = '#0d9488';
     } else if (complianceScore >= 60) {
-      ratingClass = 'Grade C: Marginal / Needs Intervention';
-      ratingCode = 'C';
       textColor = 'text-amber-600 dark:text-amber-400';
       bgColor = 'bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40';
       hexColor = '#d97706';
     } else if (complianceScore >= 45) {
-      ratingClass = 'Grade D: Unsatisfactory / High Risk';
-      ratingCode = 'D';
       textColor = 'text-orange-600 dark:text-orange-400';
       bgColor = 'bg-orange-50 dark:bg-orange-950/20 border border-orange-100 dark:border-orange-900/40';
       hexColor = '#ea580c';
     } else {
-      ratingClass = 'Grade F: Critical Breach / Non-Compliant';
-      ratingCode = 'F';
       textColor = 'text-red-600 dark:text-rose-400';
       bgColor = 'bg-rose-50 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/40';
       hexColor = '#dc2626';
@@ -2182,18 +2174,7 @@ export default function GroupReportGenerator({
       accomplishmentRatio: d.accomplishmentRatio
     }));
 
-    let officialRecommendation = '';
-    if (complianceScore >= 90) {
-      officialRecommendation = 'Exemplary contractor execution across schedule adherence, EVM efficiency, quality submittals, and statutory securities. Recommended for expedited payment processing and consideration for upcoming project tenders.';
-    } else if (complianceScore >= 75) {
-      officialRecommendation = 'Satisfactory site performance with minor variances in time management or linear production. Standard contract supervision and periodic milestone reviews recommended.';
-    } else if (complianceScore >= 60) {
-      officialRecommendation = 'Marginal performance with noticeable schedule slippage or submittal turnaround delays. Contractor must submit a 30-day Clause 8.3 / 8.6 recovery schedule with enhanced resource deployment.';
-    } else if (complianceScore >= 45) {
-      officialRecommendation = 'Unsatisfactory execution with severe delay, adverse EVM indices, or submittal bottlenecks. Requires formal Employer Notice to Correct under FIDIC Clause 15.1 and liquidated damages warning.';
-    } else {
-      officialRecommendation = 'Critical breach of contract obligations (expired securities, critical progress collapse, or high unmitigated risks). Immediate contract termination assessment under FIDIC Clause 15.2 and referral to ERA Debarment Committee.';
-    }
+    const officialRecommendation = specialistAudit.finalScore.standingNote;
 
     const contractorEvaluation = {
       role: 'Contractor',
@@ -2299,6 +2280,7 @@ export default function GroupReportGenerator({
       clauses,
       officialRecommendation,
       contractorEvaluation,
+      specialistAudit,
       totalWeightsSum,
       totalEarnedPoints
     };
@@ -5002,10 +4984,10 @@ export default function GroupReportGenerator({
       );
     } else {
       doc.text(
-        `• FIDIC (${contractorWeights.fidic}%): Bonds & Risks  • Progress (${contractorWeights.projectMgmt}%): Orig. Plan vs Acc.  • EVM (${contractorWeights.evm}%): SPI+CPI  • KPIs (${contractorWeights.kpi}%): Milestones  • Linear (${contractorWeights.linear}%): Layers`, 48, curY + 18
+        "• Group 1: Schedule & Progress (20%) — Plan vs Actual, Amendments & Look-Ahead   • Group 2: Earned Value Management (15%) — SPI/SV, CPI/CV & EAC   • Group 3: Cost/Time Overruns & Compliance (20%)", 48, curY + 18
       );
       doc.text(
-        `• RFIs & Submittals (${contractorWeights.rfi ?? 20}%): Resolution & Pass Rate  • Mobilization (${contractorWeights.resourceMobilization ?? 5}%): Machinery & Plant  • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)`, 48, curY + 24
+        "• Group 4: Resource Mobilization & Risk (15%) — Risk <50% full marks   • Group 5: QA/QC (20%) — Specs, ITP, Zero Critical NCRs   • Group 6: KPIs & Governance (10%)   • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)", 48, curY + 24
       );
     }
 
@@ -5816,6 +5798,142 @@ export default function GroupReportGenerator({
           recY += 8;
         });
         curY += recH + 12;
+      });
+    } else {
+      // =========================================================================
+      // PART II: PROJECT CONTROLS & CONTRACT ADMINISTRATION SPECIALIST (5-GROUP MATRIX)
+      // =========================================================================
+      processedProjects.forEach((p) => {
+        const audit = getAuditMetrics(p);
+        const spec = audit.specialistAudit;
+        if (!spec) return;
+
+        doc.addPage();
+        pageCount++;
+        curY = 60;
+        drawHeaderFooter();
+
+        // Project Banner
+        doc.setFillColor(30, 23, 42);
+        doc.rect(40, curY, pageWidth - 80, 24, 'F');
+        doc.setFont('times', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text(
+          `CONTRACTOR EVALUATION DOSSIER (6-GROUP SPECIALIST AUDIT) — ${p.name.toUpperCase()} (${spec.selectedMonth})`,
+          48,
+          curY + 15
+        );
+        curY += 30;
+
+        // 1. Executive Summary Box
+        const execText = `Executive Summary (${spec.executiveSummary.overallMonthlyRating}): ${spec.executiveSummary.narrative} Highlights: ${spec.executiveSummary.highlights.slice(0, 2).join('; ')} | Red Flags: ${spec.executiveSummary.redFlags.slice(0, 2).join('; ')}`;
+        doc.setFont('times', 'normal');
+        doc.setFontSize(8);
+        const execLines = doc.splitTextToSize(execText, pageWidth - 96);
+        const execH = execLines.length * 10 + 10;
+        doc.setFillColor(248, 250, 252);
+        doc.rect(40, curY, pageWidth - 80, execH, 'F');
+        doc.setDrawColor(203, 213, 225);
+        doc.rect(40, curY, pageWidth - 80, execH, 'S');
+        doc.setTextColor(30, 41, 59);
+        let ey = curY + 11;
+        execLines.forEach((l: string) => { doc.text(l, 48, ey); ey += 10; });
+        curY += execH + 8;
+
+        // 2. Group Breakdown (1-6) Table
+        const gColW = { group: 165, maxW: 55, earned: 60, deduct: 60, pct: 50, justification: 371.89 };
+        const gColX = {
+          group: 40,
+          maxW: 40 + gColW.group,
+          earned: 40 + gColW.group + gColW.maxW,
+          deduct: 40 + gColW.group + gColW.maxW + gColW.earned,
+          pct: 40 + gColW.group + gColW.maxW + gColW.earned + gColW.deduct,
+          justification: 40 + gColW.group + gColW.maxW + gColW.earned + gColW.deduct + gColW.pct
+        };
+
+        const drawSpecHdr = (y: number) => {
+          doc.setFillColor(30, 41, 59);
+          doc.rect(40, y, pageWidth - 80, 18, 'F');
+          doc.setFont('times', 'bold');
+          doc.setFontSize(7.5);
+          doc.setTextColor(255, 255, 255);
+          doc.text('EVALUATION GROUP (1-6)', gColX.group + 4, y + 12);
+          doc.text('MAX WT', gColX.maxW + 4, y + 12);
+          doc.text('EARNED', gColX.earned + 4, y + 12);
+          doc.text('DEDUCT', gColX.deduct + 4, y + 12);
+          doc.text('SCORE %', gColX.pct + 4, y + 12);
+          doc.text('ITEMIZED DEDUCTIONS & SUPPORTING EVIDENCE / METRICS', gColX.justification + 4, y + 12);
+          return 18;
+        };
+
+        curY += drawSpecHdr(curY);
+
+        spec.groups.forEach((grp, gIdx) => {
+          doc.setFont('times', 'bold');
+          doc.setFontSize(8);
+          const grpTitleLines = doc.splitTextToSize(`${grp.groupNumber}. ${grp.name}`, gColW.group - 8);
+          doc.setFont('times', 'normal');
+          doc.setFontSize(7.5);
+          const subText = grp.subCriteria.map(sc => `[${sc.id} ${sc.earnedPoints.toFixed(2)}/${sc.maxPoints}] ${sc.deductionJustification}`).join(' | ');
+          const justLines = doc.splitTextToSize(subText, gColW.justification - 8);
+          const rowH = Math.max(grpTitleLines.length * 10 + 10, justLines.length * 9 + 10, 28);
+
+          if (curY + rowH > pageHeight - 60) {
+            doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+            curY += drawSpecHdr(curY);
+          }
+
+          doc.setFillColor(gIdx % 2 === 0 ? 248 : 255, gIdx % 2 === 0 ? 250 : 255, gIdx % 2 === 0 ? 252 : 255);
+          doc.rect(40, curY, pageWidth - 80, rowH, 'F');
+          doc.setDrawColor(203, 213, 225);
+          doc.rect(40, curY, pageWidth - 80, rowH, 'S');
+          doc.line(gColX.maxW, curY, gColX.maxW, curY + rowH);
+          doc.line(gColX.earned, curY, gColX.earned, curY + rowH);
+          doc.line(gColX.deduct, curY, gColX.deduct, curY + rowH);
+          doc.line(gColX.pct, curY, gColX.pct, curY + rowH);
+          doc.line(gColX.justification, curY, gColX.justification, curY + rowH);
+
+          doc.setFont('times', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(15, 23, 42);
+          let gy = curY + 11;
+          grpTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 4, gy); gy += 10; });
+
+          doc.text(`${grp.maxWeight} pts`, gColX.maxW + 6, curY + 12);
+          doc.text(`${grp.earnedPoints.toFixed(2)}`, gColX.earned + 6, curY + 12);
+          doc.setTextColor(185, 28, 28);
+          doc.text(`-${grp.deductionPoints.toFixed(2)}`, gColX.deduct + 6, curY + 12);
+          doc.setTextColor(15, 23, 42);
+          doc.text(`${grp.scorePct.toFixed(1)}%`, gColX.pct + 6, curY + 12);
+
+          doc.setFont('times', 'normal');
+          doc.setFontSize(7.5);
+          doc.setTextColor(51, 65, 85);
+          let jy = curY + 10;
+          justLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, jy); jy += 9; });
+
+          curY += rowH;
+        });
+
+        // 3. Action Plan & 4. Final Weighted Score Footer Box
+        const actSummary = spec.actionPlan.slice(0, 4).map(a => `[${a.priority} • Due ${a.deadline}] ${a.area}: ${a.requiredAction}`).join(' | ');
+        const finalText = `FINAL WEIGHTED SCORE: ${spec.finalScore.totalEarnedPoints.toFixed(2)} / 100 pts (${spec.finalScore.compositeScorePct.toFixed(1)}%) — ${spec.finalScore.classification} (Scale ${spec.finalScore.scaleValue.toFixed(2)}/5.00, Deductions: -${spec.finalScore.totalDeductions.toFixed(2)} pts) | ACTION PLAN: ${actSummary}`;
+        doc.setFont('times', 'bold');
+        doc.setFontSize(7.5);
+        const finalLines = doc.splitTextToSize(finalText, pageWidth - 96);
+        const finalH = finalLines.length * 9.5 + 10;
+        if (curY + finalH > pageHeight - 55) {
+          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
+        }
+        doc.setFillColor(238, 242, 255);
+        doc.rect(40, curY + 6, pageWidth - 80, finalH, 'F');
+        doc.setDrawColor(165, 180, 252);
+        doc.rect(40, curY + 6, pageWidth - 80, finalH, 'S');
+        doc.setTextColor(30, 27, 75);
+        let fy = curY + 17;
+        finalLines.forEach((l: string) => { doc.text(l, 48, fy); fy += 9.5; });
+        curY += finalH + 14;
       });
     }
 
@@ -11555,7 +11673,7 @@ export default function GroupReportGenerator({
                   <div className="bg-slate-50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 p-2.5 rounded-xl text-2xs space-y-1.5 text-slate-600 dark:text-slate-400">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 font-black uppercase text-slate-700 dark:text-zinc-200 tracking-wider text-[10px]">
-                        <span>📋 PROJECT CONTRACTOR COMPLIANCE & GRADE SCORING MODEL WEIGHT DISTRIBUTION</span>
+                        <span>📋 PROJECT CONTROLS &amp; CONTRACT ADMINISTRATION SPECIALIST — 6 WEIGHTED EVALUATION GROUPS</span>
                       </div>
                       {isMasterAdmin && (
                         <button
@@ -11566,48 +11684,38 @@ export default function GroupReportGenerator({
                             setIsEditingWeightsModalOpen(true);
                           }}
                           className="px-2 py-0.5 text-[9.5px] font-extrabold text-amber-800 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 rounded-md transition-all flex items-center gap-1 cursor-pointer shadow-2xs group"
-                          title="Master Admin Permission: Edit and update weightages for scoring model"
+                          title="Master Admin Permission: View or configure scoring weightages"
                         >
                           <Sliders className="w-3 h-3 text-amber-600 dark:text-amber-400 group-hover:rotate-45 transition-transform" />
                           <span>⚙️ Edit Weightages</span>
                         </button>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-1.5 text-center text-[10px]">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 text-center text-[10px]">
                       <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.fidic}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.fidic || '1. FIDIC Compliance'}</span>
+                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">20% WEIGHT (20 pts)</span>
+                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">1. Schedule &amp; Progress Performance</span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-indigo-300/80 dark:border-indigo-700/60 shadow-2xs">
+                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">15% WEIGHT (15 pts)</span>
+                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">2. Earned Value Management (EVM)</span>
                       </div>
                       <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.projectMgmt}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.projectMgmt || '2. Project Mgmt'}</span>
+                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">20% WEIGHT (20 pts)</span>
+                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">3. Cost, Time Overruns &amp; Compliance</span>
                       </div>
                       <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.evm}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.evm || '3. EVM (CPI/SPI)'}</span>
+                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">15% WEIGHT (15 pts)</span>
+                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">4. Resource Mobilization &amp; Risk Mgmt</span>
                       </div>
                       <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.kpi}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.kpi || '4. KPIs & Quality'}</span>
+                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">20% WEIGHT (20 pts)</span>
+                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">5. Quality Assurance &amp; Control (QA/QC)</span>
                       </div>
                       <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.linear}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.linear || '5. Linear Layers'}</span>
+                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">10% WEIGHT (10 pts)</span>
+                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">6. KPIs &amp; Governance</span>
                       </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.rfi ?? 20}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.rfi || '6. Technical RFIs & Submittals'}</span>
-                      </div>
-                      <div className="bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{contractorWeights.resourceMobilization ?? 5}% WEIGHT</span>
-                        <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{contractorWeights.labels?.resourceMobilization || '7. Mobilization'}</span>
-                      </div>
-                      {(contractorWeights.customCriteria || []).map((c) => (
-                        <div key={c.id} className="bg-indigo-50/50 dark:bg-indigo-950/30 p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 shadow-2xs">
-                          <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{c.weight}% WEIGHT</span>
-                          <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block truncate">{c.label}</span>
-                        </div>
-                      ))}
                     </div>
                   </div>
                 )}
@@ -13357,280 +13465,52 @@ export default function GroupReportGenerator({
                                         </div>
                                       </div>
 
-                                      {/* Top Pillar KPI Summary Cards for Contractor */}
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-                                        <div className="bg-indigo-50/70 dark:bg-indigo-950/40 p-2.5 rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 flex items-center justify-between">
-                                          <div>
-                                            <span className="text-[9px] font-black text-indigo-700 dark:text-indigo-300 uppercase block tracking-wider">Weightage-Based Score</span>
-                                            <span className="text-[9.5px] text-slate-500 dark:text-slate-400 font-medium">Evaluated on {audit.dimensionBreakdown?.length || 7} dimensions</span>
-                                          </div>
-                                          <div className="text-right">
-                                            <span className={`text-base font-black ${audit.complianceScore >= 80 ? 'text-emerald-600' : audit.complianceScore >= 65 ? 'text-amber-600' : 'text-rose-600'}`}>
-                                              {audit.complianceScore}%
-                                            </span>
-                                            <span className="text-[9px] text-slate-400 font-bold block">Grade {audit.ratingCode}</span>
-                                          </div>
-                                        </div>
+                                      {/* Full 6-Group Specialist Contractor Evaluation Output */}
+                                      {audit.specialistAudit && (
+                                        <SpecialistContractorAuditPanel
+                                          audit={audit.specialistAudit}
+                                          theme="light"
+                                        />
+                                      )}
 
-                                        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
-                                          <div>
-                                            <span className="text-[9px] font-black text-slate-600 dark:text-slate-300 uppercase block tracking-wider">Orig. Plan vs Accomplished</span>
-                                            <span className="text-[9.5px] text-slate-500 dark:text-slate-400 font-medium">Variance: {audit.progressVariancePct >= 0 ? '+' : ''}{audit.progressVariancePct.toFixed(1)}% ({audit.scheduleStatusText})</span>
-                                          </div>
-                                          <div className="text-right">
-                                            <span className={`text-base font-black ${audit.progressVariancePct >= 0 ? 'text-emerald-600' : audit.progressVariancePct >= -5 ? 'text-amber-600' : 'text-rose-600'}`}>
-                                              {(p.physicalProgress || 0).toFixed(1)}% Acc.
-                                            </span>
-                                            <span className="text-[9px] text-slate-400 font-bold block">Orig. Plan: {audit.plannedProgressPct.toFixed(1)}%</span>
-                                          </div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
-                                          <div>
-                                            <span className="text-[9px] font-black text-slate-600 dark:text-slate-300 uppercase block tracking-wider">EVM Parameters</span>
-                                            <span className="text-[9.5px] text-slate-500 dark:text-slate-400 font-medium">Earned vs Cost</span>
-                                          </div>
-                                          <div className="text-right">
-                                            <span className={`text-sm font-black ${audit.CPI >= 1.0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                              CPI {audit.CPI.toFixed(2)}
-                                            </span>
-                                            <span className={`text-[9px] font-bold block ${audit.SPI >= 1.0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                              SPI {audit.SPI.toFixed(2)}
-                                            </span>
-                                          </div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
-                                          <div>
-                                            <span className="text-[9px] font-black text-slate-600 dark:text-slate-300 uppercase block tracking-wider">Bonds & Risks</span>
-                                            <span className="text-[9.5px] text-slate-500 dark:text-slate-400 font-medium">{audit.activeRisksCount} Active Risks</span>
-                                          </div>
-                                          <div className="text-right">
-                                            <span className={`text-sm font-black ${audit.expiredBondsCount === 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                              {audit.totalBonds - audit.expiredBondsCount}/{audit.totalBonds} Valid
-                                            </span>
-                                            <span className="text-[9px] text-slate-400 font-bold block">
-                                              {audit.expiredBondsCount > 0 ? `${audit.expiredBondsCount} Expired` : 'Guarantees Active'}
-                                            </span>
-                                          </div>
-                                        </div>
-                                      </div>
-
-                                      {/* All Provided Contractor Weightage Criteria Breakdown Cards */}
-                                      <div className="space-y-1.5">
-                                        <div className="flex items-center justify-between">
-                                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                                            <CheckCircle2 className="w-3 h-3 text-indigo-600" />
-                                            EVALUATION BREAKDOWN BY PROVIDED WEIGHTAGE CRITERIA (PLAN VS ACCOMPLISHMENTS)
-                                          </span>
-                                          <span className="text-[9px] font-mono font-bold text-slate-500">
-                                            Earned: {audit.totalEarnedPoints?.toFixed(1) || 0} / {audit.totalWeightsSum || 100} Points
-                                          </span>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-                                          {(audit.dimensionBreakdown || []).map((dim, dIdx) => {
-                                            const isGood = dim.status === 'Compliant';
-                                            const isWarn = dim.status === 'Minor Deficiency';
-                                            return (
-                                              <div 
-                                                key={dim.key ? `${dim.key}_${dIdx}` : `dim_${dIdx}`} 
-                                                className="bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1.5"
-                                                title={dim.desc}
-                                              >
-                                                <div className="flex justify-between items-start gap-1">
-                                                  <span className="text-[8px] font-bold text-slate-500 dark:text-slate-400 block uppercase truncate">
-                                                    {dim.label}
-                                                  </span>
-                                                  <span className="text-[8px] font-black text-indigo-600 dark:text-indigo-400 shrink-0">
-                                                    {dim.weight}%
-                                                  </span>
-                                                </div>
-
-                                                <div className="flex items-baseline justify-between">
-                                                  <span className="text-xs font-black text-slate-800 dark:text-zinc-100">
-                                                    {dim.scorePct}%
-                                                  </span>
-                                                  <span className="text-[8px] text-slate-400 font-bold">
-                                                    {dim.earned.toFixed(1)}/{dim.weight} pts
-                                                  </span>
-                                                </div>
-
-                                                {/* Plan vs Accomplishment Compact Box */}
-                                                <div className="bg-slate-50 dark:bg-slate-850 p-1 rounded-md text-[7.5px] font-mono border border-slate-100 dark:border-slate-800/80 space-y-0.5">
-                                                  <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                                                    <span>🎯 Plan:</span>
-                                                    <span className="font-bold text-slate-700 dark:text-slate-300 truncate max-w-[85px]" title={dim.planTarget}>{dim.planTarget}</span>
-                                                  </div>
-                                                  <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
-                                                    <span>⚡ Acc:</span>
-                                                    <span className="font-bold truncate max-w-[85px]" title={dim.accomplishment}>{dim.accomplishment}</span>
-                                                  </div>
-                                                </div>
-
-                                                <div className="w-full bg-slate-100 dark:bg-slate-800 h-1 rounded overflow-hidden">
-                                                  <div 
-                                                    className={`h-full ${isGood ? 'bg-emerald-500' : isWarn ? 'bg-amber-500' : 'bg-rose-500'}`} 
-                                                    style={{ width: `${Math.min(100, Math.max(0, dim.scorePct))}%` }} 
-                                                  />
-                                                </div>
-
-                                                <div className="flex justify-between items-center text-[7.5px] pt-0.5">
-                                                  <span className={`font-black uppercase px-1 rounded ${
-                                                    isGood ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400' :
-                                                    isWarn ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400' :
-                                                    'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
-                                                  }`}>
-                                                    {dim.status}
-                                                  </span>
-                                                  <span className="text-slate-400 font-mono text-[7px] truncate max-w-[80px]" title={dim.variance}>
-                                                    {dim.variance}
-                                                  </span>
-                                                </div>
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-                                      </div>
-
-                                      {/* Detailed Cards: Evidentiary Criteria Audit & Statutory Matrix */}
-                                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        {/* Contractor Detailed Criteria Audit Card */}
-                                        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 shadow-2xs space-y-2.5">
-                                          <div className="flex justify-between items-center pb-1 border-b border-slate-100 dark:border-slate-800">
-                                            <span className="text-[10px] font-black text-amber-600 dark:text-amber-500 uppercase tracking-wider flex items-center gap-1">
-                                              🏗️ Contractor Weightage Criteria Audit Matrix (Plan vs Accomplishments)
-                                            </span>
-                                            <span className="text-[9px] font-mono font-bold text-slate-500">
-                                              Composite Score: {audit.complianceScore}%
-                                            </span>
-                                          </div>
-
-                                          <div className="space-y-2">
-                                            {(audit.dimensionBreakdown || []).map((c, cIdx) => (
-                                              <div key={c.key ? `${c.key}_${cIdx}` : `crit_${cIdx}`} className="space-y-1.5 bg-slate-50/50 dark:bg-slate-850/40 p-2.5 rounded-lg border border-slate-150/60 dark:border-slate-800/60">
-                                                <div className="flex justify-between items-center text-[9.5px] font-bold">
-                                                  <span className="text-slate-800 dark:text-zinc-200">{c.label} ({c.weight}% Weight)</span>
-                                                  <div className="flex items-center gap-1.5">
-                                                    <span className="text-[9px] font-mono text-slate-500">
-                                                      {c.earned.toFixed(1)}/{c.weight} pts ({c.scorePct}%)
-                                                    </span>
-                                                    <span className={`text-[8.5px] font-black uppercase px-1 rounded ${
-                                                      c.status === 'Compliant' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400' :
-                                                      c.status === 'Minor Deficiency' ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400' : 
-                                                      'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
-                                                    }`}>
-                                                      {c.status}
-                                                    </span>
-                                                  </div>
-                                                </div>
-
-                                                {/* Plan vs Accomplishment Comparative Metric Badges */}
-                                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-1 text-[8.5px] font-mono">
-                                                  <div className="bg-blue-50/80 dark:bg-blue-950/30 px-1.5 py-0.5 rounded border border-blue-200/60 dark:border-blue-900/40 flex items-center justify-between" title={c.planTarget}>
-                                                    <span className="text-blue-600 dark:text-blue-400 font-bold shrink-0">🎯 Plan:</span>
-                                                    <span className="font-semibold text-slate-800 dark:text-zinc-200 truncate ml-1">{c.planTarget}</span>
-                                                  </div>
-                                                  <div className="bg-emerald-50/80 dark:bg-emerald-950/30 px-1.5 py-0.5 rounded border border-emerald-200/60 dark:border-emerald-900/40 flex items-center justify-between" title={c.accomplishment}>
-                                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">⚡ Accomplished:</span>
-                                                    <span className="font-semibold text-slate-800 dark:text-zinc-200 truncate ml-1">{c.accomplishment}</span>
-                                                  </div>
-                                                  <div className="bg-amber-50/80 dark:bg-amber-950/30 px-1.5 py-0.5 rounded border border-amber-200/60 dark:border-amber-900/40 flex items-center justify-between" title={c.variance}>
-                                                    <span className="text-amber-600 dark:text-amber-400 font-bold shrink-0">📊 Variance:</span>
-                                                    <span className="font-semibold text-slate-800 dark:text-zinc-200 truncate ml-1">{c.variance}</span>
-                                                  </div>
-                                                  <div className="bg-purple-50/80 dark:bg-purple-950/30 px-1.5 py-0.5 rounded border border-purple-200/60 dark:border-purple-900/40 flex items-center justify-between">
-                                                    <span className="text-purple-600 dark:text-purple-400 font-bold shrink-0">📈 Achievement:</span>
-                                                    <span className="font-bold text-slate-900 dark:text-white ml-1">{c.accomplishmentRatio}%</span>
-                                                  </div>
-                                                </div>
-
-                                                <p className="text-[9px] text-slate-500 dark:text-slate-400 leading-relaxed font-sans">
-                                                  {c.details}
-                                                </p>
-
-                                                {c.specificLayers && c.specificLayers.length > 0 && (
-                                                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60">
-                                                    {c.specificLayers.map((sl: any) => (
-                                                      <div key={sl.key} className="bg-white dark:bg-slate-900 p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 text-[8px] space-y-0.5 shadow-2xs">
-                                                        <div className="font-black text-slate-800 dark:text-zinc-100 truncate">{sl.name}</div>
-                                                        <div className="flex justify-between text-slate-500 font-mono text-[7.5px]">
-                                                          <span title={`Sum of Main Road (${sl.mainPlanKm ?? '-'}k) + Spur Road (${sl.spurPlanKm ?? '-'}k)`}>
-                                                            Plan: {sl.planKm}k {sl.mainPlanKm !== undefined ? `(M:${sl.mainPlanKm}+S:${sl.spurPlanKm})` : ''}
-                                                          </span>
-                                                          <span className="font-bold text-emerald-600">Acc: {sl.actualKm.toFixed(1)}k</span>
-                                                        </div>
-                                                        <div className="flex justify-between items-center text-[7.5px] font-bold pt-0.5">
-                                                          <span className={sl.varianceKm >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                                                            {sl.varianceKm >= 0 ? '+' : ''}{sl.varianceKm}k
-                                                          </span>
-                                                          <span className="text-indigo-600 dark:text-indigo-400 font-mono bg-indigo-50 dark:bg-indigo-950/40 px-1 rounded">
-                                                            {sl.ratio}%
-                                                          </span>
-                                                        </div>
-                                                      </div>
-                                                    ))}
-                                                  </div>
-                                                )}
-                                              </div>
-                                            ))}
-                                          </div>
-                                        </div>
-
-                                        {/* Consultant Obligations Overview Card */}
-                                        {(() => {
-                                          const evalData = getFidicEvaluation(p, 'consultant');
-                                          return (
-                                            <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 shadow-2xs space-y-2.5">
-                                              <div className="flex justify-between items-center pb-1 border-b border-slate-100 dark:border-slate-800">
-                                                <span className="text-[10px] font-black text-teal-600 dark:text-teal-500 uppercase tracking-wider flex items-center gap-1">
-                                                  🎓 Supervision Consultant Oversight Matrix
-                                                </span>
-                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded ${
-                                                  evalData.averageScore >= 80 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400' :
-                                                  evalData.averageScore >= 60 ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400' : 'bg-red-50 text-red-700 dark:bg-rose-950/30 dark:text-rose-450'
-                                                }`}>
-                                                  Score: {evalData.averageScore}%
-                                                </span>
-                                              </div>
-
-                                              <div className="space-y-2">
-                                                {evalData.clauses.map((c, cIdx) => (
-                                                  <div key={c.id ? `${c.id}_${cIdx}` : `c_${cIdx}`} className="space-y-0.5 bg-slate-50/50 dark:bg-slate-850/40 p-2 rounded-lg border border-slate-150/60 dark:border-slate-800/60">
-                                                    <div className="flex justify-between items-center text-[9.5px] font-bold">
-                                                      <span className="text-slate-800 dark:text-zinc-200">{c.title}</span>
-                                                      <span className={`text-[8.5px] font-black uppercase px-1 rounded ${
-                                                        c.rating === 'Compliant' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400' :
-                                                        c.rating === 'Minor Deficiency' ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
-                                                      }`}>
-                                                        {c.rating}
-                                                      </span>
-                                                    </div>
-                                                    <p className="text-[9px] text-slate-500 dark:text-slate-400 leading-relaxed font-sans">
-                                                      {c.details}
-                                                    </p>
-                                                  </div>
-                                                ))}
-                                              </div>
+                                      {/* Consultant Obligations Overview Card */}
+                                      {(() => {
+                                        const evalData = getFidicEvaluation(p, 'consultant');
+                                        return (
+                                          <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 shadow-2xs space-y-2.5">
+                                            <div className="flex justify-between items-center pb-1 border-b border-slate-100 dark:border-slate-800">
+                                              <span className="text-[10px] font-black text-teal-600 dark:text-teal-500 uppercase tracking-wider flex items-center gap-1">
+                                                🎓 Supervision Consultant Oversight Matrix
+                                              </span>
+                                              <span className={`text-[10px] font-black px-2 py-0.5 rounded ${
+                                                evalData.averageScore >= 80 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400' :
+                                                evalData.averageScore >= 60 ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400' : 'bg-red-50 text-red-700 dark:bg-rose-950/30 dark:text-rose-450'
+                                              }`}>
+                                                Score: {evalData.averageScore}%
+                                              </span>
                                             </div>
-                                          );
-                                        })()}
-                                      </div>
 
-                                      {/* Formal Contractor Auditor Recommendation Callout */}
-                                      <div className={`p-3 rounded-xl border ${
-                                        audit.complianceScore >= 75 ? 'bg-emerald-50/70 border-emerald-200/80 dark:bg-emerald-950/30 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200' :
-                                        audit.complianceScore >= 60 ? 'bg-amber-50/70 border-amber-200/80 dark:bg-amber-950/30 dark:border-amber-800/60 text-amber-900 dark:text-amber-200' :
-                                        'bg-rose-50/70 border-rose-200/80 dark:bg-rose-950/30 dark:border-rose-800/60 text-rose-900 dark:text-rose-200'
-                                      }`}>
-                                        <div className="flex items-center gap-1.5 font-black text-[10.5px] uppercase tracking-wider mb-1">
-                                          <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
-                                          <span>Official Auditor Directive & Performance Standing: {audit.ratingClass}</span>
-                                        </div>
-                                        <p className="text-[10px] leading-relaxed font-medium">
-                                          {audit.officialRecommendation}
-                                        </p>
-                                      </div>
+                                            <div className="space-y-2">
+                                              {evalData.clauses.map((c, cIdx) => (
+                                                <div key={c.id ? `${c.id}_${cIdx}` : `c_${cIdx}`} className="space-y-0.5 bg-slate-50/50 dark:bg-slate-850/40 p-2 rounded-lg border border-slate-150/60 dark:border-slate-800/60">
+                                                  <div className="flex justify-between items-center text-[9.5px] font-bold">
+                                                    <span className="text-slate-800 dark:text-zinc-200">{c.title}</span>
+                                                    <span className={`text-[8.5px] font-black uppercase px-1 rounded ${
+                                                      c.rating === 'Compliant' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400' :
+                                                      c.rating === 'Minor Deficiency' ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
+                                                    }`}>
+                                                      {c.rating}
+                                                    </span>
+                                                  </div>
+                                                  <p className="text-[9px] text-slate-500 dark:text-slate-400 leading-relaxed font-sans">
+                                                    {c.details}
+                                                  </p>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        );
+                                      })()}
 
                                       {/* Supervision Consultant Staffing & Personnel Overview */}
                                       {p.supervisionConsultant && (

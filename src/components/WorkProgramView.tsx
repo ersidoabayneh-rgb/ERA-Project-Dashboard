@@ -960,8 +960,6 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                           value={item.depType || 'FS'}
                           onChange={(e) => handleFieldChange(idx, 'depType', e.target.value)}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs px-1.5 py-1 rounded-lg font-medium shadow-xs outline-none focus:border-blue-500"
-                          disabled={predsList.length > 1}
-                          title={predsList.length > 1 ? "Configure sequence type below for each predecessor individually" : ""}
                         >
                           <option value="FS">Finish-to-Start (FS)</option>
                           <option value="SS">Start-to-Start (SS)</option>
@@ -976,8 +974,6 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                           onChange={(e) => handleFieldChange(idx, 'lag', e.target.value)}
                           className="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center font-bold font-mono text-xs px-1 py-0.5 rounded-lg outline-none focus:border-blue-500"
                           min="0"
-                          disabled={predsList.length > 1}
-                          title={predsList.length > 1 ? "Configure lag below for each predecessor individually" : ""}
                         />
                       </td>
                       <td className="p-3 text-center font-mono text-[10px]">
@@ -1045,8 +1041,8 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                       </td>
                     </tr>
 
-                    {/* Expandable detailed links for multiple predecessor settings */}
-                    {predsList.length > 1 && predsList.map(pid => {
+                    {/* Expandable detailed links for predecessor settings */}
+                    {predsList.length > 0 && predsList.map(pid => {
                       const pa = activities.find(x => x.id === pid);
                       if (!pa) return null;
 
