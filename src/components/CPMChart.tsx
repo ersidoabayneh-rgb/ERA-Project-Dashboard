@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Layers, 
@@ -15,7 +15,9 @@ import {
   Download,
   CheckCircle2,
   CalendarRange,
-  Filter
+  Filter,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { Project, WorkProgramActivity } from '../types';
 import { parseAnyDate } from '../lib/mppParser';
@@ -34,6 +36,15 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
   const [hoveredActivityId, setHoveredActivityId] = useState<string | null>(null);
   const [showDatesOnBars, setShowDatesOnBars] = useState(true);
   const [filterCriticalOnly, setFilterCriticalOnly] = useState(false);
+
+  const ganttScrollRef = useRef<HTMLDivElement>(null);
+  const networkScrollRef = useRef<HTMLDivElement>(null);
+
+  const handleHorizontalScroll = (ref: React.RefObject<HTMLDivElement | null>, direction: 'left' | 'right') => {
+    if (!ref.current) return;
+    const offset = direction === 'left' ? -380 : 380;
+    ref.current.scrollBy({ left: offset, behavior: 'smooth' });
+  };
 
   // Calculate project statistics with 100% exact date retention
   const { totalDuration, criticalActivities, firstStartDate, projectEndDateStr, projectStartDateStr } = useMemo(() => {
@@ -170,6 +181,12 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
     if (totalDuration === 0) return 0;
     return (days / (totalDuration + 5)) * 100;
   };
+
+  // Dynamic Gantt canvas width so horizontal scroll is always usable at 100% zoom and scales smoothly
+  const ganttCanvasWidthPx = useMemo(() => {
+    const timelineSpanPx = Math.min(Math.max(totalDuration, 30) * 14, 4800);
+    return Math.round(Math.max(1280, 280 + timelineSpanPx) * zoomScale);
+  }, [totalDuration, zoomScale]);
 
   const formatOffsetDate = (offsetDays: number) => {
     const d = new Date(firstStartDate);
@@ -391,6 +408,28 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                 </button>
 
                 <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold text-slate-400">Scroll:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleHorizontalScroll(ganttScrollRef, 'left')}
+                    className="p-1.5 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md border border-slate-250 dark:border-slate-700 bg-white dark:bg-slate-850 shadow-3xs transition"
+                    title="Scroll Chart Left"
+                    aria-label="Scroll Chart Left"
+                  >
+                    <ChevronLeft className="w-3 h-3 text-slate-600 dark:text-zinc-300" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleHorizontalScroll(ganttScrollRef, 'right')}
+                    className="p-1.5 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md border border-slate-250 dark:border-slate-700 bg-white dark:bg-slate-850 shadow-3xs transition"
+                    title="Scroll Chart Right"
+                    aria-label="Scroll Chart Right"
+                  >
+                    <ChevronRight className="w-3 h-3 text-slate-600 dark:text-zinc-300" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
                   <span className="text-[10px] font-bold text-slate-400">Zoom:</span>
                   <button
                     onClick={() => setZoomScale(s => Math.max(0.6, s - 0.2))}
@@ -415,14 +454,14 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
 
             {/* Custom Interactive Scroll Canvas */}
             <div className="border border-slate-150 dark:border-slate-750 rounded-xl overflow-hidden shadow-2xs">
-              <div className="overflow-x-auto select-none">
+              <div ref={ganttScrollRef} className="w-full overflow-x-auto select-none pb-1.5 scroll-smooth">
                 <div 
-                  className="w-full divide-y divide-slate-100 dark:divide-slate-750"
-                  style={{ width: zoomScale > 1 ? `${100 * zoomScale}%` : '100%' }}
+                  className="divide-y divide-slate-100 dark:divide-slate-750"
+                  style={{ minWidth: '100%', width: `${ganttCanvasWidthPx}px` }}
                 >
                   {/* Timeline Day Metrics Header */}
                   <div className="flex items-center bg-slate-50 dark:bg-slate-900 border-b border-slate-150 dark:border-slate-750">
-                    <div className="w-44 md:w-64 shrink-0 p-3 border-r border-slate-150 dark:border-slate-750 text-[10px] font-bold text-slate-400 uppercase tracking-widest bg-slate-100/50 dark:bg-slate-900 flex justify-between items-center">
+                    <div className="sticky left-0 z-20 w-52 md:w-68 shrink-0 p-3 border-r border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400 uppercase tracking-widest bg-slate-100 dark:bg-slate-900 flex justify-between items-center shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
                       <span>Schedule Activity & Date Bounds</span>
                       <span>Dur</span>
                     </div>
@@ -480,7 +519,9 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                           onMouseLeave={() => setHoveredActivityId(null)}
                         >
                           {/* Activity Description & Meta Info Left Column */}
-                          <div className="w-44 md:w-64 p-2.5 border-r border-slate-150 dark:border-slate-750 flex items-center justify-between gap-2 shrink-0 bg-white/50 dark:bg-slate-850/50">
+                          <div className={`sticky left-0 z-20 w-52 md:w-68 p-2.5 border-r border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 shrink-0 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${
+                            isCritical ? 'bg-rose-50 dark:bg-slate-800' : 'bg-white dark:bg-slate-800'
+                          }`}>
                             <div className="flex items-start gap-2 truncate flex-1">
                               {/* Glowing ID tag */}
                               <span className={`w-7 h-7 items-center justify-center flex font-black font-mono text-[10px] rounded-lg tracking-tight shadow-3xs shrink-0 mt-0.5 ${
@@ -608,8 +649,8 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                             {/* Hover Details Panel tooltips overlay */}
                             {hasHover && (
                               <div 
-                                className="absolute left-3 bottom-9 bg-slate-900 border border-slate-700 text-zinc-100 p-3 rounded-xl shadow-2xl z-50 text-[11px] w-64 flex flex-col gap-1.5 text-left select-text"
-                                style={{ left: `calc(${startPct}% + 10px)` }}
+                                className={`absolute left-3 ${itemIdx < 2 ? 'top-10' : 'bottom-9'} bg-slate-900 border border-slate-700 text-zinc-100 p-3 rounded-xl shadow-2xl z-50 text-[11px] w-64 flex flex-col gap-1.5 text-left select-text`}
+                                style={{ left: `min(calc(${startPct}% + 10px), calc(100% - 270px))` }}
                                 onMouseEnter={(e) => e.stopPropagation()}
                               >
                                 <div className="border-b border-slate-700/80 pb-1.5 flex justify-between items-center">
@@ -690,22 +731,45 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                   <strong>AON (Activity-on-Node) CPM Network Diagram:</strong> Displaying standard 6-box topological CPM nodes grouped by dependency level.
                 </span>
               </div>
-              <div className="hidden sm:flex items-center gap-3 font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 bg-rose-500/20 border-2 border-red-500 rounded-sm inline-block" />
-                  Critical Task
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 bg-blue-500/20 border-2 border-blue-500 rounded-sm inline-block" />
-                  Standard Task
-                </span>
+              <div className="flex items-center gap-3 font-semibold">
+                <div className="hidden sm:flex items-center gap-3">
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3 h-3 bg-rose-500/20 border-2 border-red-500 rounded-sm inline-block" />
+                    Critical Task
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3 h-3 bg-blue-500/20 border-2 border-blue-500 rounded-sm inline-block" />
+                    Standard Task
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold text-slate-400">Scroll:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleHorizontalScroll(networkScrollRef, 'left')}
+                    className="p-1.5 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md border border-slate-250 dark:border-slate-700 bg-white dark:bg-slate-850 shadow-3xs transition"
+                    title="Scroll Network Left"
+                    aria-label="Scroll Network Left"
+                  >
+                    <ChevronLeft className="w-3 h-3 text-slate-600 dark:text-zinc-300" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleHorizontalScroll(networkScrollRef, 'right')}
+                    className="p-1.5 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md border border-slate-250 dark:border-slate-700 bg-white dark:bg-slate-850 shadow-3xs transition"
+                    title="Scroll Network Right"
+                    aria-label="Scroll Network Right"
+                  >
+                    <ChevronRight className="w-3 h-3 text-slate-600 dark:text-zinc-300" />
+                  </button>
+                </div>
               </div>
             </div>
 
             {/* Grid Network level streams with Horizontal Scroll */}
             <div className="p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-slate-150 dark:border-slate-750">
-              <div className="overflow-x-auto select-none pb-3">
-                <div className="w-full flex flex-nowrap gap-6 py-4 px-2 items-start justify-start min-w-max relative">
+              <div ref={networkScrollRef} className="w-full overflow-x-auto select-none pb-3 scroll-smooth">
+                <div className="w-max min-w-full flex flex-nowrap gap-6 py-4 px-2 items-start justify-start relative">
                   {networkLevels.map((lvl, lvlIdx) => (
                     <div key={lvl.level} className="w-[280px] shrink-0 flex flex-col gap-6 relative items-center">
                       {/* Level Column Identifier Stream Header with Arrow Linkage */}
@@ -876,8 +940,8 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
 
             {/* Exact Data Table */}
             <div className="border border-slate-150 dark:border-slate-750 rounded-xl overflow-hidden shadow-2xs">
-              <div className="overflow-x-auto max-h-[550px] overflow-y-auto">
-                <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
+              <div className="w-full overflow-x-auto max-h-[550px] overflow-y-auto">
+                <table className="w-full min-w-[1100px] text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
                   <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 font-bold text-slate-500 dark:text-slate-400 text-[11px]">
                     <tr>
                       <th className="p-3 w-14 text-center">ID</th>
