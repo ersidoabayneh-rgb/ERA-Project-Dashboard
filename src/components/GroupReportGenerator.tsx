@@ -4910,13 +4910,13 @@ export default function GroupReportGenerator({
       ipc_claims: 125,
       score_rating: 126.89
     } : {
-      name: 105,
-      contract_details: 122,
-      schedule: 120,
-      evm: 88,
-      linear: 150,
-      bonds_risks: 90,
-      score_rating: 86.89
+      name: 115,
+      contract_details: 130,
+      schedule: 125,
+      evm: 92,
+      linear: 115,
+      bonds_risks: 96,
+      score_rating: 88.89
     };
 
     const colX = isConsultantAudit ? {
@@ -4986,7 +4986,7 @@ export default function GroupReportGenerator({
         const headerContractDetailsLines = doc.splitTextToSize("CONTRACT DETAILS", (colWidths as any).contract_details - 12);
         const headerScheduleLines = doc.splitTextToSize("PLAN VS ACC. & CTR MONTHLY", (colWidths as any).schedule - 12);
         const headerEvmLines = doc.splitTextToSize("EVM INDICES (CPI / SPI)", (colWidths as any).evm - 12);
-        const headerLinearLines = doc.splitTextToSize("SPECIFIC PAVEMENT LAYERS (KM)", (colWidths as any).linear - 12);
+        const headerLinearLines = doc.splitTextToSize("SPECIFIC PAVEMENT LAYERS (%)", (colWidths as any).linear - 12);
         const headerBondsRisksLines = doc.splitTextToSize("GUARANTEES, QA & RFIS", (colWidths as any).bonds_risks - 12);
         const headerScoreRatingLines = doc.splitTextToSize("WEIGHTED SCORE & GRADE", (colWidths as any).score_rating - 12);
 
@@ -5195,20 +5195,20 @@ export default function GroupReportGenerator({
       const evmLine3 = doc.splitTextToSize(audit.CPI >= 1.0 ? 'Under Budget' : 'Overspending', evmW);
       const evmLine4 = doc.splitTextToSize(audit.SPI >= 1.0 ? 'Ahead Sched.' : 'Behind Sched.', evmW);
 
-      // 4. Specific Pavement Layers Lines (with explicit km description for each layer)
+      // 4. Specific Pavement Layers Lines (Completion % only on Part I summary matrix)
       doc.setFont('times', 'normal');
-      doc.setFontSize(9.5);
-      const linearW = (colWidths.linear ?? 150) - 10;
-      const linLine1 = doc.splitTextToSize(`Subgrade: ${audit.origSubgradeTotal.toFixed(2)} km / ${audit.planSubgradeKm.toFixed(2)} km Plan (M:${audit.mainPlanSubgrade.toFixed(1)}+S:${audit.spurPlanSubgrade.toFixed(1)} km, Var ${audit.sgVar >= 0 ? '+' : ''}${audit.sgVar.toFixed(1)} km, ${Math.round(audit.sgRatio)}%)`, linearW);
+      doc.setFontSize(10);
+      const linearW = (colWidths.linear ?? 115) - 10;
+      const linLine1 = doc.splitTextToSize(`Subgrade: ${Math.round(audit.sgRatio)}%`, linearW);
       const linLine2 = doc.splitTextToSize(
         audit.hasCappingLayer
-          ? `Capping: ${audit.origCappingTotal.toFixed(2)} km / ${audit.planCappingKm.toFixed(2)} km Plan (M:${audit.mainPlanCapping.toFixed(1)}+S:${audit.spurPlanCapping.toFixed(1)} km, Var ${audit.capVar >= 0 ? '+' : ''}${audit.capVar.toFixed(1)} km, ${Math.round(audit.capRatio)}%)`
-          : `Capping: N/A (Not in Contract Scope)`,
+          ? `Capping: ${Math.round(audit.capRatio)}%`
+          : `Capping: N/A`,
         linearW
       );
-      const linLine3 = doc.splitTextToSize(`Subbase: ${audit.origSubbaseTotal.toFixed(2)} km / ${audit.planSubbaseKm.toFixed(2)} km Plan (M:${audit.mainPlanSubbase.toFixed(1)}+S:${audit.spurPlanSubbase.toFixed(1)} km, Var ${audit.sbVar >= 0 ? '+' : ''}${audit.sbVar.toFixed(1)} km, ${Math.round(audit.sbRatio)}%)`, linearW);
-      const linLine4 = doc.splitTextToSize(`Basecourse: ${audit.origBasecourseTotal.toFixed(2)} km / ${audit.planBasecourseKm.toFixed(2)} km Plan (M:${audit.mainPlanBasecourse.toFixed(1)}+S:${audit.spurPlanBasecourse.toFixed(1)} km, Var ${audit.bcVar >= 0 ? '+' : ''}${audit.bcVar.toFixed(1)} km, ${Math.round(audit.bcRatio)}%)`, linearW);
-      const linLine5 = doc.splitTextToSize(`Asphalt: ${audit.origAsphaltTotal.toFixed(2)} km / ${audit.planAsphaltKm.toFixed(2)} km Plan (M:${audit.mainPlanAsphalt.toFixed(1)}+S:${audit.spurPlanAsphalt.toFixed(1)} km, Var ${audit.acVar >= 0 ? '+' : ''}${audit.acVar.toFixed(1)} km, ${Math.round(audit.acRatio)}%)`, linearW);
+      const linLine3 = doc.splitTextToSize(`Subbase: ${Math.round(audit.sbRatio)}%`, linearW);
+      const linLine4 = doc.splitTextToSize(`Basecourse: ${Math.round(audit.bcRatio)}%`, linearW);
+      const linLine5 = doc.splitTextToSize(`Asphalt: ${Math.round(audit.acRatio)}%`, linearW);
 
       // 5. Guarantees, QA, RFIs & Mobilization Lines
       doc.setFont('times', 'normal');
@@ -5236,7 +5236,7 @@ export default function GroupReportGenerator({
       const cDetailsHeight = cDetailsLines.length * 13.5 + 14;
       const scheduleHeight = (sLine1.length + sLine2.length + sLine3.length + sLine4.length + sLine5.length + sLine6.length) * 12.5 + 14;
       const evmHeight = (evmLine1.length + evmLine2.length + evmLine3.length + evmLine4.length) * 13.5 + 14;
-      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLine5.length) * 11.5 + 14;
+      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLine5.length) * 12.5 + 14;
       const bondsHeight = (grLine1.length + grLine2.length + grLine3.length + grLine4.length + grLine5.length + grLine6.length) * 12.5 + 14;
       const scoreHeight = (scoreLine.length + wtPointsLine.length + gradeLine.length + classLine.length) * 13.5 + 14;
 
@@ -5343,16 +5343,16 @@ export default function GroupReportGenerator({
       doc.setTextColor(audit.SPI >= 1.0 ? 22 : 220, audit.SPI >= 1.0 ? 163 : 38, audit.SPI >= 1.0 ? 74 : 38);
       evmLine4.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
 
-      // 4. Render Linear Progress (km descriptions, font size aligned with splitTextToSize)
+      // 4. Render Linear Progress (completion % only)
       doc.setFont('times', 'normal');
-      doc.setFontSize(9.5);
+      doc.setFontSize(10);
       doc.setTextColor(51, 65, 85);
       let yOffsetL = curY + 15;
-      linLine1.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
-      linLine2.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
-      linLine3.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
-      linLine4.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
-      linLine5.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 11.5; });
+      linLine1.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
+      linLine2.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
+      linLine3.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
+      linLine4.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
+      linLine5.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
 
       // 5. Render Guarantees, QA, RFIs & Mobilization
       let yOffsetB = curY + 15;
