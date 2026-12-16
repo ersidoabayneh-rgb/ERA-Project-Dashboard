@@ -702,17 +702,18 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
               </div>
             </div>
 
-            {/* Grid Network level streams */}
+            {/* Grid Network level streams with Horizontal Scroll */}
             <div className="p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-slate-150 dark:border-slate-750">
-              <div className="w-full flex flex-wrap gap-6 py-4 px-2 items-start justify-between relative">
-                {networkLevels.map((lvl) => (
-                  <div key={lvl.level} className="flex-1 min-w-[180px] flex flex-col gap-6 relative items-center">
-                    {/* Level Column Identifier Stream Header */}
-                    <div className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 mb-2 shadow-3xs">
-                      Dependency Level {lvl.level}
-                    </div>
+              <div className="overflow-x-auto select-none pb-3">
+                <div className="w-full flex flex-nowrap gap-6 py-4 px-2 items-start justify-start min-w-max relative">
+                  {networkLevels.map((lvl) => (
+                    <div key={lvl.level} className="w-[280px] shrink-0 flex flex-col gap-6 relative items-center">
+                      {/* Level Column Identifier Stream Header */}
+                      <div className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 mb-2 shadow-3xs w-full text-center">
+                        Dependency Level {lvl.level} ({lvl.nodes.length} tasks)
+                      </div>
 
-                    <div className="w-full flex flex-col gap-4">
+                      <div className="w-full flex flex-col gap-4">
                       {lvl.nodes.map((node, nodeIdx) => {
                         const isCritical = node.critical;
                         const float = node.float || 0;
@@ -822,8 +823,9 @@ export default function CPMChart({ project, activities, activeFileName, isHighli
                 ))}
               </div>
             </div>
-          </motion.div>
-        )}
+          </div>
+        </motion.div>
+      )}
 
         {activeTab === 'matrix' && (
           <motion.div

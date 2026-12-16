@@ -68,6 +68,7 @@ import {
   DEFAULT_CONDITION_1_REIMBURSABLES 
 } from '../data/defaultContractAmount';
 import WorkloadReportModal from './WorkloadReportModal';
+import { DuplicatePersonnelModal } from './DuplicatePersonnelModal';
 import ConsultantPerformanceKpiWidget, { DEFAULT_SUBMITTAL_KPIS, DEFAULT_SLA_TARGETS } from './ConsultantPerformanceKpiWidget';
 import ConsultantPerformanceMiniChart from './ConsultantPerformanceMiniChart';
 import { parseJvEntities, evaluateQualitativeGrade } from '../data/consultantEvaluationMatrix';
@@ -605,6 +606,10 @@ export default function SupervisionConsultantView({
 
   // Form states for Personnel
   const [personnelForm, setPersonnelForm] = useState<Partial<ConsultantPersonnel>>({
+    gender: 'Mr.',
+    firstName: '',
+    fatherName: '',
+    grandfatherName: '',
     name: '',
     position: '',
     category: 'Key Personnel',
@@ -619,6 +624,10 @@ export default function SupervisionConsultantView({
     siteStation: '',
     remarks: ''
   });
+
+  // Duplicate name matching state for personnel assignment
+  const [pendingDuplicateMatches, setPendingDuplicateMatches] = useState<ConsultantPersonnel[] | null>(null);
+  const [pendingPersonnelPayload, setPendingPersonnelPayload] = useState<any | null>(null);
 
   // Form states for Invoice
   const [invoiceForm, setInvoiceForm] = useState<Partial<ConsultantInvoice>>({
@@ -1646,75 +1655,80 @@ export default function SupervisionConsultantView({
     return [entry, ...currentLog];
   };
 
-  const handleSavePersonnel = () => {
-    if (!personnelForm.name?.trim() || !personnelForm.position?.trim()) {
-      alert('Please enter both the personnel name and specific position.');
-      return;
-    }
-    if (!personnelForm.assignmentDate) {
-      alert('Please specify the date of assignment.');
-      return;
-    }
-
+  const executeSavePersonnel = (resolvedPayload: any, matchedExistingPersonId?: string) => {
     const currentList = consultant.personnel || [];
     const currentHistory = consultant.personnelHistory || currentList;
     const currentAuditLog = consultant.personnelAuditLog || [];
     let updatedList: ConsultantPersonnel[];
     let updatedHistory: ConsultantPersonnel[];
 
-    const isDemobOrReplaced = personnelForm.status === 'Demobilized' || personnelForm.status === 'Replaced';
+    const isDemobOrReplaced = resolvedPayload.status === 'Demobilized' || resolvedPayload.status === 'Replaced';
     const todayDate = new Date().toISOString().split('T')[0];
     const effectiveDemobDate = isDemobOrReplaced
-      ? (personnelForm.demobilizationDate || todayDate)
-      : (personnelForm.demobilizationDate || '');
+      ? (resolvedPayload.demobilizationDate || todayDate)
+      : (resolvedPayload.demobilizationDate || '');
 
-    const resolvedPersonnelForm = {
-      ...personnelForm,
+    const prefix = resolvedPayload.gender === 'Miss' ? 'Miss' : 'Mr.';
+    const formattedName = `${prefix} ${resolvedPayload.firstName?.trim() || ''} ${resolvedPayload.fatherName?.trim() || ''} ${resolvedPayload.grandfatherName?.trim() || ''}`.replace(/\s+/g, ' ').trim();
+
+    // Unique Person ID & Personnel System ID ensuring no duplicate personId for same individual
+    const assignedPersonId = matchedExistingPersonId || resolvedPayload.personId || `PERS-ID-${Math.floor(100000 + Math.random() * 900000)}`;
+
+    const finalResolvedForm = {
+      ...resolvedPayload,
+      gender: prefix,
+      name: formattedName,
+      personId: assignedPersonId,
       demobilizationDate: effectiveDemobDate
     };
 
     const actionDesc = selectedPersonnel 
-      ? `Updated staff assignment record for ${resolvedPersonnelForm.name} (${resolvedPersonnelForm.position})${isDemobOrReplaced ? ` (Commitment completion date set to ${effectiveDemobDate})` : ''}` 
-      : `Assigned new staff member ${resolvedPersonnelForm.name} as ${resolvedPersonnelForm.position}`;
+      ? `Updated staff assignment record for ${finalResolvedForm.name} (${finalResolvedForm.position}) [ID: ${assignedPersonId}]` 
+      : `Assigned staff member ${finalResolvedForm.name} as ${finalResolvedForm.position} [ID: ${assignedPersonId}]`;
     const updatedAuditLog = recordPersonnelAuditLog(
       currentAuditLog,
       isDemobOrReplaced ? 'STATUS_CHANGE' : 'ASSIGNED',
-      resolvedPersonnelForm.name || '',
-      resolvedPersonnelForm.position || '',
-      resolvedPersonnelForm.category || 'Key Personnel',
+      finalResolvedForm.name || '',
+      finalResolvedForm.position || '',
+      finalResolvedForm.category || 'Key Personnel',
       actionDesc
     );
 
     if (selectedPersonnel) {
       // Edit
       updatedList = currentList.map(item => 
-        item.id === selectedPersonnel.id ? { ...item, ...resolvedPersonnelForm } as ConsultantPersonnel : item
+        item.id === selectedPersonnel.id ? { ...item, ...finalResolvedForm } as ConsultantPersonnel : item
       );
       updatedHistory = currentHistory.map(item =>
-        item.id === selectedPersonnel.id ? { ...item, ...resolvedPersonnelForm } as ConsultantPersonnel : item
+        item.id === selectedPersonnel.id ? { ...item, ...finalResolvedForm } as ConsultantPersonnel : item
       );
     } else {
       // Add new / insert assignment
       const newItem: ConsultantPersonnel = {
         id: 'pers_' + Date.now(),
-        name: resolvedPersonnelForm.name || '',
-        position: resolvedPersonnelForm.position || '',
-        category: resolvedPersonnelForm.category || 'Key Personnel',
-        assignmentDate: resolvedPersonnelForm.assignmentDate || todayDate,
-        demobilizationDate: resolvedPersonnelForm.demobilizationDate || '',
-        qualification: resolvedPersonnelForm.qualification || '',
-        yearsExperience: Number(resolvedPersonnelForm.yearsExperience) || 0,
-        status: resolvedPersonnelForm.status as any || 'Active',
-        manMonthsAllocated: Number(resolvedPersonnelForm.manMonthsAllocated) || 0,
-        manMonthsInput: Number(resolvedPersonnelForm.manMonthsInput) || 0,
-        contactPhone: resolvedPersonnelForm.contactPhone || '',
-        contactEmail: resolvedPersonnelForm.contactEmail || '',
-        siteStation: resolvedPersonnelForm.siteStation || '',
-        remarks: resolvedPersonnelForm.remarks || ''
+        personId: assignedPersonId,
+        gender: finalResolvedForm.gender,
+        firstName: finalResolvedForm.firstName || '',
+        fatherName: finalResolvedForm.fatherName || '',
+        grandfatherName: finalResolvedForm.grandfatherName || '',
+        name: finalResolvedForm.name,
+        position: finalResolvedForm.position || '',
+        category: finalResolvedForm.category || 'Key Personnel',
+        assignmentDate: finalResolvedForm.assignmentDate || todayDate,
+        demobilizationDate: finalResolvedForm.demobilizationDate || '',
+        qualification: finalResolvedForm.qualification || '',
+        yearsExperience: Number(finalResolvedForm.yearsExperience) || 0,
+        status: finalResolvedForm.status as any || 'Active',
+        manMonthsAllocated: Number(finalResolvedForm.manMonthsAllocated) || 0,
+        manMonthsInput: Number(finalResolvedForm.manMonthsInput) || 0,
+        contactPhone: finalResolvedForm.contactPhone || '',
+        contactEmail: finalResolvedForm.contactEmail || '',
+        siteStation: finalResolvedForm.siteStation || '',
+        remarks: finalResolvedForm.remarks || ''
       };
       updatedList = [newItem, ...currentList];
-      // Permanently preserve historical record in personnelHistory ensuring it remains even if deleted
-      updatedHistory = [newItem, ...currentHistory.filter(h => h.id !== newItem.id)];
+      // Permanently preserve historical record in personnelHistory ensuring unique personId mapping
+      updatedHistory = [newItem, ...currentHistory.filter(h => h.id !== newItem.id && h.personId !== assignedPersonId)];
     }
 
     const updatedConsultant: SupervisionConsultantInfo = {
@@ -1724,8 +1738,50 @@ export default function SupervisionConsultantView({
       personnelAuditLog: updatedAuditLog
     };
 
-    saveConsultantData(updatedConsultant, selectedPersonnel ? `Updated staff: ${personnelForm.name}` : `Assigned new staff: ${personnelForm.name}`);
+    saveConsultantData(updatedConsultant, selectedPersonnel ? `Updated staff: ${finalResolvedForm.name}` : `Assigned staff: ${finalResolvedForm.name}`);
     setIsPersonnelModalOpen(false);
+    setPendingDuplicateMatches(null);
+    setPendingPersonnelPayload(null);
+  };
+
+  const handleSavePersonnel = () => {
+    const fName = personnelForm.firstName?.trim() || '';
+    const faName = personnelForm.fatherName?.trim() || '';
+    const gName = personnelForm.grandfatherName?.trim() || '';
+    const pos = personnelForm.position?.trim() || '';
+
+    if (!fName || !faName || !gName || !pos) {
+      alert('Please fill out Name (First Name), Father Name, Grand Father Name, and Specific Position completely as per system standards.');
+      return;
+    }
+    if (!personnelForm.assignmentDate) {
+      alert('Please specify the date of assignment.');
+      return;
+    }
+
+    // Check for similar name across existing personnel history or active personnel to prevent duplication and offer selection
+    const allKnownPersonnel = consultant.personnelHistory || consultant.personnel || [];
+    const normalizedF = fName.toLowerCase();
+    const normalizedFa = faName.toLowerCase();
+    const normalizedG = gName.toLowerCase();
+
+    const similarMatches = allKnownPersonnel.filter(p => {
+      if (selectedPersonnel && p.id === selectedPersonnel.id) return false;
+      const pF = (p.firstName || '').toLowerCase().trim();
+      const pFa = (p.fatherName || '').toLowerCase().trim();
+      const pG = (p.grandfatherName || '').toLowerCase().trim();
+      const exactMatch = pF === normalizedF && pFa === normalizedFa && pG === normalizedG;
+      const partialMatch = pF === normalizedF && pFa === normalizedFa;
+      return exactMatch || partialMatch;
+    });
+
+    if (similarMatches.length > 0 && !selectedPersonnel) {
+      setPendingPersonnelPayload(personnelForm);
+      setPendingDuplicateMatches(similarMatches);
+      return;
+    }
+
+    executeSavePersonnel(personnelForm);
   };
 
   const handleDeletePersonnel = (pId: string, pName: string) => {
@@ -6536,29 +6592,75 @@ export default function SupervisionConsultantView({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block text-slate-500 font-semibold mb-1">
+                    Gender Title <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={personnelForm.gender || 'Mr.'}
+                    onChange={(e) => setPersonnelForm({ ...personnelForm, gender: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-slate-900 dark:text-white"
+                  >
+                    <option value="Mr.">Mr.</option>
+                    <option value="Miss">Miss</option>
+                  </select>
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="block text-slate-500 font-semibold mb-1">
-                    Personnel Full Name <span className="text-rose-500">*</span>
+                    Name (First Name) <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Eng. Yohannes Tadesse"
-                    value={personnelForm.name || ''}
-                    onChange={(e) => setPersonnelForm({ ...personnelForm, name: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-white"
+                    placeholder="e.g. Yohannes"
+                    value={personnelForm.firstName || ''}
+                    onChange={(e) => setPersonnelForm({ ...personnelForm, firstName: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-white font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-500 font-semibold mb-1">
+                    Father Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Tadesse"
+                    value={personnelForm.fatherName || ''}
+                    onChange={(e) => setPersonnelForm({ ...personnelForm, fatherName: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-white font-semibold"
                   />
                 </div>
 
                 <div className="sm:col-span-2">
+                  <label className="block text-slate-500 font-semibold mb-1">
+                    Grand Father Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Bekele"
+                    value={personnelForm.grandfatherName || ''}
+                    onChange={(e) => setPersonnelForm({ ...personnelForm, grandfatherName: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-white font-semibold"
+                  />
+                </div>
+
+                <div className="sm:col-span-3 bg-indigo-50/50 dark:bg-indigo-950/30 p-2.5 rounded-xl border border-indigo-100 dark:border-indigo-900/40 text-[11px] text-indigo-900 dark:text-indigo-200 font-mono">
+                  <span>Standard Name Preview: <strong>{`${personnelForm.gender || 'Mr.'} ${personnelForm.firstName || '[Name]'} ${personnelForm.fatherName || '[Father Name]'} ${personnelForm.grandfatherName || '[Grand Father Name]'}`}</strong></span>
+                </div>
+
+                <div className="sm:col-span-3">
                   <label className="block text-slate-500 font-semibold mb-1">
                     Specific Position / Key Role <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Senior Highway / Pavement Engineer, Structural Engineer, Materials Engineer"
+                    placeholder="e.g. Senior Highway / Pavement Engineer, Structural Engineer"
                     value={personnelForm.position || ''}
                     onChange={(e) => setPersonnelForm({ ...personnelForm, position: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-white"
@@ -7727,6 +7829,24 @@ export default function SupervisionConsultantView({
         currentProject={project}
         currentUser={currentUser}
         title="Supervision Personnel Workload & Project Commitments Report"
+      />
+
+      {/* Duplicate Personnel Match Selection Modal */}
+      <DuplicatePersonnelModal
+        pendingDuplicateMatches={pendingDuplicateMatches}
+        onClose={() => { setPendingDuplicateMatches(null); setPendingPersonnelPayload(null); }}
+        onSelectExisting={(matchedP) => {
+          executeSavePersonnel({
+            ...pendingPersonnelPayload,
+            personId: matchedP.personId || matchedP.id
+          }, matchedP.personId || matchedP.id);
+        }}
+        onCreateNew={() => {
+          const payload = pendingPersonnelPayload;
+          setPendingDuplicateMatches(null);
+          setPendingPersonnelPayload(null);
+          executeSavePersonnel(payload);
+        }}
       />
     </div>
   );

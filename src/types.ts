@@ -1063,8 +1063,13 @@ export interface DailyActivityRecord {
 }
 
 export interface ConsultantPersonnel {
-  id: string;
-  name: string;
+  id: string; // System unique personnel ID (e.g. PERS-2026-XXXX)
+  personId?: string; // Unique person ID for deduplication and cross-project tracking
+  gender?: 'Mr.' | 'Miss' | string;
+  firstName?: string; // Name
+  fatherName?: string; // Father Name
+  grandfatherName?: string; // Grand Father Name
+  name: string; // Full formatted name: "Mr. Name Father Name Grand Father Name" or "Miss Name Father Name Grand Father Name"
   position: string;
   category: 'Key Personnel' | 'Non-Key Professional' | 'Sub-Professional' | 'Technical Support' | 'Administrative Support' | string;
   assignmentDate: string; // Date of assignment (YYYY-MM-DD)
