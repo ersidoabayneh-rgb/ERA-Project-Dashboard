@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  FileText, Plus, ArrowRight, Clock, AlertTriangle, CheckCircle, Trash2,
-  UserCheck, History, Printer, Search, Filter, RefreshCw, Layers, ShieldAlert, Edit2, ChevronRight, ChevronDown, Download, FileSpreadsheet, FileCheck,
-  TrendingUp, AlertOctagon, SlidersHorizontal, X, Calendar, Zap, CheckCircle2, BarChart3, BookOpen, Sparkles, User as UserIcon, MessageSquare, PenTool,
+  FileText, Plus, ArrowRight, Clock, AlertTriangle, Trash2,
+  History, Printer, Search, Layers, ShieldAlert, Edit2, ChevronDown, Download, FileSpreadsheet,
+  AlertOctagon, SlidersHorizontal, X, Calendar, Zap, CheckCircle2, BookOpen, Sparkles, User as UserIcon, PenTool,
   ArrowUp, ArrowDown, ArrowUpDown, RotateCcw, ListOrdered, Building2,
   Hash, ShieldCheck, Activity, Fingerprint, FileCode, FileClock, MoreVertical
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { drawEraLogo, drawStandardDocumentHeader } from '../lib/pdfReportEngine';
+import { drawStandardDocumentHeader } from '../lib/pdfReportEngine';
 import { Project, IssueLogItem, IssueTransferRecord, IssueHistoryRecord, ResolutionStepRecord, DeptTimeRecord, IssueColumnChangeDetail, User, HistoryItem, formatAccounting } from '../types';
 
 interface IssueLogViewProps {
@@ -587,8 +587,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   >('priority');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const [pendingDaysThreshold, setPendingDaysThreshold] = useState<number>(14);
-  const [showTrendChart, setShowTrendChart] = useState<boolean>(false);
-  const [chartType, setChartType] = useState<'bar' | 'area'>('bar');
 
   // Adjustable table column widths (persisted locally per browser)
   const [columnWidths, setColumnWidths] = useState<Record<IssueTableColumnKey, number>>(() => {
@@ -1838,62 +1836,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   const isOverduePending = (item: IssueLogItem, threshold: number) => {
     return isPendingStatus(item.currentStatus) && calculateDaysPending(item.submittedDate) >= threshold;
   };
-
-  // Trend Data for Visual Analysis Chart
-  const trendData = React.useMemo(() => {
-    const monthsMap: Record<string, { monthKey: string; monthLabel: string; Critical: number; High: number; Medium: number; Low: number; Total: number }> = {};
-
-    issuesList.forEach(item => {
-      if (!item.submittedDate) return;
-      const d = new Date(item.submittedDate);
-      if (isNaN(d.getTime())) return;
-
-      const year = d.getFullYear();
-      const monthNum = String(d.getMonth() + 1).padStart(2, '0');
-      const key = `${year}-${monthNum}`;
-      const monthName = d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-
-      if (!monthsMap[key]) {
-        monthsMap[key] = {
-          monthKey: key,
-          monthLabel: monthName,
-          Critical: 0,
-          High: 0,
-          Medium: 0,
-          Low: 0,
-          Total: 0
-        };
-      }
-
-      const p = item.priority || 'Medium';
-      if (p === 'Critical') monthsMap[key].Critical += 1;
-      else if (p === 'High') monthsMap[key].High += 1;
-      else if (p === 'Medium') monthsMap[key].Medium += 1;
-      else if (p === 'Low') monthsMap[key].Low += 1;
-
-      monthsMap[key].Total += 1;
-    });
-
-    return Object.values(monthsMap).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-  }, [issuesList]);
-
-  const peakMonth = React.useMemo(() => {
-    if (!trendData.length) return { monthLabel: 'N/A', Total: 0 };
-    return trendData.reduce((prev, curr) => (curr.Total > prev.Total ? curr : prev), trendData[0]);
-  }, [trendData]);
-
-  const criticalAndHighPercentage = React.useMemo(() => {
-    if (!issuesList.length) return 0;
-    const severeCount = issuesList.filter(i => i.priority === 'Critical' || i.priority === 'High').length;
-    return Math.round((severeCount / issuesList.length) * 100);
-  }, [issuesList]);
-
-  const avgDaysPending = React.useMemo(() => {
-    const pendingItems = issuesList.filter(i => isPendingStatus(i.currentStatus));
-    if (!pendingItems.length) return 0;
-    const totalDays = pendingItems.reduce((acc, curr) => acc + calculateDaysPending(curr.submittedDate), 0);
-    return Math.round(totalDays / pendingItems.length);
-  }, [issuesList]);
 
   // New Issue Form
   const [newIssue, setNewIssue] = useState<Partial<IssueLogItem>>({
@@ -5489,7 +5431,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
               {/* Context Strip with Status Selector */}
               {(() => {
                 const info = getIssueTurnaroundInfo(selectedIssue);
-                const compiledData = compileResolutionJourneyData(selectedIssue);
                 return (
                   <div className="px-6 py-3 bg-gradient-to-r from-teal-50/80 via-slate-50 to-emerald-50/60 dark:from-teal-950/40 dark:via-slate-900/60 dark:to-emerald-950/30 border-b border-teal-200/60 dark:border-teal-900/40 text-xs shrink-0 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-3">

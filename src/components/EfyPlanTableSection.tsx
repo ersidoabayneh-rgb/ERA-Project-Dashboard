@@ -201,11 +201,15 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   const [showAddYear, setShowAddYear] = useState<boolean>(false);
   const [customYearInput, setCustomYearInput] = useState<string>('');
   const [confirmClearYear, setConfirmClearYear] = useState<boolean>(false);
+  const [pendingLockAction, setPendingLockAction] = useState<'lock' | 'unlock' | null>(null);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [clearedActualCells, setClearedActualCells] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     setSelectedEfyYear(resolveInitialEfyYear(project));
     setConfirmClearYear(false);
+    setPendingLockAction(null);
+    setNoticeMessage(null);
     setClearedActualCells(new Set());
   }, [project.id]);
 
@@ -262,7 +266,9 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     const eraMonth = Number(project.progressPlan?.era?.month ?? 0);
     const actualMonth = Number(project.progressPlan?.actual?.month ?? 0);
     if (project.efyPlans?.[activeProgressSlot.efyYear]?.isLocked) {
-      alert(`Locked Plan: ${activeProgressSlot.efyYear} EFY Plan is approved and locked by Directorate Admin. Master Admin must unlock it before importing updates.`);
+      setNoticeMessage(
+        `Locked Plan: ${activeProgressSlot.efyYear} EFY Plan is approved and locked by Directorate Admin. Master Admin must unlock it before importing updates.`
+      );
       return;
     }
     const { nextEfyPlans, slot } = buildEfyPlansFromProgressPlan(
@@ -280,7 +286,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
       const normalizedYr = normalizeEfyYearPlan(yrKey, nextEfyPlans[yrKey]);
       const actualArr = [...normalize12(normalizedYr.physicalActual)];
       let yrChanged = false;
-      Object.entries(monthMap).forEach(([idxStr, val]) => {
+      Object.entries(monthMap || {}).forEach(([idxStr, val]) => {
         const idx = Number(idxStr);
         if (idx >= 0 && idx < 12 && typeof val === 'number' && Number.isFinite(val)) {
           if (actualArr[idx] !== val) {
@@ -362,26 +368,31 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     setConfirmClearYear(false);
   };
 
-  const handleToggleLockEfyPlan = () => {
+  const requestToggleLockEfyPlan = () => {
     if (!onSaveEfyPlans) return;
     const currentlyLocked = Boolean(activePlan.isLocked);
     if (currentlyLocked) {
       if (!isMasterAdmin) {
-        alert(`Unauthorized: ${selectedEfyYear} EFY Plan is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`);
+        setNoticeMessage(
+          `Unauthorized: ${selectedEfyYear} EFY Plan is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`
+        );
         return;
       }
-      if (!window.confirm(`Unlock ${selectedEfyYear} EFY Plan & Pavement Progress Schedule so authorized personnel can edit it until Directorate Admin re-approves and locks it?`)) {
-        return;
-      }
+      setPendingLockAction('unlock');
     } else {
       if (!isDirectorateAdmin) {
-        alert('Unauthorized: Approving and locking EFY Plans is restricted exclusively to Directorate Admin.');
+        setNoticeMessage('Unauthorized: Approving and locking EFY Plans is restricted exclusively to Directorate Admin.');
         return;
       }
-      if (!window.confirm(`Approve & Lock ${selectedEfyYear} EFY Plan & Pavement Progress Schedule? Once approved and locked, all figures for ${selectedEfyYear} EFY will be read-only for all users until unlocked by Master Admin.`)) {
-        return;
-      }
+      setPendingLockAction('lock');
     }
+  };
+
+  const confirmToggleLockEfyPlan = () => {
+    if (!onSaveEfyPlans || !pendingLockAction) return;
+    const currentlyLocked = pendingLockAction === 'unlock';
+    if (currentlyLocked && !isMasterAdmin) return;
+    if (!currentlyLocked && !isDirectorateAdmin) return;
 
     const nowIso = new Date().toISOString();
     const actorName =
@@ -407,6 +418,8 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
       [selectedEfyYear]: updatedYearPlan
     };
 
+    setPendingLockAction(null);
+    setNoticeMessage(null);
     onSaveEfyPlans(
       nextPlans,
       !currentlyLocked
@@ -937,30 +950,82 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
           )}
 
           {onSaveEfyPlans && !isEfyYearLocked && isDirectorateAdmin && (
-            <button
-              type="button"
-              onClick={handleToggleLockEfyPlan}
-              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer whitespace-nowrap shrink-0"
-              title={`Directorate Admin Only: Approve & Lock ${selectedEfyYear} EFY Plan against further edits`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Approve &amp; Lock {selectedEfyYear} Plan</span>
-            </button>
+            pendingLockAction === 'lock' ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={confirmToggleLockEfyPlan}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Confirm Lock {selectedEfyYear}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingLockAction(null)}
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={requestToggleLockEfyPlan}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                title={`Directorate Admin Only: Approve & Lock ${selectedEfyYear} EFY Plan against further edits`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Approve &amp; Lock {selectedEfyYear} Plan</span>
+              </button>
+            )
           )}
 
           {onSaveEfyPlans && isEfyYearLocked && isMasterAdmin && (
-            <button
-              type="button"
-              onClick={handleToggleLockEfyPlan}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer whitespace-nowrap shrink-0"
-              title={`Master Admin Only: Unlock ${selectedEfyYear} EFY Plan for edits`}
-            >
-              <Unlock className="w-3.5 h-3.5" />
-              <span>Unlock {selectedEfyYear} Plan</span>
-            </button>
+            pendingLockAction === 'unlock' ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={confirmToggleLockEfyPlan}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Confirm Unlock {selectedEfyYear}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingLockAction(null)}
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={requestToggleLockEfyPlan}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                title={`Master Admin Only: Unlock ${selectedEfyYear} EFY Plan for edits`}
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Unlock {selectedEfyYear} Plan</span>
+              </button>
+            )
           )}
         </div>
       </div>
+
+      {/* Inline Notice Banner (replaces browser alert dialogs) */}
+      {noticeMessage && (
+        <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+          <span>{noticeMessage}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMessage(null)}
+            className="text-amber-700 dark:text-amber-300 hover:underline font-semibold shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Directorate Admin Approval & Lock Banner */}
       {isEfyYearLocked && (

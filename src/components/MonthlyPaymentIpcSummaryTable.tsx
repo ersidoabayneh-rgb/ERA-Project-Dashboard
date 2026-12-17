@@ -7,17 +7,13 @@ import {
   Trash2, 
   ChevronDown, 
   ChevronUp, 
-  FileText, 
-  CheckCircle2, 
   Calendar, 
   Calculator,
   Coins,
-  ArrowRightLeft,
   AlertTriangle,
   Clock,
   Percent,
   ShieldAlert,
-  Info,
   Scale,
   RotateCcw,
   Edit3,
@@ -25,7 +21,6 @@ import {
 } from 'lucide-react';
 import { Project, IpcItem, formatAccounting } from '../types';
 import { calculateIpcMaturation, calculateProjectIpcSummary } from '../lib/ipcCalculations';
-import { getFidicContractInfo } from '../lib/fidicClauseEngine';
 
 interface AmountInputProps {
   value: number;
@@ -105,10 +100,6 @@ export default function MonthlyPaymentIpcSummaryTable({
   const ipcTracker = project.ipcTracker || [];
   const exchangeRate = project.usdExchangeRate !== undefined ? project.usdExchangeRate : 57.50;
   const annualInterestRate = project.annualInterestRate !== undefined ? project.annualInterestRate : 16.50;
-
-  const fidicInfo = getFidicContractInfo(project);
-  const paymentClauseStr = fidicInfo.clauses.ipcPayment;
-  const interestClauseStr = fidicInfo.editionYear === '1987' ? 'Clause 60.10 [Interest for Delay]' : 'Sub-Clause 14.8 [Delayed Payment / Financing Charges]';
 
   const [expandedIpcId, setExpandedIpcId] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<'All' | 'Paid' | 'Unpaid' | 'Partially Paid' | 'Matured Overdue'>('All');

@@ -483,7 +483,8 @@ app.post(
   '/api/attachments/:attachmentId',
   express.raw({ type: 'application/octet-stream', limit: '10mb' }),
   (req: Request, res: Response): void => {
-    const paths = resolveAttachmentPaths(req.params.attachmentId);
+    const attachmentId = String(req.params.attachmentId || '');
+    const paths = resolveAttachmentPaths(attachmentId);
     if (!paths) {
       res.status(400).json({ error: 'Invalid attachment identifier.' });
       return;
@@ -499,7 +500,7 @@ app.post(
       return;
     }
 
-    const rawName = String(req.headers['x-attachment-name'] || req.params.attachmentId);
+    const rawName = String(req.headers['x-attachment-name'] || attachmentId);
     let fileName = rawName;
     try {
       fileName = decodeURIComponent(rawName);
@@ -516,8 +517,8 @@ app.post(
       );
       res.json({
         success: true,
-        id: req.params.attachmentId,
-        storageUrl: `/api/attachments/${encodeURIComponent(req.params.attachmentId)}`,
+        id: attachmentId,
+        storageUrl: `/api/attachments/${encodeURIComponent(attachmentId)}`,
         sizeBytes: body.length
       });
     } catch (err: any) {
@@ -528,13 +529,14 @@ app.post(
 );
 
 app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
-  const paths = resolveAttachmentPaths(req.params.attachmentId);
+  const attachmentId = String(req.params.attachmentId || '');
+  const paths = resolveAttachmentPaths(attachmentId);
   if (!paths || !fs.existsSync(paths.binPath)) {
     res.status(404).json({ error: 'Attachment not found.' });
     return;
   }
 
-  let fileName = `${req.params.attachmentId}.bin`;
+  let fileName = `${attachmentId}.bin`;
   let fileType = 'application/octet-stream';
   if (fs.existsSync(paths.metaPath)) {
     try {
@@ -551,7 +553,8 @@ app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void =>
 });
 
 app.delete('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
-  const paths = resolveAttachmentPaths(req.params.attachmentId);
+  const attachmentId = String(req.params.attachmentId || '');
+  const paths = resolveAttachmentPaths(attachmentId);
   if (!paths) {
     res.status(400).json({ error: 'Invalid attachment identifier.' });
     return;
