@@ -25,6 +25,7 @@ import {
   calculateAndPersistSixMonthAverages
 } from '../data/defaultProject';
 import { calculateProjectEvm } from '../lib/evmCalculations';
+import { calculateIpcMaturation } from '../lib/ipcCalculations';
 import { getProjectConsultantEvaluation } from '../data/consultantEvaluationMatrix';
 import { 
   getFidicContractInfo, 
@@ -735,58 +736,59 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
   let maturedUnpaidNetUsd = 0;
   const today = new Date();
 
-  // Aggregate unpaid net portions in native currencies
-  trackerIpcs.forEach(item => {
-    const isEtbUnpaid = (item.statusEtb || item.status) === 'Unpaid';
-    const isUsdUnpaid = hasUsdPayments && (item.statusUsd || item.status) === 'Unpaid';
-    if (isEtbUnpaid) {
-      totalUnpaidNetEtb += item.certifiedEtb || 0;
-    }
-    if (isUsdUnpaid) {
-      totalUnpaidNetUsd += item.certifiedUsd || 0;
-    }
-  });
-  
-  const unpaidIpcsDetails = trackerIpcs.map(item => {
-    const isEtbUnpaid = (item.statusEtb || item.status) === 'Unpaid';
-    const isUsdUnpaid = hasUsdPayments && (item.statusUsd || item.status) === 'Unpaid';
-    
-    let itemAmountEtb = 0;
-    if (isEtbUnpaid) itemAmountEtb += item.certifiedEtb || 0;
-    if (isUsdUnpaid) itemAmountEtb += (item.certifiedUsd || 0) * rateIpc;
-    
-    if (isEtbUnpaid || isUsdUnpaid) {
+  const allUnpaidIpcsDetails = trackerIpcs
+    .map((item, idx) => {
+      const mat = calculateIpcMaturation(
+        item,
+        p.annualInterestRate !== undefined ? p.annualInterestRate : 16.5,
+        rateIpc,
+        today,
+        true
+      );
+      const etbStatus = item.statusEtb || item.status || 'Unpaid';
+      const usdStatus = item.statusUsd || item.status || 'Unpaid';
+      const unpaidEtb = mat.unpaidCertifiedEtb;
+      const unpaidUsd = mat.unpaidCertifiedUsd;
+      const isZeroPlaceholderUnpaid =
+        (item.certifiedEtb || 0) === 0 &&
+        (item.certifiedUsd || 0) === 0 &&
+        (etbStatus !== 'Paid' || (hasUsdPayments && usdStatus !== 'Paid'));
+
+      if (unpaidEtb <= 0 && unpaidUsd <= 0 && !isZeroPlaceholderUnpaid) {
+        return null;
+      }
+
+      const itemAmountEtb = unpaidEtb + unpaidUsd * rateIpc;
+      const isMatured = mat.daysElapsed > 56;
+      const isPartiallyPaid =
+        etbStatus === 'Partially Paid' ||
+        usdStatus === 'Partially Paid' ||
+        (etbStatus === 'Paid' && usdStatus !== 'Paid') ||
+        (usdStatus === 'Paid' && etbStatus !== 'Paid');
+
+      totalUnpaidNetEtb += unpaidEtb;
+      totalUnpaidNetUsd += unpaidUsd;
       totalUnpaidIpcsEtb += itemAmountEtb;
-    }
-    
-    let daysElapsed = 0;
-    let isMatured = false;
-    if (item.submissionDate) {
-      const subDate = new Date(item.submissionDate);
-      const diffTime = today.getTime() - subDate.getTime();
-      daysElapsed = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-      if (daysElapsed < 0) daysElapsed = 0;
-      // standard FIDIC 56 days limit
-      isMatured = daysElapsed > 56;
-    }
-    
-    if (isMatured) {
-      if (isEtbUnpaid) maturedUnpaidNetEtb += item.certifiedEtb || 0;
-      if (isUsdUnpaid) maturedUnpaidNetUsd += item.certifiedUsd || 0;
-      if (isEtbUnpaid || isUsdUnpaid) {
+
+      if (isMatured) {
+        maturedUnpaidNetEtb += unpaidEtb;
+        maturedUnpaidNetUsd += unpaidUsd;
         maturedUnpaidIpcsEtb += itemAmountEtb;
       }
-    }
-    
-    return {
-      paymentNo: item.paymentNo,
-      daysElapsed,
-      amountEtb: itemAmountEtb,
-      certifiedEtb: isEtbUnpaid ? item.certifiedEtb || 0 : 0,
-      certifiedUsd: isUsdUnpaid ? item.certifiedUsd || 0 : 0,
-      isMatured: isMatured && (isEtbUnpaid || isUsdUnpaid)
-    };
-  }).filter(d => d.isMatured);
+
+      return {
+        paymentNo: item.paymentNo || `IPC #${idx + 1}`,
+        submissionDate: item.submissionDate || 'N/A',
+        daysElapsed: mat.daysElapsed,
+        overdueDays: Math.max(0, mat.daysElapsed - 56),
+        amountEtb: itemAmountEtb,
+        certifiedEtb: unpaidEtb,
+        certifiedUsd: unpaidUsd,
+        isMatured,
+        isPartiallyPaid
+      };
+    })
+    .filter((d): d is NonNullable<typeof d> => d !== null);
   
   // Dynamic KPI score calculation for the 12 groups
   const getKpiScores = () => {
@@ -1226,6 +1228,18 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     let curY = margin + 56;
     let pageCount = 1;
 
+    const fitPdfText = (text: string, maxW: number, fontSize: number, bold = false): string => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      const limit = Math.max(10, maxW);
+      let s = (text ?? '').toString();
+      if (doc.getTextWidth(s) <= limit) return s;
+      while (doc.getTextWidth(s + '..') > limit && s.length > 2) {
+        s = s.slice(0, -1);
+      }
+      return s + '..';
+    };
+
     const drawPageDecorations = () => {
       // Running Header (from page 2 onwards)
       if (pageCount > 1) {
@@ -1236,12 +1250,16 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
         doc.text("ETHIOPIAN ROADS ADMINISTRATION", margin + 26, margin + 14);
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(100, 116, 139); // slate-500
-        doc.text("• CONTRACT COMPLIANCE & PERFORMANCE AUDIT", margin + 175, margin + 14);
+        doc.text(
+          fitPdfText("• CONTRACT COMPLIANCE & PERFORMANCE AUDIT", contentWidth - 185, 7, false),
+          margin + 175,
+          margin + 14
+        );
         doc.setDrawColor(226, 232, 240); // slate-200
         doc.line(margin + 2, margin + 24, pageWidth - margin - 2, margin + 24);
       }
 
-      // Page border strictly at 1-inch (72 pt) margin
+      // Page border strictly at 1-inch (36 pt) margin
       doc.setDrawColor(226, 232, 240);
       doc.setLineWidth(0.75);
       doc.roundedRect(margin, margin, contentWidth, pageHeight - (margin * 2), 4, 4, 'S');
@@ -1250,13 +1268,19 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       doc.setFillColor(37, 99, 235);
       doc.rect(margin + 2, margin + 1, contentWidth - 4, 3, 'F');
 
-      // Running Footer
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
-      doc.setTextColor(148, 163, 184); // slate-400
+      // Running Footer (fitted so project name never overlaps page number)
       doc.setDrawColor(226, 232, 240);
       doc.line(margin + 2, pageHeight - margin - 20, pageWidth - margin - 2, pageHeight - margin - 20);
-      doc.text(`CONFIDENTIAL - BOARD REGULATORY REPORT • PROJECT: ${(p.name || 'Untitled Project').toUpperCase()}`, margin + 6, pageHeight - margin - 8);
+      doc.setTextColor(148, 163, 184); // slate-400
+      const footerLeft = fitPdfText(
+        `CONFIDENTIAL - BOARD REGULATORY REPORT • PROJECT: ${(p.name || 'Untitled Project').toUpperCase()}`,
+        contentWidth - 70,
+        7,
+        false
+      );
+      doc.text(footerLeft, margin + 6, pageHeight - margin - 8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
       doc.text(`Page ${pageCount}`, pageWidth - margin - 6, pageHeight - margin - 8, { align: 'right' });
       pageCount++;
     };
@@ -1316,160 +1340,174 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     doc.setTextColor(71, 85, 105);
     doc.text(`REF: ERA-AUD-${new Date().getFullYear()} • OFFICIAL`, dateStampX + 8, margin + 35);
 
-    // Header Title Text matching print layout precisely
+    // Header Title Text matching print layout precisely (fitted within titleMaxWidth)
     const titleStartX = margin + 48;
     const titleMaxWidth = dateStampX - titleStartX - 10;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
     doc.setTextColor(15, 23, 42);
-    doc.text("ETHIOPIAN ROADS ADMINISTRATION (ERA)", titleStartX, margin + 17);
+    doc.text(fitPdfText("ETHIOPIAN ROADS ADMINISTRATION (ERA)", titleMaxWidth, 10.5, true), titleStartX, margin + 17);
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
     doc.setTextColor(37, 99, 235); // blue-600
-    const splitTitle = doc.splitTextToSize("FEDERAL ROAD PROJECT COMPLIANCE & PERFORMANCE AUDIT REPORT", titleMaxWidth);
-    doc.text(splitTitle[0], titleStartX, margin + 28);
+    doc.text(
+      fitPdfText("FEDERAL ROAD PROJECT COMPLIANCE & PERFORMANCE AUDIT REPORT", titleMaxWidth, 8.2, true),
+      titleStartX,
+      margin + 28
+    );
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7);
     doc.setTextColor(100, 116, 139); // slate-500
-    const subTitleProj = doc.splitTextToSize(`PROJECT: ${(p.name || 'Untitled').slice(0, 45)}   •   STATUS: OFFICIAL AUDIT`, titleMaxWidth);
-    doc.text(subTitleProj[0], titleStartX, margin + 38);
+    doc.text(
+      fitPdfText(`PROJECT: ${p.name || 'Untitled'} • STATUS: OFFICIAL AUDIT`, titleMaxWidth, 7, false),
+      titleStartX,
+      margin + 38
+    );
 
     // Solid border partition below main header
     doc.setFillColor(30, 41, 59); // slate-800
     doc.rect(margin + 2, margin + 48, contentWidth - 4, 1.5, 'F');
 
-    // Section 1: Project Identification Profile
+    // Section 1: Project Identification Profile (dynamic row heights prevent any overlap)
     drawSectionHeader("1. Project Identification Profile");
-    checkSpace(90);
 
-    // Profile card container rectangle
+    const s1LeftX = 50;
+    const s1RightX = 305;
+    const s1LeftW = 242;
+    const s1RightW = pageWidth - margin - s1RightX - 10;
+
+    const contractTypeName = `${p.contractType === 'DB' ? 'DB' : 'DBB'} • ${p.fidicContractType ? p.fidicContractType.split(' (')[0] : (p.contractType === 'DB' ? 'FIDIC Yellow' : 'FIDIC Red')}`;
+    const consultantDisplay = `${consultantEval.firmName} (Grade ${consultantEval.officialGrade} • ${consultantEval.overallScore.toFixed(1)}%)`;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    const s1Rows = [
+      {
+        leftLabel: 'PROJECT CONTRACT NAME',
+        leftLines: doc.splitTextToSize(p.name || 'Untitled Project', s1LeftW) as string[],
+        rightLabel: 'DELIVERY / FIDIC BOOK',
+        rightLines: doc.splitTextToSize(contractTypeName, s1RightW) as string[]
+      },
+      {
+        leftLabel: 'PROJECT EMPLOYER',
+        leftLines: doc.splitTextToSize(p.client || 'ERA', s1LeftW) as string[],
+        rightLabel: 'DESIGN CONSULTANT',
+        rightLines: doc.splitTextToSize(consultantDisplay, s1RightW) as string[]
+      },
+      {
+        leftLabel: 'MAIN CONTRACTOR',
+        leftLines: doc.splitTextToSize(p.contractor || 'N/A', s1LeftW) as string[],
+        rightLabel: 'ROAD WAY LENGTH',
+        rightLines: [`${p.lengthKm || 0} Km`]
+      }
+    ];
+
+    const s1RowHeights = s1Rows.map(r => Math.max(r.leftLines.length, r.rightLines.length) * 9 + 15);
+    const s1TotalH = 14 + s1RowHeights.reduce((a, b) => a + b, 0);
+    checkSpace(s1TotalH + 8);
+
     doc.setFillColor(248, 250, 252); // slate-50
     doc.setDrawColor(226, 232, 240); // slate-200
-    doc.rect(margin, curY, contentWidth, 85, 'DF');
+    doc.rect(margin, curY, contentWidth, s1TotalH, 'DF');
 
-    doc.setFontSize(7.5);
-    
-    // Left column metadata
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(100, 116, 139);
-    doc.text("PROJECT CONTRACT NAME", 55, curY + 18);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    const projLines = doc.splitTextToSize(p.name, 220);
-    doc.text(projLines, 55, curY + 28);
+    let s1Y = curY + 14;
+    s1Rows.forEach((row, rIdx) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(row.leftLabel, s1LeftX, s1Y);
+      doc.text(row.rightLabel, s1RightX, s1Y);
 
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(100, 116, 139);
-    doc.text("PROJECT EMPLOYER", 55, curY + 48);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(p.client || 'ERA', 55, curY + 58);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(15, 23, 42);
+      row.leftLines.forEach((ln, lIdx) => {
+        doc.text(ln, s1LeftX, s1Y + 10 + lIdx * 9);
+      });
+      row.rightLines.forEach((ln, lIdx) => {
+        doc.text(ln, s1RightX, s1Y + 10 + lIdx * 9);
+      });
 
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(100, 116, 139);
-    doc.text("MAIN CONTRACTOR", 55, curY + 70);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(p.contractor || 'N/A', 55, curY + 80);
+      s1Y += s1RowHeights[rIdx];
+    });
 
-    // Right column metadata
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(100, 116, 139);
-    doc.text("DELIVERY / FIDIC BOOK", 310, curY + 18);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    const contractTypeName = `${p.contractType === 'DB' ? 'DB' : 'DBB'} • ${p.fidicContractType ? p.fidicContractType.split(' (')[0] : (p.contractType === 'DB' ? 'FIDIC Yellow' : 'FIDIC Red')}`;
-    doc.text(contractTypeName.length > 38 ? contractTypeName.substring(0, 36) + '...' : contractTypeName, 310, curY + 28);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(100, 116, 139);
-    doc.text("DESIGN CONSULTANT", 310, curY + 48);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    const consultantDisplay = `${consultantEval.firmName} (Grade ${consultantEval.officialGrade} • ${consultantEval.overallScore.toFixed(1)}%)`;
-    doc.text(consultantDisplay.length > 38 ? consultantDisplay.substring(0, 36) + '...' : consultantDisplay, 310, curY + 58);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(100, 116, 139);
-    doc.text("ROAD WAY LENGTH", 310, curY + 70);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(`${p.lengthKm} Km`, 310, curY + 80);
-
-    curY += 98; // safe separation spacing
+    curY += s1TotalH + 12;
 
     // Section 2: Executive Performance Indicators Audit
     drawSectionHeader("2. Executive Performance Indicators Audit");
-    checkSpace(95);
 
     const cardWidth = (pageWidth - 92) / 2; // split page print size
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    const cpiDetailText = CPI >= 1.0
+      ? "Project outlays confirm healthy financial alignment under the allocated BOQ divisions series."
+      : "Financial outlays exceed physical accomplishments. Expenditure lagging against earned outlays.";
+    const cpiDetailLines = doc.splitTextToSize(cpiDetailText, cardWidth - 22) as string[];
+    const spiDetailText = SPI >= 1.0
+      ? "Timeline tracking parameters confirm execution is ahead or equal to original planned baselines."
+      : "Significant timeline gap discovered. Urgent resource deployment required to recover lagging milestones.";
+    const spiDetailLines = doc.splitTextToSize(spiDetailText, cardWidth - 22) as string[];
+    const s2CardH = Math.max(82, 56 + Math.max(cpiDetailLines.length, spiDetailLines.length) * 9 + 6);
+    checkSpace(s2CardH + 12);
 
     // CPI block frame
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
-    doc.rect(40, curY, cardWidth, 80, 'DF');
+    doc.rect(40, curY, cardWidth, s2CardH, 'DF');
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text("COST STATUS INDEX", 52, curY + 18);
+    doc.text(fitPdfText("COST STATUS INDEX", cardWidth - 96, 7.5, true), 52, curY + 18);
 
-    // CPI indicator badge
     const cpiStatus = CPI >= 1.0 ? 'UNDER-BUDGET' : 'CHECK VARIANCE';
     if (CPI >= 1.0) {
-      doc.setFillColor(209, 250, 229); // emerald-100
-      doc.setTextColor(5, 150, 105);   // emerald-600
+      doc.setFillColor(209, 250, 229);
+      doc.setTextColor(5, 150, 105);
     } else {
-      doc.setFillColor(254, 243, 199); // amber-100
-      doc.setTextColor(217, 119, 6);   // amber-600
+      doc.setFillColor(254, 243, 199);
+      doc.setTextColor(217, 119, 6);
     }
-    doc.roundedRect(40 + cardWidth - 85, curY + 10, 78, 12, 3, 3, 'F');
-    doc.setFontSize(6.5);
+    doc.roundedRect(40 + cardWidth - 84, curY + 10, 76, 12, 3, 3, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.2);
     doc.text(cpiStatus, 40 + cardWidth - 46, curY + 18, { align: 'center' });
 
+    const cpiValStr = CPI.toFixed(3);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(15);
     doc.setTextColor(15, 23, 42);
-    doc.text(CPI.toFixed(3), 52, curY + 42);
+    doc.text(cpiValStr, 52, curY + 42);
+    const cpiValW = doc.getTextWidth(cpiValStr);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(148, 163, 184);
-    doc.text("CPI Ratio", 102, curY + 41);
+    doc.text("CPI Ratio", 52 + cpiValW + 6, curY + 41);
 
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(71, 85, 105);
-    const cpiDetailText = CPI >= 1.0 
-      ? "Project outlays confirm healthy financial alignment under the allocated BOQ divisions series." 
-      : "Financial outlays exceed physical accomplishments. Expenditure lagging against earned outlays.";
-    const cpiDetailLines = doc.splitTextToSize(cpiDetailText, cardWidth - 22);
-    doc.text(cpiDetailLines, 52, curY + 56);
-
+    cpiDetailLines.forEach((ln, lIdx) => {
+      doc.text(ln, 52, curY + 56 + lIdx * 9);
+    });
 
     // SPI block frame
+    const spiBoxX = 40 + cardWidth + 12;
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
-    doc.rect(40 + cardWidth + 12, curY, cardWidth, 80, 'DF');
+    doc.rect(spiBoxX, curY, cardWidth, s2CardH, 'DF');
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text("SCHEDULE STATUS INDEX", 40 + cardWidth + 24, curY + 18);
+    doc.text(fitPdfText("SCHEDULE STATUS INDEX", cardWidth - 96, 7.5, true), spiBoxX + 12, curY + 18);
 
-    // SPI indicator badge
     const spiStatus = SPI >= 1.0 ? 'ON-SCHEDULE' : 'DELAYED PROGRESS';
     if (SPI >= 1.0) {
-      doc.setFillColor(209, 250, 229); // emerald-100
-      doc.setTextColor(5, 150, 105);   // emerald-600
+      doc.setFillColor(209, 250, 229);
+      doc.setTextColor(5, 150, 105);
     } else {
-      doc.setFillColor(254, 226, 226); // rose-100
-      doc.setTextColor(225, 29, 72);   // rose-600
+      doc.setFillColor(254, 226, 226);
+      doc.setTextColor(225, 29, 72);
     }
-    doc.roundedRect(40 + cardWidth * 2 + 12 - 85, curY + 10, 78, 12, 3, 3, 'F');
-    doc.setFontSize(6.5);
-    doc.text(spiStatus, 40 + cardWidth * 2 + 12 - 46, curY + 18, { align: 'center' });
+    doc.roundedRect(spiBoxX + cardWidth - 84, curY + 10, 76, 12, 3, 3, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.2);
+    doc.text(spiStatus, spiBoxX + cardWidth - 46, curY + 18, { align: 'center' });
 
+    const spiValStr = SPI.toFixed(3);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(15);
     if (SPI >= 1.0) {
@@ -1477,21 +1515,21 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     } else {
       doc.setTextColor(225, 29, 72);
     }
-    doc.text(SPI.toFixed(3), 40 + cardWidth + 24, curY + 42);
+    doc.text(spiValStr, spiBoxX + 12, curY + 42);
+    const spiValW = doc.getTextWidth(spiValStr);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(148, 163, 184);
-    doc.text("SPI Ratio", 40 + cardWidth + 24 + 50, curY + 41);
+    doc.text("SPI Ratio", spiBoxX + 12 + spiValW + 6, curY + 41);
 
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(71, 85, 105);
-    const spiDetailText = SPI >= 1.0 
-      ? "Timeline tracking parameters confirm execution is ahead or equal to original planned baselines." 
-      : "Significant timeline gap discovered. Urgent resource deployment required to recover lagging milestones.";
-    const spiDetailLines = doc.splitTextToSize(spiDetailText, cardWidth - 22);
-    doc.text(spiDetailLines, 40 + cardWidth + 24, curY + 56);
+    spiDetailLines.forEach((ln, lIdx) => {
+      doc.text(ln, spiBoxX + 12, curY + 56 + lIdx * 9);
+    });
 
-    curY += 94;
+    curY += s2CardH + 14;
 
     // Section 3: Physical Accomplishment vs Target S-Curve
     drawSectionHeader("3. Physical Accomplishment vs Target S-Curve");
@@ -1509,22 +1547,26 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(59, 130, 246); // blue-500
-    doc.text(`${physicalProgress.toFixed(2)}% Completed`, pageWidth - 145, curY + 22);
+    doc.text(`${physicalProgress.toFixed(2)}% Completed`, pageWidth - 55, curY + 22, { align: 'right' });
 
     // Progress bar components
     doc.setFillColor(241, 245, 249);
     doc.roundedRect(55, curY + 30, pageWidth - 110, 10, 4, 4, 'F');
-    
+
     doc.setFillColor(37, 99, 235); // blue-600
     const barFillWidth = Math.max(0, Math.min(100, physicalProgress) / 100 * (pageWidth - 110));
     doc.roundedRect(55, curY + 30, barFillWidth, 10, 4, 4, 'F');
 
     // Planning metrics beneath progress track
+    const sCurveVariance = physicalProgress - plannedPct;
+    const sCurveVarianceLabel = sCurveVariance >= 0
+      ? `S-Curve Ahead: +${sCurveVariance.toFixed(2)}%`
+      : `S-Curve Slippage: ${sCurveVariance.toFixed(2)}%`;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(`Cumulative Target Planned: ${plannedPct.toFixed(2)}%`, 55, curY + 50);
-    doc.text(`S-Curve Slippage: -${(plannedPct - physicalProgress).toFixed(2)}%`, pageWidth - 55, curY + 50, { align: 'right' });
+    doc.text(sCurveVarianceLabel, pageWidth - 55, curY + 50, { align: 'right' });
 
     // Dash divider separating date bounds
     doc.setDrawColor(226, 232, 240);
@@ -1536,49 +1578,80 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     doc.setFontSize(7);
     doc.setTextColor(148, 163, 184);
     doc.text("COMMENCEMENT DATE", 55, curY + 70);
-    doc.text("REVISED COMPLETION TARGET (EOT)", 300, curY + 70);
+    doc.text("REVISED COMPLETION TARGET (EOT)", 305, curY + 70);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(30, 41, 59);
     doc.text(ocDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), 55, curY + 80);
     doc.setTextColor(220, 38, 38); // rose-600 alert style
-    doc.text(rcDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), 300, curY + 80);
+    doc.text(rcDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), 305, curY + 80);
 
     curY += 102;
 
-    // Section 3b: Data Inconsistency & Integrity Audit Alerts
+    // Section 3b: Data Inconsistency & Integrity Audit Alerts (dynamic wrapped heights)
     drawSectionHeader("3b. Data Inconsistency & Integrity Audit Alerts");
-    checkSpace(65);
 
     if (inconsistencyAlerts.length > 0) {
+      const s3bW = pageWidth - 80;
+      const wrappedAlerts = inconsistencyAlerts.map(alert => {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7);
+        const titleLines = doc.splitTextToSize(`• [${alert.category}] ${alert.title}`, s3bW - 24) as string[];
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        const detailLines = doc.splitTextToSize(
+          `Expected: ${alert.expectedValue}  |  Actual: ${alert.actualValue}  |  Variance: ${alert.discrepancy}`,
+          s3bW - 32
+        ) as string[];
+        const itemH = titleLines.length * 8.5 + detailLines.length * 8 + 6;
+        return { titleLines, detailLines, itemH };
+      });
+      const totalAlertsH = 24 + wrappedAlerts.reduce((acc, a) => acc + a.itemH, 0);
+      checkSpace(Math.min(totalAlertsH + 10, 120));
+
       doc.setFillColor(254, 242, 242);
       doc.setDrawColor(254, 202, 202);
-      const boxHeight = 22 + (inconsistencyAlerts.length * 18);
-      doc.roundedRect(40, curY, pageWidth - 80, boxHeight, 4, 4, 'DF');
-
+      doc.roundedRect(40, curY, s3bW, 20, 4, 4, 'DF');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
       doc.setTextColor(185, 28, 28);
-      doc.text(`DATA INTEGRITY AUDIT: ${inconsistencyAlerts.length} DISCREPANCY ALERT(S) FLAGGED`, 52, curY + 14);
+      doc.text(`DATA INTEGRITY AUDIT: ${inconsistencyAlerts.length} DISCREPANCY ALERT(S) FLAGGED`, 52, curY + 13);
+      curY += 20;
 
-      let alertY = curY + 26;
-      inconsistencyAlerts.forEach((alert) => {
+      wrappedAlerts.forEach(a => {
+        if (curY + a.itemH > pageHeight - margin - 28) {
+          doc.addPage();
+          curY = margin + 32;
+          drawPageDecorations();
+        }
+        doc.setFillColor(254, 242, 242);
+        doc.setDrawColor(254, 202, 202);
+        doc.rect(40, curY, s3bW, a.itemH, 'DF');
+
+        let lineY = curY + 10;
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7);
         doc.setTextColor(15, 23, 42);
-        doc.text(`• [${alert.category}] ${alert.title}`, 52, alertY);
+        a.titleLines.forEach(ln => {
+          doc.text(ln, 52, lineY);
+          lineY += 8.5;
+        });
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.5);
         doc.setTextColor(100, 116, 139);
-        doc.text(`Expected: ${alert.expectedValue}  |  Actual: ${alert.actualValue}  |  Variance: ${alert.discrepancy}`, 60, alertY + 8);
+        a.detailLines.forEach(ln => {
+          doc.text(ln, 60, lineY);
+          lineY += 8;
+        });
 
-        alertY += 18;
+        curY += a.itemH;
       });
 
-      curY += boxHeight + 12;
+      curY += 12;
     } else {
+      checkSpace(36);
       doc.setFillColor(240, 253, 250);
       doc.setDrawColor(204, 251, 241);
       doc.roundedRect(40, curY, pageWidth - 80, 24, 4, 4, 'DF');
@@ -1590,64 +1663,81 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       curY += 32;
     }
 
-    // Section 4: Operational Risks & CPM Schedule Lag Info
+    // Section 4: Operational Risks & CPM Schedule Lag Info (dynamic height, no text overflow)
     drawSectionHeader("4. Operational Risks & CPM Schedule Lag Info");
-    checkSpace(94);
+
+    const s4CardW = pageWidth - 80;
+    const lagRowsCount = lagging.length > 0 ? Math.ceil(lagging.length / 2) : 1;
+    const lagGridH = lagRowsCount * 22;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    const cpmDescText = `The active critical path spans ${criticalActs.length ? criticalActs.length : '0'} construction phases: ${criticalActs.length ? criticalActs.join(', ') : 'N/A: General Grading'}. Any additional slippage in these activities will directly affect the official revised completion target of ${rcDate.toLocaleDateString()}.`;
+    const cpmDescLines = doc.splitTextToSize(cpmDescText, s4CardW - 24) as string[];
+    const s4TotalH = 26 + lagGridH + 20 + cpmDescLines.length * 9 + 8;
+
+    checkSpace(s4TotalH + 10);
 
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
-    doc.rect(40, curY, pageWidth - 80, 84, 'DF');
+    doc.rect(40, curY, s4CardW, s4TotalH, 'DF');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text("LAGGING WORK SERIES DIVISIONS (PROGRESS < 40%)", 55, curY + 18);
+    doc.text("LAGGING WORK SERIES DIVISIONS (PROGRESS < 40%)", 52, curY + 16);
 
+    const lagStartY = curY + 22;
     if (lagging.length > 0) {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7);
+      const lagBoxGap = 10;
+      const lagBoxW = (s4CardW - 24 - lagBoxGap) / 2;
       lagging.forEach((l, idx) => {
-        if (idx < 2) {
-          const lBoxX = 55 + (idx * 215);
-          doc.setFillColor(254, 242, 242);
-          doc.setDrawColor(254, 226, 226);
-          doc.rect(lBoxX, curY + 24, 205, 18, 'DF');
-          doc.setTextColor(185, 28, 28);
-          doc.text(`Series ${l.code} - ${l.desc}: ${l.progress.toFixed(2)}%`, lBoxX + 8, curY + 36);
-        }
+        const colIdx = idx % 2;
+        const rowIdx = Math.floor(idx / 2);
+        const lBoxX = 52 + colIdx * (lagBoxW + lagBoxGap);
+        const lBoxY = lagStartY + rowIdx * 22;
+        doc.setFillColor(254, 242, 242);
+        doc.setDrawColor(254, 226, 226);
+        doc.rect(lBoxX, lBoxY, lagBoxW, 18, 'DF');
+        doc.setTextColor(185, 28, 28);
+        doc.text(
+          fitPdfText(`Series ${l.code} - ${l.desc}: ${l.progress.toFixed(2)}%`, lagBoxW - 14, 6.8, true),
+          lBoxX + 7,
+          lBoxY + 11.5
+        );
       });
     } else {
       doc.setFillColor(240, 253, 250);
       doc.setDrawColor(204, 251, 241);
-      doc.rect(55, curY + 24, pageWidth - 110, 18, 'DF');
+      doc.rect(52, lagStartY, s4CardW - 24, 18, 'DF');
       doc.setTextColor(15, 118, 110);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
-      doc.text("All BOQ divisions are progressing within healthy FIDIC tolerance margins.", 65, curY + 35);
+      doc.text("All BOQ divisions are progressing within healthy FIDIC tolerance margins.", 62, lagStartY + 11.5);
     }
 
+    const dividerY = lagStartY + lagGridH + 4;
     doc.setDrawColor(226, 232, 240);
     doc.setLineDashPattern([2, 2], 0);
-    doc.line(55, curY + 49, pageWidth - 55, curY + 49);
+    doc.line(52, dividerY, pageWidth - 52, dividerY);
     doc.setLineDashPattern([], 0);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text("CRITICAL WORK PROGRAM FLIGHTS (CPM)", 55, curY + 60);
+    doc.text("CRITICAL WORK PROGRAM FLIGHTS (CPM)", 52, dividerY + 12);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(71, 85, 105);
-    const cpmDescText = `The active critical path spans ${criticalActs.length ? criticalActs.length : '0'} construction phases: ${criticalActs.length ? criticalActs.join(', ') : 'N/A: General Grading'}. Any additional slippage in these activities will directly affect the official revised completion target of ${rcDate.toLocaleDateString()}.`;
-    const cpmDescLines = doc.splitTextToSize(cpmDescText, pageWidth - 115);
-    doc.text(cpmDescLines, 55, curY + 70);
+    cpmDescLines.forEach((ln, lIdx) => {
+      doc.text(ln, 52, dividerY + 23 + lIdx * 9);
+    });
 
-    curY += 98;
+    curY += s4TotalH + 12;
 
     // Section 4b: Right‑of‑Way (ROW) Obstruction & Strategic KPI Compliance
     drawSectionHeader("4b. Right‑of‑Way (ROW) Obstruction & Strategic KPI Compliance");
-    checkSpace(90);
+    checkSpace(45);
 
     // Obstruction Table columns header
     doc.setFillColor(51, 65, 85);
@@ -1655,114 +1745,273 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.text("Obstruction Metric Type", 55, curY + 11);
-    doc.text("Value To-Date", 410, curY + 11);
+    doc.text("Obstruction Metric Type", 52, curY + 11);
+    doc.text("Value To-Date", pageWidth - 52, curY + 11, { align: 'right' });
 
     curY += 16;
     displayRowMetrics.forEach((rm, rmI) => {
-      checkSpace(18);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      const rmLines = doc.splitTextToSize(rm.name || 'Metric', 340) as string[];
+      const rmRowH = Math.max(16, rmLines.length * 8.5 + 7);
+      checkSpace(rmRowH + 2);
+
       doc.setFillColor(rmI % 2 === 0 ? 255 : 248, 250, 252);
-      doc.rect(40, curY, pageWidth - 80, 16, 'F');
+      doc.rect(40, curY, pageWidth - 80, rmRowH, 'F');
       doc.setDrawColor(241, 245, 249);
-      doc.rect(40, curY, pageWidth - 80, 16, 'S');
+      doc.rect(40, curY, pageWidth - 80, rmRowH, 'S');
 
       doc.setTextColor(51, 65, 85);
       doc.setFont('helvetica', 'normal');
-      doc.text(rm.name, 55, curY + 11);
+      rmLines.forEach((ln, lIdx) => {
+        doc.text(ln, 52, curY + 11 + lIdx * 8.5);
+      });
 
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(37, 99, 235);
-      doc.text(`${rm.value.toFixed(2)} ${rm.unit}`, 410, curY + 11);
+      doc.text(`${rm.value.toFixed(2)} ${rm.unit}`, pageWidth - 52, curY + 11, { align: 'right' });
 
-      curY += 16;
+      curY += rmRowH;
     });
 
     curY += 10;
 
-    // Drawing the Matured Unpaid IPCs compliance section in the PDF report
-    checkSpace(115);
-    doc.setFillColor(254, 251, 237); // light amber-50
-    doc.setDrawColor(252, 211, 77); // amber-300
-    doc.roundedRect(40, curY, pageWidth - 80, 85, 4, 4, 'DF');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(180, 83, 9); // amber-700
-    doc.text("Contractual Payment Maturity (FIDIC Sub-clause 14.7 Compliance)", 52, curY + 14);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.5);
-    doc.setTextColor(100, 116, 139);
-    doc.text("Outstanding matured certified IPCs and overdue liabilities based on contractual deadlines (56-day limit).", 52, curY + 24);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.5);
-    doc.setTextColor(148, 163, 184);
-    doc.text("MATURED UNPAID BALANCE", pageWidth - 52, curY + 11, { align: 'right' });
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(220, 38, 38); // rose-600
-    doc.text("Net ETB: Br. " + new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(maturedUnpaidNetEtb), pageWidth - 52, curY + 18, { align: 'right' });
-    if (hasUsdPayments && maturedUnpaidNetUsd > 0) {
-      doc.text("Net USD: $ " + new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(maturedUnpaidNetUsd), pageWidth - 52, curY + 25, { align: 'right' });
-    }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text("TOTAL UNPAID NET ETB: Br. " + new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalUnpaidNetEtb), pageWidth - 52, curY + (hasUsdPayments && maturedUnpaidNetUsd > 0 ? 31 : 25), { align: 'right' });
-    if (hasUsdPayments && totalUnpaidNetUsd > 0) {
-      doc.text("TOTAL UNPAID NET USD: $ " + new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalUnpaidNetUsd), pageWidth - 52, curY + (hasUsdPayments && maturedUnpaidNetUsd > 0 ? 37 : 31), { align: 'right' });
-    }
-
-    if (unpaidIpcsDetails.length > 0) {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text("IPC No.", 52, curY + 41);
-      doc.text("Age (Days)", 140, curY + 41);
-      doc.text("Net ETB Portion", 220, curY + 41);
-      if (hasUsdPayments) {
-        doc.text("Net USD Portion", 310, curY + 41);
+    // Drawing the Contractual Payment Maturity (All Unpaid ETB & USD IPCs) compliance section in the PDF report
+    const fmt2 = (val: number) =>
+      new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
+    const fitMaturityText = (txt: string, maxW: number, fontSize: number, bold = false): string => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      let s = (txt ?? '').toString();
+      if (doc.getTextWidth(s) <= maxW) return s;
+      while (doc.getTextWidth(s + '..') > maxW && s.length > 2) {
+        s = s.slice(0, -1);
       }
-      doc.text("Clausal Status", hasUsdPayments ? 400 : 320, curY + 41);
+      return s + '..';
+    };
 
-      let lineY = curY + 49;
-      unpaidIpcsDetails.slice(0, 3).forEach((item) => {
+    const maturedCount = allUnpaidIpcsDetails.filter(d => d.isMatured).length;
+    const pendingCount = allUnpaidIpcsDetails.length - maturedCount;
+    const cardX = 40;
+    const cardW = pageWidth - 80;
+    const innerLeft = cardX + 10;
+    const innerRight = cardX + cardW - 10;
+    const innerW = innerRight - innerLeft;
+
+    checkSpace(115);
+
+    const drawCardSummaryTop = () => {
+      const topY = curY;
+      const headerBoxH = 62;
+      doc.setFillColor(254, 251, 237); // amber-50
+      doc.setDrawColor(252, 211, 77); // amber-300
+      doc.roundedRect(cardX, topY, cardW, headerBoxH, 4, 4, 'DF');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(180, 83, 9);
+      doc.text("Contractual Payment Maturity (FIDIC Sub-clause 14.7 Compliance)", innerLeft, topY + 13);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(180, 83, 9);
+      doc.text(
+        `UNPAID IPCs: ${allUnpaidIpcsDetails.length} (${maturedCount} Matured >56d • ${pendingCount} Pending)`,
+        innerRight,
+        topY + 13,
+        { align: 'right' }
+      );
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.3);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        "All unpaid and partially paid certified IPCs in ETB and USD against the 56-day contractual payment limit.",
+        innerLeft,
+        topY + 23
+      );
+
+      // 4 equal summary boxes: Matured ETB, Matured USD, All Unpaid ETB, All Unpaid USD
+      const gap = 5;
+      const boxW = (innerW - gap * 3) / 4;
+      const boxY = topY + 28;
+      const boxH = 28;
+      const summaryBoxes = [
+        {
+          label: `MATURED ETB (>56d)`,
+          value: `Br. ${fmt2(maturedUnpaidNetEtb)}`,
+          color: [220, 38, 38] as [number, number, number],
+          border: [254, 202, 202] as [number, number, number]
+        },
+        {
+          label: `MATURED USD (>56d)`,
+          value: `$ ${fmt2(maturedUnpaidNetUsd)}`,
+          color: [220, 38, 38] as [number, number, number],
+          border: [254, 202, 202] as [number, number, number]
+        },
+        {
+          label: `ALL UNPAID ETB (${allUnpaidIpcsDetails.length} IPCs)`,
+          value: `Br. ${fmt2(totalUnpaidNetEtb)}`,
+          color: [37, 99, 235] as [number, number, number],
+          border: [191, 219, 254] as [number, number, number]
+        },
+        {
+          label: `ALL UNPAID USD (${allUnpaidIpcsDetails.length} IPCs)`,
+          value: `$ ${fmt2(totalUnpaidNetUsd)}`,
+          color: [5, 150, 105] as [number, number, number],
+          border: [167, 243, 208] as [number, number, number]
+        }
+      ];
+
+      summaryBoxes.forEach((b, bIdx) => {
+        const bx = innerLeft + bIdx * (boxW + gap);
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(b.border[0], b.border[1], b.border[2]);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(bx, boxY, boxW, boxH, 2.5, 2.5, 'DF');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.2);
+        doc.setTextColor(100, 116, 139);
+        doc.text(fitMaturityText(b.label, boxW - 8, 5.2, true), bx + 4, boxY + 9);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.2);
+        doc.setTextColor(b.color[0], b.color[1], b.color[2]);
+        doc.text(fitMaturityText(b.value, boxW - 8, 7.2, true), bx + 4, boxY + 21);
+      });
+
+      curY = topY + headerBoxH + 4;
+    };
+
+    const drawUnpaidTableHeader = () => {
+      doc.setFillColor(254, 243, 199); // amber-100
+      doc.setDrawColor(252, 211, 77);
+      doc.rect(cardX, curY, cardW, 15, 'DF');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(120, 53, 15);
+      doc.text("IPC No.", innerLeft, curY + 10);
+      doc.text("Submitted", 184, curY + 10, { align: 'center' });
+      doc.text("Age", 232, curY + 10, { align: 'center' });
+      doc.text("Unpaid Net ETB", 352, curY + 10, { align: 'right' });
+      doc.text("Unpaid Net USD", 444, curY + 10, { align: 'right' });
+      doc.text("Clausal Status", innerRight, curY + 10, { align: 'right' });
+      curY += 15;
+    };
+
+    drawCardSummaryTop();
+
+    if (allUnpaidIpcsDetails.length > 0) {
+      drawUnpaidTableHeader();
+
+      allUnpaidIpcsDetails.forEach((item, rIdx) => {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.2);
+        const ipcNoLines: string[] = doc.splitTextToSize(String(item.paymentNo || 'IPC'), 102);
+        const rowH = Math.max(13, ipcNoLines.length * 7.5 + 5);
+
+        if (curY + rowH + 22 > pageHeight - margin - 28) {
+          doc.addPage();
+          curY = margin + 32;
+          drawPageDecorations();
+
+          doc.setFillColor(254, 251, 237);
+          doc.setDrawColor(252, 211, 77);
+          doc.rect(cardX, curY, cardW, 15, 'DF');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7);
+          doc.setTextColor(180, 83, 9);
+          doc.text("Contractual Payment Maturity — Continued (All Unpaid IPCs)", innerLeft, curY + 10);
+          curY += 15;
+          drawUnpaidTableHeader();
+        }
+
+        doc.setFillColor(rIdx % 2 === 0 ? 255 : 254, rIdx % 2 === 0 ? 255 : 251, rIdx % 2 === 0 ? 255 : 242);
+        doc.setDrawColor(253, 230, 138);
+        doc.setLineWidth(0.4);
+        doc.rect(cardX, curY, cardW, rowH, 'DF');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.2);
+        doc.setTextColor(30, 41, 59);
+        const textBaseY = curY + 9;
+        ipcNoLines.forEach((ln, lIdx) => {
+          doc.text(ln, innerLeft, textBaseY + lIdx * 7.5);
+        });
+
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6);
-        doc.setTextColor(51, 65, 85);
-        doc.text(item.paymentNo, 52, lineY);
-        doc.text(`${item.daysElapsed} days`, 140, lineY);
-        doc.text("Br. " + new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(item.certifiedEtb), 220, lineY);
-        if (hasUsdPayments) {
-          doc.text("$ " + new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(item.certifiedUsd), 310, lineY);
-        }
-        
+        doc.setTextColor(71, 85, 105);
+        doc.text(item.submissionDate, 184, textBaseY, { align: 'center' });
+        doc.text(`${item.daysElapsed} d`, 232, textBaseY, { align: 'center' });
+
         doc.setFont('helvetica', 'bold');
+        doc.setTextColor(item.certifiedEtb > 0 ? 15 : 148, item.certifiedEtb > 0 ? 23 : 163, item.certifiedEtb > 0 ? 42 : 184);
+        doc.text(fitMaturityText(`Br. ${fmt2(item.certifiedEtb)}`, 92, 6, true), 352, textBaseY, { align: 'right' });
+
+        doc.setTextColor(item.certifiedUsd > 0 ? 4 : 148, item.certifiedUsd > 0 ? 120 : 163, item.certifiedUsd > 0 ? 87 : 184);
+        doc.text(fitMaturityText(`$ ${fmt2(item.certifiedUsd)}`, 84, 6, true), 444, textBaseY, { align: 'right' });
+
+        doc.setFont('helvetica', 'bold');
+        let statusLabel = `Pending (${item.daysElapsed}/56d)`;
         if (item.isMatured) {
           doc.setTextColor(220, 38, 38);
-          doc.text("Matured / Overdue", hasUsdPayments ? 400 : 320, lineY);
+          statusLabel = item.isPartiallyPaid ? `Part-Paid (+${item.overdueDays}d)` : `Matured (+${item.overdueDays}d)`;
+        } else if (item.isPartiallyPaid) {
+          doc.setTextColor(217, 119, 6);
+          statusLabel = `Part-Paid (${item.daysElapsed}/56d)`;
         } else {
           doc.setTextColor(37, 99, 235);
-          doc.text("Pending", hasUsdPayments ? 400 : 320, lineY);
         }
-        lineY += 9;
+        doc.text(fitMaturityText(statusLabel, 92, 5.8, true), innerRight, textBaseY, { align: 'right' });
+
+        curY += rowH;
       });
-    } else {
+
+      // Totals Row across all unpaid IPCs
+      checkSpace(26);
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(cardX, curY, cardW, 15, 'DF');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7);
-      doc.setTextColor(4, 120, 87); // emerald-700
-      doc.text("No outstanding certified payments pending. Cash flows remain in optimal health.", 52, curY + 45);
+      doc.setFontSize(6.2);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        fitMaturityText(`TOTAL UNPAID (${allUnpaidIpcsDetails.length} IPC${allUnpaidIpcsDetails.length === 1 ? '' : 's'})`, 185, 6.2, true),
+        innerLeft,
+        curY + 10
+      );
+      doc.setTextColor(37, 99, 235);
+      doc.text(fitMaturityText(`Br. ${fmt2(totalUnpaidNetEtb)}`, 92, 6.2, true), 352, curY + 10, { align: 'right' });
+      doc.setTextColor(5, 150, 105);
+      doc.text(fitMaturityText(`$ ${fmt2(totalUnpaidNetUsd)}`, 84, 6.2, true), 444, curY + 10, { align: 'right' });
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        fitMaturityText(`${maturedCount} Matured / ${pendingCount} Pending`, 92, 6, true),
+        innerRight,
+        curY + 10,
+        { align: 'right' }
+      );
+      curY += 15;
+    } else {
+      doc.setFillColor(236, 253, 245);
+      doc.setDrawColor(167, 243, 208);
+      doc.rect(cardX, curY, cardW, 18, 'DF');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(4, 120, 87);
+      doc.text("No outstanding unpaid certified IPC payments pending. Cash flows remain in optimal health.", innerLeft, curY + 11.5);
+      curY += 18;
     }
 
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(5.5);
     doc.setTextColor(148, 163, 184);
-    doc.text("* Ref: Sub-clause 14.7 requires payment within 56 days. Delays trigger 14.8 interest (4% ETB, LIBOR+2% USD).", 52, curY + 78);
+    doc.text("* Ref: Sub-clause 14.7 requires payment within 56 days. Delays trigger 14.8 interest (4% ETB, LIBOR+2% USD).", innerLeft, curY + 9);
 
-    curY += 95;
+    curY += 18;
 
     // KPI Summary Grid (Strategic Compliance Audit)
     checkSpace(150);
@@ -1792,13 +2041,9 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       doc.setTextColor(148, 163, 184);
       doc.text(g.id, gridBoxX + 6, gridBoxY + 11);
 
-      // Name
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
+      // Name (fitted between ID and right-aligned score)
       doc.setTextColor(51, 65, 85);
-      const maxCharCount = 28;
-      const cleanLabel = g.name.length > maxCharCount ? g.name.substring(0, maxCharCount) + '...' : g.name;
-      doc.text(cleanLabel, gridBoxX + 24, gridBoxY + 11);
+      doc.text(fitPdfText(g.name, colW - 68, 7, false), gridBoxX + 26, gridBoxY + 11);
 
       // Score status colors
       let scoreColor = [220, 38, 38]; // rose
@@ -1811,8 +2056,9 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       }
 
       doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
       doc.setTextColor(scoreColor[0], scoreColor[1], scoreColor[2]);
-      doc.text(`${g.score.toFixed(2)}%`, gridBoxX + colW - 30, gridBoxY + 11);
+      doc.text(`${g.score.toFixed(2)}%`, gridBoxX + colW - 6, gridBoxY + 11, { align: 'right' });
 
       // Draw thin visual bar track beneath each group
       doc.setFillColor(230, 230, 235);
@@ -1824,14 +2070,20 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
 
     curY += (6 * 20) + 14;
 
-    // Section 5: Bank Securities & Guarantee Conformity
+    // Section 5: Bank Securities & Guarantee Conformity (dynamic height prevents box overflow)
     drawSectionHeader("5. Bank Securities & Guarantee Conformity");
-    checkSpace(55);
 
     if (criticalGuarantees.length > 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      const guarDesc = criticalGuarantees.map(b => `${b.type} (Br. ${formattedMoney(b.amount)}M - Exp: ${b.expireDate})`).join(' | ');
+      const descLines = doc.splitTextToSize(guarDesc, pageWidth - 104) as string[];
+      const sec5H = Math.max(42, 26 + descLines.length * 9 + 6);
+      checkSpace(sec5H + 8);
+
       doc.setFillColor(254, 242, 242);
       doc.setDrawColor(254, 226, 226);
-      doc.roundedRect(40, curY, pageWidth - 80, 42, 4, 4, 'DF');
+      doc.roundedRect(40, curY, pageWidth - 80, sec5H, 4, 4, 'DF');
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
@@ -1841,11 +2093,12 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7);
       doc.setTextColor(127, 29, 29);
-      const guarDesc = criticalGuarantees.map(b => `${b.type} (Br. ${formattedMoney(b.amount)}M - Exp: ${b.expireDate})`).join(' | ');
-      const descLines = doc.splitTextToSize(guarDesc, pageWidth - 100);
-      doc.text(descLines, 52, curY + 25);
-      curY += 49;
+      descLines.forEach((ln, lIdx) => {
+        doc.text(ln, 52, curY + 25 + lIdx * 9);
+      });
+      curY += sec5H + 10;
     } else {
+      checkSpace(34);
       doc.setFillColor(240, 253, 250);
       doc.setDrawColor(204, 251, 241);
       doc.roundedRect(40, curY, pageWidth - 80, 24, 4, 4, 'DF');
@@ -1857,7 +2110,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       curY += 32;
     }
 
-    // Section 6: Recommended Audit Interventions & Directives
+    // Section 6: Recommended Audit Interventions & Directives (dynamic item heights eliminate multi-line overlaps)
     drawSectionHeader("6. Recommended Audit Interventions & Directives");
     const overdueCount = consultantEval.metrics?.rfis?.overdue ?? 0;
     const isDb = p.contractType === 'DB';
@@ -1885,26 +2138,39 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
       }] : [])
     ];
 
-    const boxHeight = Math.max(58, actionDirects.length * 17 + 8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    const wrappedDirectives = actionDirects.map(act => {
+      const textLines = doc.splitTextToSize(act.body, pageWidth - 128) as string[];
+      const itemH = Math.max(18, textLines.length * 9.5 + 7);
+      return { ...act, textLines, itemH };
+    });
+
+    const boxHeight = 10 + wrappedDirectives.reduce((sum, d) => sum + d.itemH, 0);
     checkSpace(boxHeight + 8);
 
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
     doc.rect(40, curY, pageWidth - 80, boxHeight, 'DF');
 
-    doc.setFontSize(7.5);
-    actionDirects.forEach((act, actI) => {
+    let itemY = curY + 6;
+    wrappedDirectives.forEach((act) => {
       doc.setFillColor(239, 246, 255);
-      doc.roundedRect(52, curY + 5 + (actI * 17), 14, 11, 2, 2, 'F');
-      
+      doc.roundedRect(52, itemY, 14, 11, 2, 2, 'F');
+
       doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
       doc.setTextColor(37, 99, 235);
-      doc.text(act.step, 59, curY + 13 + (actI * 17), { align: 'center' });
+      doc.text(act.step, 59, itemY + 8, { align: 'center' });
 
       doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
       doc.setTextColor(71, 85, 105);
-      const textLines = doc.splitTextToSize(act.body, pageWidth - 140);
-      doc.text(textLines, 74, curY + 13 + (actI * 17));
+      act.textLines.forEach((ln, lIdx) => {
+        doc.text(ln, 73, itemY + 8 + lIdx * 9.5);
+      });
+
+      itemY += act.itemH;
     });
 
     curY += boxHeight + 10;
@@ -4964,73 +5230,77 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
                   </div>
 
                   {/* Summary Metric Cards for Unpaid Balances */}
-                  <div className={`grid gap-3 bg-white/40 dark:bg-slate-900/40 p-3 rounded-lg border border-slate-100 dark:border-slate-800/80 ${
-                    hasUsdPayments ? 'grid-cols-2 md:grid-cols-4' : 'grid-cols-1 md:grid-cols-2'
-                  }`}>
+                  <div className="grid gap-3 bg-white/40 dark:bg-slate-900/40 p-3 rounded-lg border border-slate-100 dark:border-slate-800/80 grid-cols-2 md:grid-cols-4">
                     <div className="space-y-1">
                       <span className="text-[8px] font-extrabold text-rose-500 block uppercase tracking-wider font-mono">MATURED NET ETB (&gt;56 Days)</span>
                       <span className="text-xs sm:text-sm font-black font-mono text-rose-600 dark:text-rose-400 block">
                         Br. {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(maturedUnpaidNetEtb)}
                       </span>
                     </div>
-                    {hasUsdPayments && (
-                      <div className="space-y-1 border-l border-slate-200/50 dark:border-slate-800/80 pl-3">
-                        <span className="text-[8px] font-extrabold text-rose-500 block uppercase tracking-wider font-mono">MATURED NET USD (&gt;56 Days)</span>
-                        <span className="text-xs sm:text-sm font-black font-mono text-rose-600 dark:text-rose-400 block">
-                          $ {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(maturedUnpaidNetUsd)}
-                        </span>
-                      </div>
-                    )}
-                    <div className={`space-y-1 ${hasUsdPayments ? 'border-l border-slate-200/50 dark:border-slate-800/80 pl-3' : 'border-l border-slate-200/50 dark:border-slate-800/80 pl-3'}`}>
-                      <span className="text-[8px] font-extrabold text-blue-500 block uppercase tracking-wider font-mono">ALL UNPAID NET ETB</span>
+                    <div className="space-y-1 border-l border-slate-200/50 dark:border-slate-800/80 pl-3">
+                      <span className="text-[8px] font-extrabold text-rose-500 block uppercase tracking-wider font-mono">MATURED NET USD (&gt;56 Days)</span>
+                      <span className="text-xs sm:text-sm font-black font-mono text-rose-600 dark:text-rose-400 block">
+                        $ {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(maturedUnpaidNetUsd)}
+                      </span>
+                    </div>
+                    <div className="space-y-1 border-l border-slate-200/50 dark:border-slate-800/80 pl-3">
+                      <span className="text-[8px] font-extrabold text-blue-500 block uppercase tracking-wider font-mono">
+                        ALL UNPAID NET ETB ({allUnpaidIpcsDetails.length} IPCs)
+                      </span>
                       <span className="text-xs sm:text-sm font-black font-mono text-blue-600 dark:text-blue-400 block">
                         Br. {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalUnpaidNetEtb)}
                       </span>
                     </div>
-                    {hasUsdPayments && (
-                      <div className="space-y-1 border-l border-slate-200/50 dark:border-slate-800/80 pl-3">
-                        <span className="text-[8px] font-extrabold text-emerald-500 block uppercase tracking-wider font-mono">ALL UNPAID NET USD</span>
-                        <span className="text-xs sm:text-sm font-black font-mono text-emerald-600 dark:text-emerald-400 block">
-                          $ {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalUnpaidNetUsd)}
-                        </span>
-                      </div>
-                    )}
+                    <div className="space-y-1 border-l border-slate-200/50 dark:border-slate-800/80 pl-3">
+                      <span className="text-[8px] font-extrabold text-emerald-500 block uppercase tracking-wider font-mono">
+                        ALL UNPAID NET USD ({allUnpaidIpcsDetails.length} IPCs)
+                      </span>
+                      <span className="text-xs sm:text-sm font-black font-mono text-emerald-600 dark:text-emerald-400 block">
+                        $ {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalUnpaidNetUsd)}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="text-[9.5px] font-bold text-slate-600 dark:text-slate-350 pt-1">
-                    Overdue/Matured Claims Log:
+                  <div className="text-[9.5px] font-bold text-slate-600 dark:text-slate-300 pt-1">
+                    All Unpaid &amp; Matured IPCs Log ({allUnpaidIpcsDetails.length} IPC{allUnpaidIpcsDetails.length === 1 ? '' : 's'}):
                   </div>
 
-                  {unpaidIpcsDetails.length > 0 ? (
+                  {allUnpaidIpcsDetails.length > 0 ? (
                     <div className="border border-slate-100 dark:border-slate-800/80 rounded-lg overflow-hidden bg-white/60 dark:bg-slate-900/30">
                       <div className="overflow-x-auto">
                         <table className="w-full text-[10px] border-collapse">
                           <thead>
                             <tr className="bg-slate-50/80 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/80 font-bold">
                               <th className="p-1.5 text-left">IPC No</th>
-                              <th className="p-1.5 text-center">Submission Status</th>
+                              <th className="p-1.5 text-center">Submitted</th>
                               <th className="p-1.5 text-center">Age (Days)</th>
-                              <th className="p-1.5 text-right">Net ETB Portion</th>
-                              <th className="p-1.5 text-right">Net USD Portion</th>
+                              <th className="p-1.5 text-right">Unpaid Net ETB</th>
+                              <th className="p-1.5 text-right">Unpaid Net USD</th>
                               <th className="p-1.5 text-center">Clausal Status</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100/50 dark:divide-slate-800/40">
-                            {unpaidIpcsDetails.map((det, idx) => (
+                            {allUnpaidIpcsDetails.map((det, idx) => (
                               <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/5">
                                 <td className="p-1.5 font-bold text-slate-700 dark:text-slate-300">{det.paymentNo}</td>
-                                <td className="p-1.5 text-center text-slate-500 dark:text-slate-400">Certified & Submitted</td>
+                                <td className="p-1.5 text-center font-mono text-slate-500 dark:text-slate-400">{det.submissionDate}</td>
                                 <td className="p-1.5 text-center font-mono font-bold text-slate-600 dark:text-slate-300">{det.daysElapsed} days</td>
-                                <td className="p-1.5 text-right font-mono font-bold text-slate-700 dark:text-slate-205">
+                                <td className="p-1.5 text-right font-mono font-bold text-slate-700 dark:text-slate-200">
                                   Br. {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(det.certifiedEtb)}
                                 </td>
-                                <td className="p-1.5 text-right font-mono font-bold text-slate-700 dark:text-slate-205">
+                                <td className="p-1.5 text-right font-mono font-bold text-emerald-700 dark:text-emerald-300">
                                   $ {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(det.certifiedUsd)}
                                 </td>
                                 <td className="p-1.5 text-center">
-                                  <span className="inline-block px-1.5 py-0.5 rounded text-[8px] font-extrabold bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-100/50 dark:border-rose-900/30 uppercase tracking-tight">
-                                    Matured / Overdue
-                                  </span>
+                                  {det.isMatured ? (
+                                    <span className="inline-block px-1.5 py-0.5 rounded text-[8px] font-extrabold bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-100/50 dark:border-rose-900/30 uppercase tracking-tight">
+                                      {det.isPartiallyPaid ? `Part-Paid (+${det.overdueDays}d)` : `Matured / Overdue (+${det.overdueDays}d)`}
+                                    </span>
+                                  ) : (
+                                    <span className="inline-block px-1.5 py-0.5 rounded text-[8px] font-extrabold bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border border-blue-100/50 dark:border-blue-900/30 uppercase tracking-tight">
+                                      {det.isPartiallyPaid ? `Part-Paid (${det.daysElapsed}/56d)` : `Pending (${det.daysElapsed}/56d)`}
+                                    </span>
+                                  )}
                                 </td>
                               </tr>
                             ))}
@@ -5041,7 +5311,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
                   ) : (
                     <div className="p-2.5 bg-emerald-500/5 dark:bg-emerald-500/2 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 rounded-lg text-[10px] font-bold flex items-center gap-1.5">
                       <CheckCircle className="w-3.5 h-3.5 text-emerald-500" />
-                      No matured overdue certified IPC payments found (all pending claims are within the 56-day contractual grace period).
+                      No unpaid certified IPC payments pending. Cash flows remain in optimal health.
                     </div>
                   )}
 
