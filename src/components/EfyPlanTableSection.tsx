@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarRange, DownloadCloud, Link2, Lock, Plus, RefreshCw, RotateCcw, ShieldCheck, Unlock } from 'lucide-react';
+import { CalendarRange, DownloadCloud, FileDown, Link2, Lock, Plus, RefreshCw, RotateCcw, ShieldCheck, Unlock } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import { EfyAnnualLayerPlan, Project, User } from '../types';
 import {
   buildEfyPlansFromProgressPlan,
@@ -10,6 +11,7 @@ import {
   resolveEfySlot
 } from '../lib/efyPlanSync';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
+import { drawStandardPdfPageFrame, drawUniversalSignatureBlock, STRICT_1_INCH_MARGIN } from '../lib/pdfReportEngine';
 
 const EFY_MONTH_SHORT = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
 
@@ -447,6 +449,337 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportPdf = () => {
+    const doc = new jsPDF('l', 'pt', 'a4');
+    const safeProj = (project.name || 'Project').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40);
+    const projectTitle = project.name || 'Untitled Road Project';
+    const docTitle = `${selectedEfyYear} EFY PLAN & PAVEMENT PROGRESS SCHEDULE (KM)`;
+    const lockTag = isEfyYearLocked
+      ? `Approved & Locked (${activePlan.lockedBy || activePlan.approvedBy || 'Directorate Admin'})`
+      : 'Editable Schedule';
+    const docSubtitle = `${projectTitle} • ${monthHeaders[0]} – ${monthHeaders[11]} • ${lockTag}`;
+
+    const fitText = (text: string, maxW: number, fontSize: number, bold = false): string => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      const limit = Math.max(10, maxW);
+      let s = (text ?? '').toString();
+      if (doc.getTextWidth(s) <= limit) return s;
+      while (doc.getTextWidth(s + '..') > limit && s.length > 2) {
+        s = s.slice(0, -1);
+      }
+      return s + '..';
+    };
+
+    const wrapText = (text: string, maxW: number, fontSize: number, bold = false): string[] => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      const limit = Math.max(10, maxW);
+      const raw = (text ?? '').toString().trim();
+      if (!raw) return ['-'];
+      const words = raw.split(/\s+/);
+      const safeWords: string[] = [];
+      for (const word of words) {
+        if (doc.getTextWidth(word) <= limit) {
+          safeWords.push(word);
+        } else {
+          let chunk = '';
+          for (let i = 0; i < word.length; i++) {
+            const candidate = chunk + word[i];
+            if (doc.getTextWidth(candidate) > limit && chunk.length > 0) {
+              safeWords.push(chunk);
+              chunk = word[i];
+            } else {
+              chunk = candidate;
+            }
+          }
+          if (chunk) safeWords.push(chunk);
+        }
+      }
+      const lines: string[] = doc.splitTextToSize(safeWords.join(' '), limit);
+      return lines.length > 0 ? lines : ['-'];
+    };
+
+    let pageNo = 1;
+    const drawFrame = (p: number, total: number) =>
+      drawStandardPdfPageFrame(doc, p, total, {
+        title: docTitle,
+        subtitle: docSubtitle,
+        projectCode: project.id ? project.id.slice(0, 10).toUpperCase() : undefined,
+        footerText: `ETHIOPIAN ROADS ADMINISTRATION • ${selectedEfyYear} EFY PLAN & PAVEMENT PROGRESS SCHEDULE (KM)`
+      });
+
+    const frame = drawFrame(pageNo, 0);
+    const { contentX, contentWidth, contentBottom } = frame;
+    let curY = frame.contentY;
+
+    // Project summary strip
+    const metaBoxH = 28;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.6);
+    doc.roundedRect(contentX, curY, contentWidth, metaBoxH, 3, 3, 'FD');
+
+    const metaCol1W = contentWidth * 0.40;
+    const metaCol2W = contentWidth * 0.34;
+    const metaCol3W = contentWidth - metaCol1W - metaCol2W;
+
+    doc.setTextColor(15, 23, 42);
+    doc.text(fitText(`PROJECT: ${projectTitle}`, metaCol1W - 14, 7, true), contentX + 7, curY + 11);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      fitText(`CONTRACTOR: ${project.contractor || 'N/A'}`, metaCol1W - 14, 6.2, false),
+      contentX + 7,
+      curY + 21
+    );
+
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      fitText(`DIRECTORATE: ${project.programDirectorate || 'N/A'} • PMO: ${project.pmo || 'N/A'}`, metaCol2W - 12, 6.5, true),
+      contentX + metaCol1W + 6,
+      curY + 11
+    );
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      fitText(`CONSULTANT: ${project.consultant || 'N/A'}`, metaCol2W - 12, 6.2, false),
+      contentX + metaCol1W + 6,
+      curY + 21
+    );
+
+    doc.setTextColor(30, 64, 175);
+    doc.text(
+      fitText(`FISCAL YEAR: ${selectedEfyYear} EFY`, metaCol3W - 12, 6.8, true),
+      contentX + contentWidth - 7,
+      curY + 11,
+      { align: 'right' }
+    );
+    doc.setTextColor(isEfyYearLocked ? 190 : 21, isEfyYearLocked ? 18 : 128, isEfyYearLocked ? 60 : 61);
+    doc.text(
+      fitText(lockTag.toUpperCase(), metaCol3W - 12, 6, true),
+      contentX + contentWidth - 7,
+      curY + 21,
+      { align: 'right' }
+    );
+
+    curY += metaBoxH + 7;
+
+    // Table geometry across full printable width (~757.89 pt)
+    const labelColW = 114;
+    const sumColW = 67.89;
+    const monthColW = (contentWidth - labelColW - sumColW) / 12;
+
+    EFY_PLAN_BLOCKS.forEach((block, bIdx) => {
+      const topHdrH = 16;
+      const subHdrH = 14;
+      const totalHdrH = topHdrH + subHdrH;
+      const rowHeightEst = 16;
+      const blockEstH = totalHdrH + block.rows.length * rowHeightEst;
+
+      if (curY + blockEstH > contentBottom - 8) {
+        doc.addPage();
+        pageNo++;
+        const nextFrame = drawFrame(pageNo, 0);
+        curY = nextFrame.contentY;
+      }
+
+      const monthSpanX = contentX + labelColW;
+      const monthSpanW = monthColW * 12;
+      const sumColX = monthSpanX + monthSpanW;
+
+      // Header Row 1: Category blank cell, Block Title spanning 12 months, EFY Sum cell
+      doc.setFillColor(248, 250, 252);
+      doc.rect(contentX, curY, labelColW, totalHdrH, 'F');
+
+      doc.setFillColor(15, 23, 42);
+      doc.rect(monthSpanX, curY, monthSpanW, topHdrH, 'F');
+
+      doc.setFillColor(241, 245, 249);
+      doc.rect(sumColX, curY, sumColW, totalHdrH, 'F');
+
+      // Header Row 2: Month labels
+      doc.setFillColor(248, 250, 252);
+      doc.rect(monthSpanX, curY + topHdrH, monthSpanW, subHdrH, 'F');
+
+      // Draw header text
+      doc.setTextColor(255, 255, 255);
+      doc.text(
+        fitText(`${selectedEfyYear} ${block.titleSuffix}`, monthSpanW - 16, 7.5, true),
+        monthSpanX + monthSpanW / 2,
+        curY + 11,
+        { align: 'center' }
+      );
+
+      doc.setTextColor(51, 65, 85);
+      doc.text(
+        fitText('METRIC (KM)', labelColW - 10, 6.2, true),
+        contentX + 6,
+        curY + totalHdrH / 2 + 2.5
+      );
+
+      const sumHdrLines = wrapText(`${selectedEfyYear} EFY Sum (Km)`, sumColW - 8, 6.2, true);
+      const sumStartY = curY + (totalHdrH - sumHdrLines.length * 7.5) / 2 + 5.5;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(30, 41, 59);
+      sumHdrLines.forEach((line, lIdx) => {
+        doc.text(line, sumColX + sumColW / 2, sumStartY + lIdx * 7.5, { align: 'center' });
+      });
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(30, 41, 59);
+      monthHeaders.forEach((mLabel, mIdx) => {
+        const mX = monthSpanX + mIdx * monthColW;
+        doc.text(fitText(mLabel, monthColW - 4, 6.2, true), mX + monthColW / 2, curY + topHdrH + 10, {
+          align: 'center'
+        });
+      });
+
+      // Header borders
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.5);
+      doc.rect(contentX, curY, contentWidth, totalHdrH, 'S');
+      doc.line(monthSpanX, curY, monthSpanX, curY + totalHdrH);
+      doc.line(sumColX, curY, sumColX, curY + totalHdrH);
+      doc.line(monthSpanX, curY + topHdrH, sumColX, curY + topHdrH);
+      for (let mIdx = 1; mIdx < 12; mIdx++) {
+        const divX = monthSpanX + mIdx * monthColW;
+        doc.line(divX, curY + topHdrH, divX, curY + totalHdrH);
+      }
+
+      curY += totalHdrH;
+
+      // Data Rows
+      block.rows.forEach((row, rIdx) => {
+        const rowValues = getRowValues(row.field).slice(0, 12);
+        const isActualPhysicalRow = row.field === 'physicalActual';
+        const hasValues = rowValues.some(v => typeof v === 'number');
+        const rowEfySum = rowValues.reduce<number>((sum, v) => sum + (typeof v === 'number' ? v : 0), 0);
+
+        const rowLabelText = isActualPhysicalRow ? `${row.label} (Linked)` : row.label;
+        const labelLines = wrapText(rowLabelText, labelColW - 10, 6.5, isActualPhysicalRow);
+        const rH = Math.max(16, labelLines.length * 7.5 + 6);
+
+        if (curY + rH > contentBottom - 8) {
+          doc.addPage();
+          pageNo++;
+          const nextFrame = drawFrame(pageNo, 0);
+          curY = nextFrame.contentY;
+        }
+
+        if (isActualPhysicalRow) {
+          doc.setFillColor(238, 242, 255);
+        } else if (rIdx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+        } else {
+          doc.setFillColor(255, 255, 255);
+        }
+        doc.rect(contentX, curY, contentWidth, rH, 'F');
+
+        // Sum column subtle tint
+        doc.setFillColor(isActualPhysicalRow ? 224 : 241, isActualPhysicalRow ? 231 : 245, isActualPhysicalRow ? 255 : 249);
+        doc.rect(sumColX, curY, sumColW, rH, 'F');
+
+        // Cell borders
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.5);
+        doc.rect(contentX, curY, contentWidth, rH, 'S');
+        doc.line(monthSpanX, curY, monthSpanX, curY + rH);
+        doc.line(sumColX, curY, sumColX, curY + rH);
+        for (let mIdx = 1; mIdx < 12; mIdx++) {
+          const divX = monthSpanX + mIdx * monthColW;
+          doc.line(divX, curY, divX, curY + rH);
+        }
+
+        // Row label
+        doc.setFont('helvetica', isActualPhysicalRow ? 'bold' : 'normal');
+        doc.setFontSize(6.5);
+        if (isActualPhysicalRow) {
+          doc.setTextColor(55, 48, 163);
+        } else {
+          doc.setTextColor(15, 23, 42);
+        }
+        const labelStartY = curY + (rH - labelLines.length * 7.5) / 2 + 5.5;
+        labelLines.forEach((line, lIdx) => {
+          doc.text(line, contentX + 5, labelStartY + lIdx * 7.5);
+        });
+
+        // Monthly numbers
+        rowValues.forEach((val, mIdx) => {
+          const mX = monthSpanX + mIdx * monthColW;
+          const isLinkedCell =
+            block.id === 'physical' &&
+            selectedEfyYear === activeProgressSlot.efyYear &&
+            mIdx === activeProgressSlot.monthIndex;
+
+          if (isLinkedCell) {
+            doc.setDrawColor(59, 130, 246);
+            doc.setLineWidth(0.9);
+            doc.rect(mX + 0.7, curY + 0.7, monthColW - 1.4, rH - 1.4, 'S');
+            doc.setDrawColor(203, 213, 225);
+            doc.setLineWidth(0.5);
+          }
+
+          const valStr = typeof val === 'number' ? val.toFixed(2) : '-';
+          doc.setTextColor(typeof val === 'number' ? 15 : 148, typeof val === 'number' ? 23 : 163, typeof val === 'number' ? 42 : 184);
+          doc.text(
+            fitText(valStr, monthColW - 6, 6.5, typeof val === 'number' && isActualPhysicalRow),
+            mX + monthColW / 2,
+            curY + rH / 2 + 2.3,
+            { align: 'center' }
+          );
+        });
+
+        // Row EFY Sum
+        const sumStr = hasValues ? rowEfySum.toFixed(2) : '-';
+        doc.setTextColor(hasValues ? 15 : 148, hasValues ? 23 : 163, hasValues ? 42 : 184);
+        doc.text(
+          fitText(sumStr, sumColW - 8, 6.8, true),
+          sumColX + sumColW - 5,
+          curY + rH / 2 + 2.3,
+          { align: 'right' }
+        );
+
+        curY += rH;
+      });
+
+      if (bIdx < EFY_PLAN_BLOCKS.length - 1) {
+        curY += 7;
+      }
+    });
+
+    curY += 2;
+    if (curY + 75 > contentBottom) {
+      doc.addPage();
+      pageNo++;
+      const nextFrame = drawFrame(pageNo, 0);
+      curY = nextFrame.contentY;
+    }
+
+    drawUniversalSignatureBlock(doc, currentUser, {
+      y: curY,
+      margin: STRICT_1_INCH_MARGIN + 6,
+      contentWidth,
+      orientation: 'l'
+    });
+
+    // Stamp accurate Page X of Y on every page without redrawing headers
+    const totalPages = pageNo;
+    const footerY = doc.internal.pageSize.getHeight() - STRICT_1_INCH_MARGIN - 22;
+    const pageWidth = doc.internal.pageSize.getWidth();
+    for (let p = 1; p <= totalPages; p++) {
+      doc.setPage(p);
+      doc.setFillColor(255, 255, 255);
+      doc.rect(pageWidth - STRICT_1_INCH_MARGIN - 110, footerY + 2, 106, 16, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(148, 163, 184);
+      doc.text(`Page ${p} of ${totalPages}`, pageWidth - STRICT_1_INCH_MARGIN - 6, footerY + 12, { align: 'right' });
+    }
+
+    doc.save(`${safeProj}_${selectedEfyYear}_EFY_Plan_Schedule.pdf`);
+  };
+
   const hasAnyValueInYear = useMemo(() => {
     return EFY_PLAN_BLOCKS.some(b =>
       b.rows.some(r => getRowValues(r.field).some(v => typeof v === 'number'))
@@ -560,6 +893,16 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
           >
             <DownloadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
+            title={`Export ${selectedEfyYear} EFY Plan & Pavement Progress Schedule as PDF`}
+          >
+            <FileDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+            <span>Export PDF</span>
           </button>
 
           {!isEffectiveReadonly && hasAnyValueInYear && (

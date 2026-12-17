@@ -9208,14 +9208,14 @@ export default function GroupReportGenerator({
 
     // Landscape Columns widths (Total A4 width: 841.89 pt, printable width: 761.89 pt with 40 pt margin)
     const colW = {
-      name: 124,
-      contractor: 84,
-      consultant: 84,
-      month: 94,
-      quarter: 94,
-      efy: 94,
-      todate: 134,
-      status: 53.89
+      name: 136,
+      contractor: 96,
+      consultant: 96,
+      month: 93,
+      quarter: 93,
+      efy: 93,
+      todate: 95,
+      status: 59.89
     };
 
     const colX = {
@@ -9231,58 +9231,72 @@ export default function GroupReportGenerator({
 
     let pageNumber = 1;
 
-    // Safe text wrapping helper: breaks words cleanly if any single word exceeds maxWidth
+    // Safe text wrapping helper: breaks long unbroken tokens and verifies every line strictly fits maxWidth
     const safeWrapText = (text: string, maxWidth: number, fontSize: number, isBold: boolean = false): string[] => {
-      if (!text || text.trim() === '') return ['N/A'];
+      const raw = (text ?? '').toString().trim();
+      if (!raw) return ['N/A'];
       doc.setFont('helvetica', isBold ? 'bold' : 'normal');
       doc.setFontSize(fontSize);
-      
-      const words = text.split(/\s+/);
+      const limit = Math.max(12, maxWidth);
+
+      const words = raw.split(/\s+/);
       const safeWords: string[] = [];
-      
+
       for (const w of words) {
-        if (doc.getTextWidth(w) > maxWidth) {
-          // Word itself exceeds column width without spaces, break it with hyphens
+        if (doc.getTextWidth(w) <= limit) {
+          safeWords.push(w);
+        } else {
           let chunk = '';
           for (let i = 0; i < w.length; i++) {
             const test = chunk + w[i];
-            if (doc.getTextWidth(test + '-') > maxWidth) {
-              if (chunk) safeWords.push(chunk + '-');
+            if (doc.getTextWidth(test) > limit && chunk.length > 0) {
+              safeWords.push(chunk);
               chunk = w[i];
             } else {
               chunk = test;
             }
           }
           if (chunk) safeWords.push(chunk);
-        } else {
-          safeWords.push(w);
         }
       }
-      return doc.splitTextToSize(safeWords.join(' '), Math.max(10, maxWidth));
+
+      const splitLines: string[] = doc.splitTextToSize(safeWords.join(' '), limit);
+      const verifiedLines: string[] = [];
+      for (const line of splitLines) {
+        if (doc.getTextWidth(line) <= limit) {
+          verifiedLines.push(line);
+        } else {
+          let chunk = '';
+          for (let i = 0; i < line.length; i++) {
+            const test = chunk + line[i];
+            if (doc.getTextWidth(test) > limit && chunk.length > 0) {
+              verifiedLines.push(chunk);
+              chunk = line[i];
+            } else {
+              chunk = test;
+            }
+          }
+          if (chunk) verifiedLines.push(chunk);
+        }
+      }
+      return verifiedLines.length > 0 ? verifiedLines : ['N/A'];
     };
 
-    // Safe single line renderer that guarantees text strictly never overflows cell maxWidth
-    const drawSafeCellLine = (
-      text: string, 
-      x: number, 
-      y: number, 
-      maxWidth: number, 
-      fontSize: number, 
-      isBold: boolean = false, 
-      color: [number, number, number] = [0, 0, 0]
-    ) => {
+    const fitHeaderLine = (
+      text: string,
+      maxWidth: number,
+      fontSize: number,
+      isBold: boolean = false
+    ): string => {
       doc.setFont('helvetica', isBold ? 'bold' : 'normal');
       doc.setFontSize(fontSize);
-      doc.setTextColor(color[0], color[1], color[2]);
-      const availableW = Math.max(10, maxWidth - 4);
-      let str = text;
-      if (doc.getTextWidth(str) > availableW) {
-        while (doc.getTextWidth(str + '..') > availableW && str.length > 2) {
-          str = str.slice(0, -1);
-        }
-        str += '..';
+      const limit = Math.max(10, maxWidth);
+      let str = (text ?? '').toString();
+      if (doc.getTextWidth(str) <= limit) return str;
+      while (doc.getTextWidth(str + '..') > limit && str.length > 2) {
+        str = str.slice(0, -1);
       }
-      doc.text(str, x, y);
+      return str + '..';
     };
 
     const drawPageHeader = (pNum: number) => {
@@ -9313,19 +9327,12 @@ export default function GroupReportGenerator({
         doc.setLineWidth(0.75);
         doc.roundedRect(dsX, 28, dsW, 28, 3, 3, 'DF');
 
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6);
         doc.setTextColor(0, 0, 0);
-        doc.text("OFFICIAL PORTFOLIO AUDIT REPORT", dsX + 6, 36);
+        doc.text(fitHeaderLine("OFFICIAL PORTFOLIO AUDIT REPORT", dsW - 12, 6, true), dsX + 6, 36);
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.5);
-        doc.setTextColor(0, 0, 0);
         doc.text(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), dsX + 6, 44);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(5.5);
-        doc.setTextColor(0, 0, 0);
 
         let auditorStampText = `AUDITOR: ${currentUserObj.username.toUpperCase()} • ERA CMS`;
         if (currentUserObj.role === 'pmo_admin' || currentUserObj.assignedPmo) {
@@ -9333,21 +9340,16 @@ export default function GroupReportGenerator({
           auditorStampText = `AUDITOR: ${currentUserObj.username.toUpperCase()} • PMO: ${pmoName}`;
         } else if (currentUserObj.role === 'directorate_admin' || currentUserObj.assignedDirectorate) {
           const dirName = (currentUserObj.assignedDirectorate || 'Southern').toUpperCase();
-          auditorStampText = `AUDITOR: ${currentUserObj.username.toUpperCase()} • DIRECTORATE: ${dirName}`;
+          auditorStampText = `AUDITOR: ${currentUserObj.username.toUpperCase()} • DIR: ${dirName}`;
         } else if (currentUserObj.role === 'cpm_admin') {
           auditorStampText = `AUDITOR: ${currentUserObj.username.toUpperCase()} • ERA CMS`;
         }
-        doc.text(auditorStampText, dsX + 6, 51);
+        doc.text(fitHeaderLine(auditorStampText, dsW - 12, 5.5, false), dsX + 6, 51);
 
         // Header Title
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(10.5);
+        const maxTitleW = dsX - 72 - 10;
         doc.setTextColor(0, 0, 0);
-        doc.text("ETHIOPIAN ROADS ADMINISTRATION (ERA)", 72, 38);
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
-        doc.setTextColor(0, 0, 0);
+        doc.text(fitHeaderLine("ETHIOPIAN ROADS ADMINISTRATION (ERA)", maxTitleW, 10.5, true), 72, 38);
 
         let reportTitleText = `GROUP PORTFOLIO COMPARISON SUMMARY FOR ${activeMilestone.monthLabel.toUpperCase()} (${(selectedGroup || 'Southern').toUpperCase()} ${groupType.toUpperCase()})`;
         if (currentUserObj.role === 'pmo_admin' || currentUserObj.assignedPmo) {
@@ -9359,12 +9361,18 @@ export default function GroupReportGenerator({
         } else if (currentUserObj.role === 'cpm_admin') {
           reportTitleText = `GROUP PORTFOLIO COMPARISON SUMMARY FOR ${activeMilestone.monthLabel.toUpperCase()} (${(selectedGroup || 'Southern').toUpperCase()} ${groupType.toUpperCase()})`;
         }
-        doc.text(reportTitleText, 72, 48);
+        doc.text(fitHeaderLine(reportTitleText, maxTitleW, 8.5, true), 72, 48);
 
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7);
-        doc.setTextColor(0, 0, 0);
-        doc.text(`Side-by-side contractor plan vs ERA plan vs actual execution across all ${groupComparisonMatrix.length} group projects`, 72, 57);
+        doc.text(
+          fitHeaderLine(
+            `Side-by-side contractor plan vs ERA plan vs actual execution across all ${groupComparisonMatrix.length} group projects`,
+            maxTitleW,
+            7,
+            false
+          ),
+          72,
+          57
+        );
 
         // Metadata ribbon
         doc.setFillColor(248, 250, 252);
@@ -9372,36 +9380,33 @@ export default function GroupReportGenerator({
         doc.setLineWidth(0.75);
         doc.roundedRect(40, 62, pageWidth - 80, 18, 3, 3, 'DF');
 
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.5);
         doc.setTextColor(0, 0, 0);
 
         let portfolioScopeText = `PORTFOLIO: ${(selectedGroup || 'Southern').toUpperCase()} ${groupType.toUpperCase()} (${groupComparisonMatrix.length} Projects • ${totalGroupKm.toFixed(1)} Km Total)`;
         if (currentUserObj.role === 'pmo_admin' || currentUserObj.assignedPmo) {
           const pmoName = (currentUserObj.assignedPmo || 'PMO 1').toUpperCase();
-          portfolioScopeText = `PMO SCOPE: ${pmoName} (${groupComparisonMatrix.length} Projects • ${totalGroupKm.toFixed(1)} Km Total) • PMO ADMIN: ${currentUserObj.username.toUpperCase()}`;
+          portfolioScopeText = `PMO SCOPE: ${pmoName} (${groupComparisonMatrix.length} Projects • ${totalGroupKm.toFixed(1)} Km Total)`;
         } else if (currentUserObj.role === 'directorate_admin' || currentUserObj.assignedDirectorate) {
           const dirName = (currentUserObj.assignedDirectorate || 'Southern').toUpperCase();
-          portfolioScopeText = `DIRECTORATE SCOPE: ${dirName} (${groupComparisonMatrix.length} Projects • ${totalGroupKm.toFixed(1)} Km Total) • DIRECTORATE ADMIN: ${currentUserObj.username.toUpperCase()}`;
+          portfolioScopeText = `DIR SCOPE: ${dirName} (${groupComparisonMatrix.length} Projects • ${totalGroupKm.toFixed(1)} Km Total)`;
         } else if (currentUserObj.role === 'cpm_admin') {
           portfolioScopeText = `PORTFOLIO: ${(selectedGroup || 'Southern').toUpperCase()} ${groupType.toUpperCase()} (${groupComparisonMatrix.length} Projects • ${totalGroupKm.toFixed(1)} Km Total)`;
         }
-        doc.text(portfolioScopeText, 48, 73);
+        doc.text(fitHeaderLine(portfolioScopeText, 255, 6.5, true), 48, 73);
 
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(0, 0, 0);
-        doc.text(`TARGET MILESTONE: ${activeMilestone.monthLabel.toUpperCase()} (${activeMilestone.quarterLabel} • EFY ${activeMilestone.efyLabel})`, 340, 73);
-        doc.text(`STATUS: ${aheadCount} Ahead  |  ${onTrackCount} On Track  |  ${laggingCount} Lagging  |  ${criticalCount} Critical`, 565, 73);
+        const milestoneLabel = `TARGET MILESTONE: ${activeMilestone.monthLabel.toUpperCase()} (${activeMilestone.quarterLabel} • EFY ${activeMilestone.efyLabel})`;
+        doc.text(fitHeaderLine(milestoneLabel, 235, 6.5, false), 312, 73);
+
+        const statusLabel = `STATUS: ${aheadCount} Ahead | ${onTrackCount} On Track | ${laggingCount} Lagging | ${criticalCount} Critical`;
+        doc.text(fitHeaderLine(statusLabel, 195, 6.5, false), pageWidth - 48, 73, { align: 'right' });
       } else {
         // Compact header for subsequent pages
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8);
         doc.setTextColor(0, 0, 0);
-        doc.text("ETHIOPIAN ROADS ADMINISTRATION (ERA) • GROUP PORTFOLIO COMPARISON SUMMARY (CONTINUED)", 40, 36);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.5);
-        doc.setTextColor(0, 0, 0);
+        doc.text(
+          fitHeaderLine("ETHIOPIAN ROADS ADMINISTRATION (ERA) • GROUP PORTFOLIO COMPARISON SUMMARY (CONTINUED)", pageWidth - 80, 8, true),
+          40,
+          36
+        );
 
         let subPageLabel = `Period: ${activeMilestone.monthLabel} (${selectedGroup} ${groupType.toUpperCase()}) • Page ${pNum}`;
         if (currentUserObj.role === 'pmo_admin' || currentUserObj.assignedPmo) {
@@ -9413,18 +9418,81 @@ export default function GroupReportGenerator({
         } else if (currentUserObj.role === 'cpm_admin') {
           subPageLabel = `Period: ${activeMilestone.monthLabel} (${selectedGroup} ${groupType.toUpperCase()}) • Page ${pNum}`;
         }
-        doc.text(subPageLabel, 40, 45);
+        doc.text(fitHeaderLine(subPageLabel, pageWidth - 80, 6.5, false), 40, 45);
       }
     };
 
     const drawTableHeader = (y: number) => {
-      const headerH = 26;
+      const headerCols: Array<{
+        x: number;
+        w: number;
+        titleLines: string[];
+        subLines: string[];
+        centered?: boolean;
+      }> = [
+        {
+          x: colX.name,
+          w: colW.name,
+          titleLines: safeWrapText("PROJECT ID & TITLE", colW.name - 10, 6.5, true),
+          subLines: safeWrapText("Name, Code & Length", colW.name - 10, 5, false)
+        },
+        {
+          x: colX.contractor,
+          w: colW.contractor,
+          titleLines: safeWrapText("CONTRACTOR", colW.contractor - 10, 6.5, true),
+          subLines: safeWrapText("Executing Firm", colW.contractor - 10, 5, false)
+        },
+        {
+          x: colX.consultant,
+          w: colW.consultant,
+          titleLines: safeWrapText("CONSULTANT", colW.consultant - 10, 6.5, true),
+          subLines: safeWrapText("Supervising Firm", colW.consultant - 10, 5, false)
+        },
+        {
+          x: colX.month,
+          w: colW.month,
+          titleLines: safeWrapText("MONTH EXECUTION", colW.month - 10, 6, true),
+          subLines: safeWrapText(`(${activeMilestone.monthLabel.toUpperCase()})`, colW.month - 10, 5, false)
+        },
+        {
+          x: colX.quarter,
+          w: colW.quarter,
+          titleLines: safeWrapText("QUARTER PLAN", colW.quarter - 10, 6, true),
+          subLines: safeWrapText(`(${activeMilestone.quarterLabel.toUpperCase()})`, colW.quarter - 10, 5, false)
+        },
+        {
+          x: colX.efy,
+          w: colW.efy,
+          titleLines: safeWrapText("EFY TARGET", colW.efy - 10, 6, true),
+          subLines: safeWrapText(`(EFY ${activeMilestone.efyLabel})`, colW.efy - 10, 5, false)
+        },
+        {
+          x: colX.todate,
+          w: colW.todate,
+          titleLines: safeWrapText("CUMULATIVE TO-DATE", colW.todate - 10, 6, true),
+          subLines: safeWrapText("Plan vs Act vs %", colW.todate - 10, 5, false)
+        },
+        {
+          x: colX.status,
+          w: colW.status,
+          titleLines: safeWrapText("STATUS", colW.status - 8, 6.5, true),
+          subLines: safeWrapText("Health", colW.status - 8, 5, false),
+          centered: true
+        }
+      ];
+
+      const maxBlockH = Math.max(
+        ...headerCols.map(c => c.titleLines.length * 8 + 1 + c.subLines.length * 6.5)
+      );
+      const headerH = Math.max(26, maxBlockH + 10);
+
       doc.setFillColor(15, 23, 42); // slate-900
       doc.rect(40, y, pageWidth - 80, headerH, 'F');
 
-      // Grid dividers in header
+      // Outer border & grid dividers in header
       doc.setDrawColor(200, 200, 200);
       doc.setLineWidth(0.5);
+      doc.rect(40, y, pageWidth - 80, headerH, 'S');
       doc.line(colX.contractor, y, colX.contractor, y + headerH);
       doc.line(colX.consultant, y, colX.consultant, y + headerH);
       doc.line(colX.month, y, colX.month, y + headerH);
@@ -9433,37 +9501,34 @@ export default function GroupReportGenerator({
       doc.line(colX.todate, y, colX.todate, y + headerH);
       doc.line(colX.status, y, colX.status, y + headerH);
 
-      // Col 1: Project ID & Title
-      drawSafeCellLine("PROJECT ID & TITLE", colX.name + 5, y + 11, colW.name - 10, 6.5, true, [255, 255, 255]);
-      drawSafeCellLine("Name, Code & Length", colX.name + 5, y + 20, colW.name - 10, 5, false, [230, 230, 230]);
+      headerCols.forEach(c => {
+        const blockH = c.titleLines.length * 8 + 1 + c.subLines.length * 6.5;
+        let lineY = y + (headerH - blockH) / 2 + 6;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(c.w === colW.name || c.w === colW.contractor || c.w === colW.consultant || c.w === colW.status ? 6.5 : 6);
+        doc.setTextColor(255, 255, 255);
+        c.titleLines.forEach(line => {
+          if (c.centered) {
+            doc.text(line, c.x + c.w / 2, lineY, { align: 'center' });
+          } else {
+            doc.text(line, c.x + 5, lineY);
+          }
+          lineY += 8;
+        });
 
-      // Col 2: Contractor
-      drawSafeCellLine("CONTRACTOR", colX.contractor + 5, y + 11, colW.contractor - 10, 6.5, true, [255, 255, 255]);
-      drawSafeCellLine("Executing Firm", colX.contractor + 5, y + 20, colW.contractor - 10, 5, false, [230, 230, 230]);
-
-      // Col 3: Supervision Consultant
-      drawSafeCellLine("CONSULTANT", colX.consultant + 5, y + 11, colW.consultant - 10, 6.5, true, [255, 255, 255]);
-      drawSafeCellLine("Supervising Firm", colX.consultant + 5, y + 20, colW.consultant - 10, 5, false, [230, 230, 230]);
-
-      // Col 4: Month
-      drawSafeCellLine("MONTH EXECUTION", colX.month + 5, y + 11, colW.month - 10, 6, true, [255, 255, 255]);
-      drawSafeCellLine(`(${activeMilestone.monthLabel.toUpperCase()})`, colX.month + 5, y + 20, colW.month - 10, 5, false, [230, 230, 230]);
-
-      // Col 5: Quarter
-      drawSafeCellLine("QUARTER PLAN", colX.quarter + 5, y + 11, colW.quarter - 10, 6, true, [255, 255, 255]);
-      drawSafeCellLine(`(${activeMilestone.quarterLabel.toUpperCase()})`, colX.quarter + 5, y + 20, colW.quarter - 10, 5, false, [230, 230, 230]);
-
-      // Col 6: EFY
-      drawSafeCellLine("EFY TARGET", colX.efy + 5, y + 11, colW.efy - 10, 6, true, [255, 255, 255]);
-      drawSafeCellLine(`(EFY ${activeMilestone.efyLabel})`, colX.efy + 5, y + 20, colW.efy - 10, 5, false, [230, 230, 230]);
-
-      // Col 7: Cumulative To-Date
-      drawSafeCellLine("CUMULATIVE TO-DATE", colX.todate + 5, y + 11, colW.todate - 10, 6, true, [255, 255, 255]);
-      drawSafeCellLine("Plan vs Act vs % Accomplished", colX.todate + 5, y + 20, colW.todate - 10, 5, false, [230, 230, 230]);
-
-      // Col 8: Status
-      drawSafeCellLine("STATUS", colX.status + 5, y + 11, colW.status - 10, 6.5, true, [255, 255, 255]);
-      drawSafeCellLine("Health", colX.status + 5, y + 20, colW.status - 10, 5, false, [230, 230, 230]);
+        lineY += 1;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(5);
+        doc.setTextColor(230, 230, 230);
+        c.subLines.forEach(line => {
+          if (c.centered) {
+            doc.text(line, c.x + c.w / 2, lineY, { align: 'center' });
+          } else {
+            doc.text(line, c.x + 5, lineY);
+          }
+          lineY += 6.5;
+        });
+      });
 
       return headerH;
     };
@@ -9472,29 +9537,86 @@ export default function GroupReportGenerator({
     let curY = 88;
     curY += drawTableHeader(curY);
 
+    const drawMetricStack = (
+      linesList: Array<{ lines: string[]; fontSize: number; isBold: boolean }>,
+      x: number,
+      startY: number
+    ) => {
+      let yCursor = startY;
+      linesList.forEach(item => {
+        doc.setFont('helvetica', item.isBold ? 'bold' : 'normal');
+        doc.setFontSize(item.fontSize);
+        doc.setTextColor(0, 0, 0);
+        item.lines.forEach(line => {
+          doc.text(line, x, yCursor);
+          yCursor += 8;
+        });
+      });
+    };
+
     groupComparisonMatrix.forEach((item, idx) => {
       // 1. Text wrapping with safe bounds for multiline text
-      const titleLines = safeWrapText(item.project.name || 'Unnamed Project', colW.name - 12, 6.5, true);
+      const titleLines = safeWrapText(item.project.name || 'Unnamed Project', colW.name - 10, 6.5, true);
       const idStr = `ID: ${item.project.id.substring(0, 10).toUpperCase()} • ${item.lengthKm.toFixed(1)} Km`;
-      const idLines = safeWrapText(idStr, colW.name - 12, 5, false);
+      const idLines = safeWrapText(idStr, colW.name - 10, 5, false);
 
       const contrLines = safeWrapText(item.project.contractor || 'Not Specified', colW.contractor - 10, 6, true);
       const consLines = safeWrapText(getExactConsultantName(item.project), colW.consultant - 10, 5.5, false);
+
+      const mVsCtr = item.contractor.month > 0 ? (item.actual.month / item.contractor.month) * 100 : 0;
+      const qVsCtr = item.contractor.quarter > 0 ? (item.actual.quarter / item.contractor.quarter) * 100 : 0;
+      const eVsCtr = item.contractor.efy > 0 ? (item.actual.efy / item.contractor.efy) * 100 : 0;
+      const tdVsCtr = item.contractor.todate > 0 ? (item.actual.todate / item.contractor.todate) * 100 : 0;
+
+      const buildMetricLines = (
+        ctr: number,
+        era: number,
+        act: number,
+        eraRatio: number,
+        ctrRatio: number,
+        colWidth: number
+      ) => [
+        { lines: safeWrapText(`Ctr: ${ctr.toFixed(2)} Km`, colWidth - 10, 5.5, false), fontSize: 5.5, isBold: false },
+        { lines: safeWrapText(`ERA: ${era.toFixed(2)} Km`, colWidth - 10, 5.5, false), fontSize: 5.5, isBold: false },
+        { lines: safeWrapText(`Act: ${act.toFixed(2)} Km`, colWidth - 10, 5.5, true), fontSize: 5.5, isBold: true },
+        { lines: safeWrapText(`Act/ERA: ${eraRatio.toFixed(1)}%`, colWidth - 10, 5.5, true), fontSize: 5.5, isBold: true },
+        { lines: safeWrapText(`Act/Ctr: ${ctrRatio.toFixed(1)}%`, colWidth - 10, 5.2, false), fontSize: 5.2, isBold: false }
+      ];
+
+      const monthStack = buildMetricLines(item.contractor.month, item.era.month, item.actual.month, item.monthRatio, mVsCtr, colW.month);
+      const quarterStack = buildMetricLines(item.contractor.quarter, item.era.quarter, item.actual.quarter, item.quarterRatio, qVsCtr, colW.quarter);
+      const efyStack = buildMetricLines(item.contractor.efy, item.era.efy, item.actual.efy, item.efyRatio, eVsCtr, colW.efy);
+      const todateStack = buildMetricLines(item.contractor.todate, item.era.todate, item.actual.todate, item.todateRatio, tdVsCtr, colW.todate);
+
+      const statusW = colW.status - 8;
+      const healthLines = safeWrapText((item.healthStatus || 'N/A').toUpperCase(), statusW - 6, 5.5, true);
 
       // Compute required height per column to prevent ANY overlapping
       const col1H = 8 + titleLines.length * 8.5 + 3 + idLines.length * 7 + 6;
       const col2H = 8 + contrLines.length * 8 + 8;
       const col3H = 8 + consLines.length * 7.5 + 8;
-      const metricsH = 50; // 5 stacked metric rows: Ctr, ERA, Act, Act/ERA %, Act/Ctr %
+      const metricHeight = (stack: typeof monthStack) =>
+        8 + stack.reduce((acc, s) => acc + s.lines.length * 8, 0) + 6;
+      const badgeH = Math.max(15, healthLines.length * 7 + 6);
 
-      const rowHeight = Math.max(col1H, col2H, col3H, metricsH, 50);
+      const rowHeight = Math.max(
+        col1H,
+        col2H,
+        col3H,
+        metricHeight(monthStack),
+        metricHeight(quarterStack),
+        metricHeight(efyStack),
+        metricHeight(todateStack),
+        badgeH + 10,
+        50
+      );
 
       // Check page break
       if (curY + rowHeight > pageHeight - 55) {
         doc.addPage();
         pageNumber++;
         drawPageHeader(pageNumber);
-        curY = 54;
+        curY = 56;
         curY += drawTableHeader(curY);
       }
 
@@ -9502,10 +9624,10 @@ export default function GroupReportGenerator({
       doc.setFillColor(idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 250, idx % 2 === 0 ? 255 : 252);
       doc.rect(40, curY, pageWidth - 80, rowHeight, 'F');
 
-      // Grid borders
+      // Grid borders (including outer border)
       doc.setDrawColor(200, 200, 200);
       doc.setLineWidth(0.5);
-      doc.line(40, curY + rowHeight, pageWidth - 40, curY + rowHeight);
+      doc.rect(40, curY, pageWidth - 80, rowHeight, 'S');
       doc.line(colX.contractor, curY, colX.contractor, curY + rowHeight);
       doc.line(colX.consultant, curY, colX.consultant, curY + rowHeight);
       doc.line(colX.month, curY, colX.month, curY + rowHeight);
@@ -9519,77 +9641,63 @@ export default function GroupReportGenerator({
       doc.setFontSize(6.5);
       doc.setTextColor(0, 0, 0);
       titleLines.forEach((tLine: string, tIdx: number) => {
-        drawSafeCellLine(tLine, colX.name + 5, curY + 10 + tIdx * 8.5, colW.name - 8, 6.5, true);
+        doc.text(tLine, colX.name + 5, curY + 10 + tIdx * 8.5);
       });
       const idStartY = curY + 10 + titleLines.length * 8.5 + 3;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5);
+      doc.setTextColor(71, 85, 105);
       idLines.forEach((idL: string, idIdx: number) => {
-        drawSafeCellLine(idL, colX.name + 5, idStartY + idIdx * 7, colW.name - 8, 5, false);
+        doc.text(idL, colX.name + 5, idStartY + idIdx * 7);
       });
 
       // 2. Contractor
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6);
+      doc.setTextColor(0, 0, 0);
       contrLines.forEach((cLine: string, cIdx: number) => {
-        drawSafeCellLine(cLine, colX.contractor + 5, curY + 10 + cIdx * 8, colW.contractor - 8, 6, true);
+        doc.text(cLine, colX.contractor + 5, curY + 10 + cIdx * 8);
       });
 
       // 3. Supervision Consultant
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.5);
+      doc.setTextColor(0, 0, 0);
       consLines.forEach((csLine: string, csIdx: number) => {
-        drawSafeCellLine(csLine, colX.consultant + 5, curY + 10 + csIdx * 7.5, colW.consultant - 8, 5.5, false);
+        doc.text(csLine, colX.consultant + 5, curY + 10 + csIdx * 7.5);
       });
 
-      // 4. Month (Cleanly stacked 5 lines, guaranteed zero column overlap)
-      const mY = curY + 9;
-      const mVsCtr = item.contractor.month > 0 ? (item.actual.month / item.contractor.month) * 100 : 0;
-      drawSafeCellLine(`Ctr: ${item.contractor.month.toFixed(2)} Km`, colX.month + 5, mY, colW.month - 8, 5.5, false);
-      drawSafeCellLine(`ERA: ${item.era.month.toFixed(2)} Km`, colX.month + 5, mY + 8, colW.month - 8, 5.5, false);
-      drawSafeCellLine(`Act: ${item.actual.month.toFixed(2)} Km`, colX.month + 5, mY + 16, colW.month - 8, 5.5, true);
-      drawSafeCellLine(`Act/ERA: ${item.monthRatio.toFixed(1)}%`, colX.month + 5, mY + 24, colW.month - 8, 5.5, true);
-      drawSafeCellLine(`Act/Ctr: ${mVsCtr.toFixed(1)}%`, colX.month + 5, mY + 32, colW.month - 8, 5.2, false);
-
-      // 5. Quarter (Cleanly stacked 5 lines)
-      const qY = curY + 9;
-      const qVsCtr = item.contractor.quarter > 0 ? (item.actual.quarter / item.contractor.quarter) * 100 : 0;
-      drawSafeCellLine(`Ctr: ${item.contractor.quarter.toFixed(2)} Km`, colX.quarter + 5, qY, colW.quarter - 8, 5.5, false);
-      drawSafeCellLine(`ERA: ${item.era.quarter.toFixed(2)} Km`, colX.quarter + 5, qY + 8, colW.quarter - 8, 5.5, false);
-      drawSafeCellLine(`Act: ${item.actual.quarter.toFixed(2)} Km`, colX.quarter + 5, qY + 16, colW.quarter - 8, 5.5, true);
-      drawSafeCellLine(`Act/ERA: ${item.quarterRatio.toFixed(1)}%`, colX.quarter + 5, qY + 24, colW.quarter - 8, 5.5, true);
-      drawSafeCellLine(`Act/Ctr: ${qVsCtr.toFixed(1)}%`, colX.quarter + 5, qY + 32, colW.quarter - 8, 5.2, false);
-
-      // 6. EFY (Cleanly stacked 5 lines)
-      const eY = curY + 9;
-      const eVsCtr = item.contractor.efy > 0 ? (item.actual.efy / item.contractor.efy) * 100 : 0;
-      drawSafeCellLine(`Ctr: ${item.contractor.efy.toFixed(2)} Km`, colX.efy + 5, eY, colW.efy - 8, 5.5, false);
-      drawSafeCellLine(`ERA: ${item.era.efy.toFixed(2)} Km`, colX.efy + 5, eY + 8, colW.efy - 8, 5.5, false);
-      drawSafeCellLine(`Act: ${item.actual.efy.toFixed(2)} Km`, colX.efy + 5, eY + 16, colW.efy - 8, 5.5, true);
-      drawSafeCellLine(`Act/ERA: ${item.efyRatio.toFixed(1)}%`, colX.efy + 5, eY + 24, colW.efy - 8, 5.5, true);
-      drawSafeCellLine(`Act/Ctr: ${eVsCtr.toFixed(1)}%`, colX.efy + 5, eY + 32, colW.efy - 8, 5.2, false);
-
-      // 7. Cumulative To-Date (Cleanly stacked 5 lines)
-      const tY = curY + 9;
-      const tdVsCtr = item.contractor.todate > 0 ? (item.actual.todate / item.contractor.todate) * 100 : 0;
-      drawSafeCellLine(`Ctr: ${item.contractor.todate.toFixed(2)} Km`, colX.todate + 5, tY, colW.todate - 8, 5.5, false);
-      drawSafeCellLine(`ERA: ${item.era.todate.toFixed(2)} Km`, colX.todate + 5, tY + 8, colW.todate - 8, 5.5, false);
-      drawSafeCellLine(`Act: ${item.actual.todate.toFixed(2)} Km`, colX.todate + 5, tY + 16, colW.todate - 8, 5.5, true);
-      drawSafeCellLine(`Act/ERA: ${item.todateRatio.toFixed(1)}%`, colX.todate + 5, tY + 24, colW.todate - 8, 5.5, true);
-      drawSafeCellLine(`Act/Ctr: ${tdVsCtr.toFixed(1)}%`, colX.todate + 5, tY + 32, colW.todate - 8, 5.2, false);
+      // 4-7. Month, Quarter, EFY, Cumulative To-Date
+      drawMetricStack(monthStack, colX.month + 5, curY + 9);
+      drawMetricStack(quarterStack, colX.quarter + 5, curY + 9);
+      drawMetricStack(efyStack, colX.efy + 5, curY + 9);
+      drawMetricStack(todateStack, colX.todate + 5, curY + 9);
 
       // 8. Status Badge (Black text on light grey background)
       const statusX = colX.status + 4;
-      const statusW = colW.status - 8;
-      const statusH = 15;
-      const statusY = curY + (rowHeight - statusH) / 2;
+      const statusY = curY + (rowHeight - badgeH) / 2;
       doc.setFillColor(242, 242, 242);
       doc.setDrawColor(0, 0, 0);
-      doc.setTextColor(0, 0, 0);
       doc.setLineWidth(0.5);
-      doc.roundedRect(statusX, statusY, statusW, statusH, 2, 2, 'DF');
+      doc.roundedRect(statusX, statusY, statusW, badgeH, 2, 2, 'DF');
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(5.5);
-      doc.text(item.healthStatus.toUpperCase(), statusX + statusW / 2, statusY + 9.5, { align: 'center' });
+      doc.setTextColor(0, 0, 0);
+      const badgeTextY = statusY + (badgeH - healthLines.length * 7) / 2 + 5.5;
+      healthLines.forEach((hLine, hIdx) => {
+        doc.text(hLine, statusX + statusW / 2, badgeTextY + hIdx * 7, { align: 'center' });
+      });
 
       curY += rowHeight;
     });
 
+    if (curY + 80 > pageHeight - 40) {
+      doc.addPage();
+      pageNumber++;
+      drawPageHeader(pageNumber);
+      curY = 56;
+    }
     curY = drawUniversalSignatureBlock(doc, curY, 'l');
 
     // Footer page count on all pages

@@ -72,6 +72,8 @@ import { getMonthlyReminderWindow } from '../lib/monthlyReminderWindow';
 import { resolveCurrentMonthKey, getLastActualProgress, isSameMonth, sortProgressPlanHistoryDescending } from '../lib/monthlySync';
 import { downloadMonthlyActivitiesSummaryPdf, resolveTargetMonthYYYYMM, formatMonthDisplayLabel } from '../lib/monthlyActivitiesPdfGenerator';
 import { getBondEvaluation } from '../lib/bondUtils';
+import { UpcomingMilestonesBanner } from './UpcomingMilestonesBanner';
+import { getUpcomingMilestoneDeadlines } from '../lib/upcomingMilestones';
 
 export { sortProgressPlanHistoryDescending };
 
@@ -286,6 +288,13 @@ export default function DashboardView({
   // Official Monthly Window Reminder Pop-Up (End of Month through Day 10 of next month)
   const monthlyWindowInfo = getMonthlyReminderWindow(currentTick);
   const [isMonthlyReminderOpen, setIsMonthlyReminderOpen] = useState<boolean>(false);
+
+  const currentDayStamp = `${currentTick.getFullYear()}-${currentTick.getMonth()}-${currentTick.getDate()}`;
+  const upcomingMilestoneDeadlines = useMemo(
+    () => getUpcomingMilestoneDeadlines(project, currentTick, 30),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project, currentDayStamp]
+  );
 
   useEffect(() => {
     if (!monthlyWindowInfo.isWindowActive || isClosed) return;
@@ -1370,6 +1379,18 @@ export default function DashboardView({
 
       {/* Printable / Capturable Visual Dashboard Content */}
       <div id="dashboard-view-content" className="space-y-0">
+
+      {/* Automated Notification Banner: Upcoming Milestone Deadlines within Next 30 Days */}
+      <UpcomingMilestonesBanner
+        projectId={project.id}
+        deadlines={upcomingMilestoneDeadlines}
+        onNavigateTab={onSwitchTab}
+        onOpenDlpRegister={() => {
+          setIsDlpManagementExpanded(true);
+          openDlpModal('list');
+        }}
+        onOpenMonthlyReminder={() => setIsMonthlyReminderOpen(true)}
+      />
 
       {/* Unified Compact Cascade Alerts View (Single Row Layout) */}
       {(() => {
