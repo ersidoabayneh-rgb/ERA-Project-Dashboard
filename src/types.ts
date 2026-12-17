@@ -383,6 +383,8 @@ export interface IpcItem {
   period?: string;
   submissionDate?: string; // Contractor Submission Date (date Contractor submitted IPC to Engineer)
   certificationDate?: string; // Engineer's Submission Date (date Engineer certified & submitted IPC to Employer)
+  pmoSubmissionDate?: string; // PMO Submission Date (date IPC submitted to PMO)
+  directorateSubmissionDate?: string; // Directorate Submission Date (date IPC submitted to Directorate)
   paymentDate?: string; // Payment Date / Disbursement Date (date Employer disbursed payment to Contractor)
   grossBillEtb?: number;
   grossBillUsd?: number;

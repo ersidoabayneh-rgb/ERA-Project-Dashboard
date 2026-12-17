@@ -915,8 +915,8 @@ export default function MonthlyPaymentIpcSummaryTable({
                                 <LinkIcon className="w-2.5 h-2.5" /> Linked to Submittal Log
                               </span>
                             </div>
-                            <div className="space-y-1.5 pt-1">
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div className="space-y-2 pt-1">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <div>
                                   <label className="text-[10px] text-slate-400 block font-semibold" title="Contractor Submission Date to Supervision Consultant — Linked with Technical Submittal Log">
                                     Contractor Submission Date:
@@ -948,6 +948,30 @@ export default function MonthlyPaymentIpcSummaryTable({
                                   </div>
                                 </div>
                                 <div>
+                                  <label className="text-[10px] text-slate-400 block font-semibold" title="Date IPC was submitted to the PMO">
+                                    PMO Submission Date:
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={item.pmoSubmissionDate || ''}
+                                    onChange={(e) => handleFieldChange(realIdx, 'pmoSubmissionDate', e.target.value)}
+                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-zinc-100 font-mono text-xs outline-none"
+                                    title="PMO Submission Date"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] text-slate-400 block font-semibold" title="Date IPC was submitted to the Directorate">
+                                    Directorate Submission Date:
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={item.directorateSubmissionDate || ''}
+                                    onChange={(e) => handleFieldChange(realIdx, 'directorateSubmissionDate', e.target.value)}
+                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-zinc-100 font-mono text-xs outline-none"
+                                    title="Directorate Submission Date"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
                                   <label className="text-[10px] text-slate-400 block font-semibold" title="Payment Date (Disbursement Date to Contractor)">
                                     Payment Disbursement Date:
                                   </label>
