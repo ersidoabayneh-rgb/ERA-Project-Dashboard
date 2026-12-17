@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   FileText, Plus, ArrowRight, Clock, AlertTriangle, CheckCircle, Trash2,
@@ -428,7 +428,19 @@ export function getDepartmentTimeRecords(item: IssueLogItem): DeptTimeRecord[] {
                    (item.currentStatus || '').toLowerCase().includes('rejected') || 
                    (item.currentStatus || '').toLowerCase().includes('closed');
 
-  const resolvedDate = item.resolvedDate || (isClosed ? todayStr : undefined);
+  let resolvedDate = item.resolvedDate;
+  if (!resolvedDate && isClosed && item.history && item.history.length > 0) {
+    const resHist = item.history.find(h => {
+      const s = (h.newStatus || '').toLowerCase();
+      return s.includes('resolved') || s.includes('approved') || s.includes('rejected') || s.includes('closed');
+    });
+    if (resHist && resHist.timestamp) {
+      resolvedDate = resHist.timestamp.split(' ')[0];
+    }
+  }
+  if (!resolvedDate && isClosed) {
+    resolvedDate = (item.lastUpdated ? item.lastUpdated.split(' ')[0] : undefined) || todayStr;
+  }
 
   const parseDate = (dStr: string) => parseDateSafe(dStr);
 
@@ -509,10 +521,41 @@ export function getDepartmentTimeRecords(item: IssueLogItem): DeptTimeRecord[] {
   return records;
 }
 
+export function getProjectIssuesList(project: Project): IssueLogItem[] {
+  if (!project) return [];
+  if (project.issues !== undefined) return project.issues;
+  return project.id === 'proj_default' ? defaultSampleIssues : [];
+}
+
+type IssueTableColumnKey =
+  | 'priority'
+  | 'issue'
+  | 'status'
+  | 'departments'
+  | 'actions';
+
+const ISSUE_COL_WIDTHS_STORAGE_KEY = 'era_issue_log_column_widths_v3';
+
+const DEFAULT_ISSUE_COL_WIDTHS: Record<IssueTableColumnKey, number> = {
+  priority: 150,
+  issue: 420,
+  status: 210,
+  departments: 340,
+  actions: 110,
+};
+
+const MIN_ISSUE_COL_WIDTHS: Record<IssueTableColumnKey, number> = {
+  priority: 110,
+  issue: 220,
+  status: 140,
+  departments: 200,
+  actions: 90,
+};
+
+const MAX_ISSUE_COL_WIDTH = 900;
+
 export default function IssueLogView({ project, onProjectUpdate, isAdmin, currentUserObj }: IssueLogViewProps) {
-  const issuesList = (project.issues !== undefined)
-    ? project.issues
-    : (project.id === 'proj_default' ? defaultSampleIssues : []);
+  const issuesList = getProjectIssuesList(project);
 
   const currentUsername = currentUserObj?.username || 'ErsidoAbayneh';
   const isMasterAdmin = Boolean(
@@ -538,16 +581,135 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   const [impactFilter, setImpactFilter] = useState('All');
   const [ageFilter, setAgeFilter] = useState('All');
 
-  // Sorting Controls State
+  // Sorting Controls State — Default to Priority (Critical -> High -> Medium -> Low)
   const [sortColumn, setSortColumn] = useState<
     'submittedDate' | 'createdDate' | 'lastUpdated' | 'requiredDaysContract' | 'title' | 'currentStatus' | 'daysPending' | 'priority' | 'category' | 'financialImpactEtb' | 'timeImpactDays' | 'submittedBy'
-  >('submittedDate');
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  >('priority');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const [pendingDaysThreshold, setPendingDaysThreshold] = useState<number>(14);
-  const [showTrendChart, setShowTrendChart] = useState<boolean>(true);
+  const [showTrendChart, setShowTrendChart] = useState<boolean>(false);
   const [chartType, setChartType] = useState<'bar' | 'area'>('bar');
+
+  // Adjustable table column widths (persisted locally per browser)
+  const [columnWidths, setColumnWidths] = useState<Record<IssueTableColumnKey, number>>(() => {
+    if (typeof window === 'undefined') return { ...DEFAULT_ISSUE_COL_WIDTHS };
+    try {
+      const saved = window.localStorage.getItem(ISSUE_COL_WIDTHS_STORAGE_KEY);
+      if (!saved) return { ...DEFAULT_ISSUE_COL_WIDTHS };
+      const parsed = JSON.parse(saved) as Partial<Record<IssueTableColumnKey, number>>;
+      const merged = { ...DEFAULT_ISSUE_COL_WIDTHS };
+      (Object.keys(DEFAULT_ISSUE_COL_WIDTHS) as IssueTableColumnKey[]).forEach((key) => {
+        const val = parsed[key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          merged[key] = Math.min(MAX_ISSUE_COL_WIDTH, Math.max(MIN_ISSUE_COL_WIDTHS[key], Math.round(val)));
+        }
+      });
+      return merged;
+    } catch {
+      return { ...DEFAULT_ISSUE_COL_WIDTHS };
+    }
+  });
+  const [resizingColKey, setResizingColKey] = useState<IssueTableColumnKey | null>(null);
+  const resizeDragRef = useRef<{
+    colKey: IssueTableColumnKey;
+    startX: number;
+    startWidth: number;
+    didDrag: boolean;
+  } | null>(null);
+  const suppressSortClickRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(ISSUE_COL_WIDTHS_STORAGE_KEY, JSON.stringify(columnWidths));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [columnWidths]);
+
+  useEffect(() => {
+    if (!resizingColKey) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const active = resizeDragRef.current;
+      if (!active) return;
+      const deltaX = e.clientX - active.startX;
+      if (Math.abs(deltaX) > 2) {
+        active.didDrag = true;
+      }
+      const nextWidth = Math.min(
+        MAX_ISSUE_COL_WIDTH,
+        Math.max(MIN_ISSUE_COL_WIDTHS[active.colKey], Math.round(active.startWidth + deltaX))
+      );
+      setColumnWidths((prev) => (prev[active.colKey] === nextWidth ? prev : { ...prev, [active.colKey]: nextWidth }));
+    };
+
+    const handlePointerUp = () => {
+      if (resizeDragRef.current?.didDrag) {
+        suppressSortClickRef.current = true;
+        window.setTimeout(() => {
+          suppressSortClickRef.current = false;
+        }, 80);
+      }
+      resizeDragRef.current = null;
+      setResizingColKey(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [resizingColKey]);
+
+  const startColumnResize = (e: React.PointerEvent<HTMLDivElement>, colKey: IssueTableColumnKey) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizeDragRef.current = {
+      colKey,
+      startX: e.clientX,
+      startWidth: columnWidths[colKey],
+      didDrag: false,
+    };
+    setResizingColKey(colKey);
+  };
+
+  const resetSingleColumnWidth = (e: React.MouseEvent, colKey: IssueTableColumnKey) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setColumnWidths((prev) => ({
+      ...prev,
+      [colKey]: DEFAULT_ISSUE_COL_WIDTHS[colKey],
+    }));
+  };
+
+  const handleResetColumnWidths = () => {
+    setColumnWidths({ ...DEFAULT_ISSUE_COL_WIDTHS });
+  };
+
+  const hasCustomColumnWidths = (Object.keys(DEFAULT_ISSUE_COL_WIDTHS) as IssueTableColumnKey[]).some(
+    (key) => columnWidths[key] !== DEFAULT_ISSUE_COL_WIDTHS[key]
+  );
+
+  const totalTableWidth = (Object.values(columnWidths) as number[]).reduce((sum, w) => sum + w, 0);
   
-  // Modals state
+  // Modals & Drawer state
+  const [showDetailDrawer, setShowDetailDrawer] = useState(false);
+  const [detailDrawerTab, setDetailDrawerTab] = useState<'overview' | 'transfers' | 'history' | 'lessons'>('overview');
+  const [quickNoteText, setQuickNoteText] = useState('');
+  const [showOptionalNewFields, setShowOptionalNewFields] = useState(false);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{ type: 'issue' | 'lesson'; id: string; label: string } | null>(null);
+
   const [showNewIssueModal, setShowNewIssueModal] = useState(false);
   const [urgentNotificationFlag, setUrgentNotificationFlag] = useState<{ issueCode: string; title: string; priority: string } | null>(null);
   const [showAddTransferModal, setShowAddTransferModal] = useState(false);
@@ -1747,15 +1909,145 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     }
   };
 
+  const openNewIssueForm = () => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    setNewIssue({
+      issueCode: `ERA-ISS-${new Date().getFullYear()}-${String(issuesList.length + 1).padStart(3, '0')}`,
+      title: '',
+      category: 'Contractual Claim',
+      submittedDate: todayStr,
+      submittedBy: `${project.contractor || currentUsername}`,
+      submittedTo: `${project.consultant || 'Consultant RE'}`,
+      clauseReference: '',
+      initialDescription: '',
+      financialImpactEtb: 0,
+      timeImpactDays: 0,
+      requiredDaysContract: undefined,
+      priority: 'High',
+      currentStatus: 'Submitted / Under Review',
+      currentStage: 'Stage 1: Initial Review',
+      latestProgressSummary: 'Issue logged and assigned for review.',
+      currentBottleneck: ''
+    });
+    setShowOptionalNewFields(false);
+    setShowNewIssueModal(true);
+  };
+
+  const handleQuickPriorityChange = (issueId: string, newPriority: IssueLogItem['priority']) => {
+    const target = issuesList.find(i => i.id === issueId);
+    if (!target || target.priority === newPriority) return;
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const historyRecord: IssueHistoryRecord = {
+      id: `hist-${Date.now()}`,
+      timestamp: nowStr,
+      user: currentUsername,
+      previousStatus: target.currentStatus,
+      newStatus: target.currentStatus,
+      stage: target.currentStage,
+      changeType: 'Details Edit',
+      category: target.category,
+      changedColumns: ['Priority Level'],
+      notes: `Priority updated from "${target.priority}" to "${newPriority}" by ${currentUsername}.`
+    };
+    const updated = issuesList.map(item =>
+      item.id === issueId
+        ? { ...item, priority: newPriority, lastUpdated: nowStr, history: [historyRecord, ...(item.history || [])] }
+        : item
+    );
+    saveIssues(updated, `${target.issueCode} priority set to ${newPriority}`);
+  };
+
+  const handleQuickStatusChange = (issueId: string, newStatus: IssueLogItem['currentStatus']) => {
+    const target = issuesList.find(i => i.id === issueId);
+    if (!target || target.currentStatus === newStatus) return;
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const isResolved = newStatus === 'Resolved / Approved' || newStatus === 'Rejected / Closed';
+    const resDate = isResolved ? (target.resolvedDate || nowStr.split(' ')[0]) : undefined;
+    const tDays = isResolved ? (target.turnaroundDays ?? calculateTurnaroundDays(target.submittedDate, resDate)) : undefined;
+
+    const historyRecord: IssueHistoryRecord = {
+      id: `hist-${Date.now()}`,
+      timestamp: nowStr,
+      user: currentUsername,
+      previousStatus: target.currentStatus,
+      newStatus: newStatus,
+      stage: target.currentStage,
+      changeType: 'Status Change',
+      category: target.category,
+      changedColumns: ['Current Status'],
+      notes: `Status changed from "${target.currentStatus}" to "${newStatus}" by ${currentUsername}.`
+    };
+    const updated = issuesList.map(item =>
+      item.id === issueId
+        ? {
+            ...item,
+            currentStatus: newStatus,
+            resolvedDate: resDate,
+            turnaroundDays: tDays,
+            lastUpdated: nowStr,
+            history: [historyRecord, ...(item.history || [])]
+          }
+        : item
+    );
+    saveIssues(updated, `${target.issueCode} status updated to ${newStatus}`);
+  };
+
+  const handleQuickDrawerNote = (issueId: string) => {
+    const note = quickNoteText.trim();
+    if (!note) return;
+    const target = issuesList.find(i => i.id === issueId);
+    if (!target) return;
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const historyRecord: IssueHistoryRecord = {
+      id: `hist-${Date.now()}`,
+      timestamp: nowStr,
+      user: currentUsername,
+      previousStatus: target.currentStatus,
+      newStatus: target.currentStatus,
+      stage: target.currentStage,
+      changeType: 'Audit Note',
+      category: target.category,
+      changedColumns: ['Latest Progress Summary'],
+      notes: note
+    };
+    const updated = issuesList.map(item =>
+      item.id === issueId
+        ? {
+            ...item,
+            latestProgressSummary: note,
+            lastUpdated: nowStr,
+            history: [historyRecord, ...(item.history || [])]
+          }
+        : item
+    );
+    saveIssues(updated, `Progress update logged for ${target.issueCode}`);
+    setQuickNoteText('');
+  };
+
   const handleDeleteIssue = (id: string) => {
-    if (!window.confirm('Are you sure you want to delete this issue?')) return;
+    const target = issuesList.find(i => i.id === id);
+    setConfirmDeleteTarget({
+      type: 'issue',
+      id,
+      label: target ? `${target.issueCode} — ${target.title}` : 'this issue'
+    });
+  };
+
+  const performDeleteIssue = (id: string) => {
     const updatedList = issuesList.filter(i => i.id !== id);
     saveIssues(updatedList, 'Issue deleted');
+    if (selectedIssueId === id) {
+      setShowDetailDrawer(false);
+      setSelectedIssueId(updatedList[0]?.id || '');
+    }
+    if (retroTrackingIssueId === id) {
+      setRetroTrackingIssueId(null);
+    }
   };
 
   const handleCreateIssue = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newIssue.title) return;
+    if (!newIssue.title?.trim()) return;
 
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
     const initialStatus = newIssue.currentStatus || 'Submitted / Under Review';
@@ -1763,22 +2055,23 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
 
     const created: IssueLogItem = {
       id: `iss-${Date.now()}`,
-      issueCode: newIssue.issueCode || `ERA-ISS-2026-${String(issuesList.length + 1).padStart(3, '0')}`,
-      title: newIssue.title,
+      issueCode: newIssue.issueCode || `ERA-ISS-${new Date().getFullYear()}-${String(issuesList.length + 1).padStart(3, '0')}`,
+      title: newIssue.title.trim(),
       category: newIssue.category || 'Contractual Claim',
       submittedDate: newIssue.submittedDate || new Date().toISOString().split('T')[0],
       createdDate: nowStr,
       lastUpdated: nowStr,
-      submittedBy: newIssue.submittedBy || 'Contractor',
+      submittedBy: newIssue.submittedBy || currentUsername,
       submittedTo: newIssue.submittedTo || 'Consultant RE',
       clauseReference: newIssue.clauseReference || '',
-      initialDescription: newIssue.initialDescription || '',
+      initialDescription: newIssue.initialDescription || newIssue.title.trim(),
       financialImpactEtb: Number(newIssue.financialImpactEtb) || 0,
       timeImpactDays: Number(newIssue.timeImpactDays) || 0,
+      requiredDaysContract: newIssue.requiredDaysContract,
       priority: newIssue.priority || 'High',
       currentStatus: initialStatus,
       currentStage: initialStage,
-      latestProgressSummary: newIssue.latestProgressSummary || 'Submitted.',
+      latestProgressSummary: newIssue.latestProgressSummary || 'Issue logged and awaiting initial review.',
       currentBottleneck: newIssue.currentBottleneck || '',
       history: [
         {
@@ -1789,7 +2082,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
           newStatus: initialStatus,
           stage: initialStage,
           changeType: 'Creation',
-          notes: 'Initial issue entry registered in ERA system.'
+          notes: `Issue created with ${newIssue.priority || 'High'} priority.`
         }
       ],
       transfers: []
@@ -1800,23 +2093,12 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     setSelectedIssueId(created.id);
     setShowNewIssueModal(false);
 
-    // Trigger Admin Notification Flag for High or Critical priority issues
     if (created.priority === 'High' || created.priority === 'Critical') {
       setUrgentNotificationFlag({
         issueCode: created.issueCode,
         title: created.title,
         priority: created.priority
       });
-
-      alert(`🚨 URGENT ADMIN NOTIFICATION TRIGGERED!\n\n` +
-            `Attention Administrators:\n` +
-            `A high-severity issue has been registered with priority '${created.priority}'.\n\n` +
-            `• Issue Code: ${created.issueCode}\n` +
-            `• Title: ${created.title}\n` +
-            `• Priority: ${created.priority.toUpperCase()}\n` +
-            `• Date Submitted: ${created.submittedDate}\n` +
-            `• Created: ${created.createdDate}\n\n` +
-            `An urgent notification flag has been dispatched in the system registry to alert project administrators immediately.`);
     }
   };
 
@@ -2096,9 +2378,16 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     const targetIssue = issuesList.find(i => i.id === targetId);
     if (!targetIssue) return;
 
-    if (!window.confirm(`Master Admin Action: Are you sure you want to permanently delete the lesson learned for Issue ${targetIssue.issueCode} from the system? This will completely wipe the codified institutional lesson, resolution dossier, and timing audit.`)) {
-      return;
-    }
+    setConfirmDeleteTarget({
+      type: 'lesson',
+      id: targetId,
+      label: `Lessons Learned for ${targetIssue.issueCode}`
+    });
+  };
+
+  const performDeleteLessonsLearned = (targetId: string) => {
+    const targetIssue = issuesList.find(i => i.id === targetId);
+    if (!targetIssue) return;
 
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
     const historyRecord: IssueHistoryRecord = {
@@ -3261,6 +3550,11 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
         const rankA = priorityMap[a.priority] || 5;
         const rankB = priorityMap[b.priority] || 5;
         comparison = rankA - rankB;
+        if (comparison === 0) {
+          const dateA = new Date(a.submittedDate || 0).getTime();
+          const dateB = new Date(b.submittedDate || 0).getTime();
+          return dateB - dateA;
+        }
       } else if (sortColumn === 'submittedDate') {
         const dateA = new Date(a.submittedDate || 0).getTime();
         const dateB = new Date(b.submittedDate || 0).getTime();
@@ -3314,32 +3608,38 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
 
   const handleResetFiltersAndSort = () => {
     setSearchQuery('');
-    setStatusFilter('All');
+    setStatusFilter('Active');
     setPriorityFilter('All');
     setCategoryFilter('All');
     setSubmittedByFilter('All');
     setImpactFilter('All');
     setAgeFilter('All');
-    setSortColumn('submittedDate');
-    setSortDirection('desc');
+    setSortColumn('priority');
+    setSortDirection('asc');
   };
 
   const renderSortableHeader = (
     label: string, 
     columnKey: typeof sortColumn, 
-    className: string = ''
+    resizeKey: IssueTableColumnKey,
+    className: string = '',
+    alignRight: boolean = false
   ) => {
     const isSorted = sortColumn === columnKey;
+    const isResizing = resizingColKey === resizeKey;
     return (
       <th 
-        onClick={() => handleSortToggle(columnKey)}
-        className={`p-3 cursor-pointer select-none transition-colors hover:bg-slate-200/80 dark:hover:bg-slate-800/80 ${
+        onClick={() => {
+          if (suppressSortClickRef.current) return;
+          handleSortToggle(columnKey);
+        }}
+        className={`relative px-4 py-3.5 pr-5 cursor-pointer select-none transition-colors hover:bg-slate-200/70 dark:hover:bg-slate-800/80 ${
           isSorted ? 'bg-blue-100/70 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300' : ''
-        } ${className}`}
-        title={`Click to sort by ${label} (${isSorted ? (sortDirection === 'asc' ? 'Ascending' : 'Descending') : 'Sort'})`}
+        } ${isResizing ? 'bg-blue-50/80 dark:bg-blue-950/60' : ''} ${className}`}
+        title={`Click to sort by ${label} (${isSorted ? (sortDirection === 'asc' ? 'Ascending' : 'Descending') : 'Sort'}). Drag right edge to resize column or double-click edge to reset.`}
       >
-        <div className="flex items-center gap-1 font-extrabold uppercase tracking-wider text-[11px]">
-          <span>{label}</span>
+        <div className={`flex items-center gap-1 font-extrabold uppercase tracking-wider text-[11px] min-w-0 ${alignRight ? 'justify-end' : ''}`}>
+          <span className="truncate">{label}</span>
           {isSorted ? (
             sortDirection === 'asc' ? (
               <ArrowUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -3350,6 +3650,24 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             <ArrowUpDown className="w-3 h-3 text-slate-400 opacity-60 hover:opacity-100 shrink-0" />
           )}
         </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={`Resize ${label} column`}
+          onPointerDown={(e) => startColumnResize(e, resizeKey)}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => resetSingleColumnWidth(e, resizeKey)}
+          title={`Drag to resize "${label}" column (double-click to reset)`}
+          className="absolute right-0 top-0 bottom-0 w-3 cursor-col-resize z-20 group/resizer flex items-center justify-center touch-none"
+        >
+          <span
+            className={`rounded-full transition-all ${
+              isResizing
+                ? 'w-[3px] h-full bg-blue-600 dark:bg-blue-400'
+                : 'w-[2px] h-4 bg-slate-300/80 dark:bg-slate-600/80 group-hover/resizer:bg-blue-500 group-hover/resizer:h-6 group-hover/resizer:w-[3px]'
+            }`}
+          />
+        </div>
       </th>
     );
   };
@@ -3358,32 +3676,52 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   const resolvedIssuesList = issuesList.filter(item => isResolvedStatus(item.currentStatus) || Boolean(item.lessonsLearned && item.lessonsLearned.trim().length > 0));
   const overduePendingCount = issuesList.filter(item => isOverduePending(item, pendingDaysThreshold)).length;
 
+  const activeByPriority = {
+    Critical: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'Critical').length,
+    High: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'High').length,
+    Medium: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'Medium').length,
+    Low: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'Low').length,
+  };
+
   const getPriorityBadgeClass = (p: string) => {
     switch (p) {
-      case 'Critical': 
-        return 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border-rose-300 dark:border-rose-800 font-extrabold';
-      case 'High': 
-        return 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300 border-orange-300 dark:border-orange-800 font-extrabold';
-      case 'Medium': 
-        return 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border-amber-300 dark:border-amber-800 font-extrabold';
-      case 'Low': 
-        return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 font-extrabold';
-      default: 
-        return 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700 font-bold';
+      case 'Critical':
+        return 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border-rose-200 dark:border-rose-800';
+      case 'High':
+        return 'bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border-orange-200 dark:border-orange-800';
+      case 'Medium':
+        return 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+      case 'Low':
+        return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+      default:
+        return 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+    }
+  };
+
+  const getPriorityDotClass = (p: string) => {
+    switch (p) {
+      case 'Critical': return 'bg-rose-600';
+      case 'High': return 'bg-orange-500';
+      case 'Medium': return 'bg-amber-500';
+      case 'Low': return 'bg-emerald-500';
+      default: return 'bg-slate-400';
     }
   };
 
   const getStatusBadgeClass = (s: string) => {
     if (s.includes('Transferred') || s.includes('Escalated')) {
-      return 'bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border-purple-200 dark:border-purple-800';
+      return 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border-purple-200 dark:border-purple-800';
     }
     if (s.includes('Resolved') || s.includes('Approved')) {
-      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+      return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+    }
+    if (s.includes('Rejected') || s.includes('Closed')) {
+      return 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700';
     }
     if (s.includes('Progress') || s.includes('Evaluation')) {
-      return 'bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800';
+      return 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800';
     }
-    return 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+    return 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800';
   };
 
   return (
@@ -3414,244 +3752,214 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
         }
       `}</style>
 
-      {/* Overdue Pending Action Banner */}
-      {overduePendingCount > 0 && (
-        <div className="bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 p-3.5 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-3 no-print border border-rose-200 dark:border-rose-800">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-rose-100 dark:bg-rose-900/60 rounded-lg shrink-0">
-              <AlertOctagon className="w-5 h-5 text-rose-600 dark:text-rose-400" />
-            </div>
-            <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-rose-800 dark:text-rose-300">
-                Action Required: {overduePendingCount} Issue{overduePendingCount > 1 ? 's' : ''} Pending Over {pendingDaysThreshold} Days
-              </h4>
-              <p className="text-xs text-rose-700/90 dark:text-rose-300/80 mt-0.5">
-                Issues exceeding the {pendingDaysThreshold}-day resolution limit require review or transfer handover.
-              </p>
-            </div>
+      {/* Overdue Alert Strip (Quiet, Single-Line Action) */}
+      {overduePendingCount > 0 && statusFilter !== 'Overdue Pending' && (
+        <div className="bg-rose-50 dark:bg-rose-950/30 text-rose-900 dark:text-rose-200 px-4 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print border border-rose-200 dark:border-rose-800/70">
+          <div className="flex items-center gap-2.5 text-xs">
+            <AlertOctagon className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>
+              <strong className="font-semibold tabular-nums">{overduePendingCount}</strong> open issue{overduePendingCount > 1 ? 's have' : ' has'} exceeded the {pendingDaysThreshold}-day review window.
+            </span>
           </div>
           <button
-            onClick={() => setStatusFilter('Overdue Pending')}
-            className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition whitespace-nowrap cursor-pointer shrink-0"
+            type="button"
+            onClick={() => {
+              setStatusFilter('Overdue Pending');
+              setPriorityFilter('All');
+            }}
+            className="text-xs font-semibold text-rose-700 dark:text-rose-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer text-left sm:text-right"
           >
-            Review Overdue ({overduePendingCount})
+            View Overdue ({overduePendingCount}) &rarr;
           </button>
         </div>
       )}
 
-      {/* High / Critical Priority Notification Banner */}
+      {/* High / Critical Priority Created Banner */}
       {urgentNotificationFlag && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 p-3.5 rounded-xl flex items-center justify-between gap-3 no-print border border-amber-200 dark:border-amber-800">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-amber-100 dark:bg-amber-900/60 rounded-lg shrink-0">
-              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100">
-                  {urgentNotificationFlag.priority} Priority
-                </span>
-                <span className="text-xs font-semibold">
-                  New Issue: {urgentNotificationFlag.issueCode} — {urgentNotificationFlag.title}
-                </span>
-              </div>
-              <p className="text-xs text-amber-700/90 dark:text-amber-300/80 mt-0.5">
-                Prompt evaluation recommended for high-severity site or contractual events.
-              </p>
-            </div>
+        <div className="bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 px-4 py-2.5 rounded-xl flex items-center justify-between gap-3 no-print border border-amber-200 dark:border-amber-800/70">
+          <div className="flex items-center gap-2.5 text-xs">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong className="font-semibold">{urgentNotificationFlag.priority} Priority Issue Logged:</strong>{' '}
+              <span className="font-mono">{urgentNotificationFlag.issueCode}</span> · {urgentNotificationFlag.title}
+            </span>
           </div>
           <button
+            type="button"
             onClick={() => setUrgentNotificationFlag(null)}
-            className="bg-white dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-700 text-amber-800 dark:text-amber-200 text-xs font-medium px-2.5 py-1 rounded-lg transition cursor-pointer border border-amber-300 dark:border-amber-700 shrink-0"
+            className="text-xs font-medium text-amber-800 dark:text-amber-200 hover:underline cursor-pointer shrink-0"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Header Banner */}
-      <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-4 sm:p-5 rounded-2xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Clean Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
         <div>
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-              Issue Log
-            </h2>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Track, evaluate, and resolve project issues, contractual claims, and team handovers.
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Issue Log
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Track, prioritize, and resolve project issues sorted by priority level.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={() => {
               setAuditLogIssueFilter('All');
               setShowAuditLogModal(true);
             }}
-            className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-medium px-3 py-2 rounded-xl transition border border-slate-200 dark:border-slate-600 cursor-pointer"
+            className="flex items-center gap-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium px-3 py-2 rounded-lg transition border border-slate-200 dark:border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <History className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+            <History className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
             <span>Audit Log</span>
-            <span className="ml-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full">
-              {allActionAuditLogs.length}
-            </span>
+            <span className="text-slate-400 font-mono tabular-nums">({allActionAuditLogs.length})</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setShowArchiveModal(true)}
-            className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-medium px-3 py-2 rounded-xl transition border border-slate-200 dark:border-slate-600 cursor-pointer"
+            className="flex items-center gap-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium px-3 py-2 rounded-lg transition border border-slate-200 dark:border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <BookOpen className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            <BookOpen className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
             <span>Lessons Learned</span>
-            <span className="ml-0.5 bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full">
-              {resolvedIssuesList.length}
-            </span>
+            <span className="text-slate-400 font-mono tabular-nums">({resolvedIssuesList.length})</span>
           </button>
 
           <button
-            onClick={() => setShowNewIssueModal(true)}
-            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition shadow-xs cursor-pointer"
+            type="button"
+            onClick={openNewIssueForm}
+            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
-            <span>New Issue</span>
+            <span>Log Issue</span>
           </button>
         </div>
       </div>
 
-      {/* Overview Stats Bar */}
+      {/* Clickable Priority Tracker Strip — Click any priority to filter immediately */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl shadow-xs">
-          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">Total Active</span>
-          <span className="text-xl font-bold text-slate-900 dark:text-white font-mono mt-0.5 block">
-            {activeIssuesCount}
-          </span>
-        </div>
-        <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl shadow-xs">
-          <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400 block">Under Review</span>
-          <span className="text-xl font-bold text-amber-600 dark:text-amber-400 font-mono mt-0.5 block">
-            {issuesList.filter(i => isPendingStatus(i.currentStatus)).length}
-          </span>
-        </div>
-        <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl shadow-xs">
-          <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400 block">Overdue (&gt;{pendingDaysThreshold}d)</span>
-          <span className="text-xl font-bold text-rose-600 dark:text-rose-400 font-mono mt-0.5 block">
-            {overduePendingCount}
-          </span>
-        </div>
-        <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl shadow-xs">
-          <span className="text-[11px] font-medium text-teal-600 dark:text-teal-400 block">Resolved</span>
-          <span className="text-xl font-bold text-teal-600 dark:text-teal-400 font-mono mt-0.5 block">
-            {resolvedIssuesList.length}
-          </span>
-        </div>
-        <div 
-          onClick={() => { setAuditLogIssueFilter('All'); setShowAuditLogModal(true); }}
-          className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl shadow-xs cursor-pointer hover:border-purple-300 dark:hover:border-purple-700 transition"
+        <button
+          type="button"
+          onClick={() => {
+            setPriorityFilter('All');
+            setStatusFilter('Active');
+          }}
+          className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+            priorityFilter === 'All' && statusFilter === 'Active'
+              ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+              : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+          }`}
         >
-          <span className="text-[11px] font-medium text-purple-600 dark:text-purple-400 block flex items-center justify-between">
-            <span>Audit History</span>
-            <ShieldCheck className="w-3.5 h-3.5 text-purple-500" />
+          <span className={`text-xs font-medium block ${priorityFilter === 'All' && statusFilter === 'Active' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-500 dark:text-slate-400'}`}>
+            Active Issues
           </span>
-          <span className="text-xl font-bold text-purple-600 dark:text-purple-400 font-mono mt-0.5 block">
-            {allActionAuditLogs.length}
-          </span>
-        </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-bold font-mono tabular-nums">{activeIssuesCount}</span>
+            <span className={`text-[11px] tabular-nums ${priorityFilter === 'All' && statusFilter === 'Active' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-500 dark:text-slate-400'}`}>
+              {overduePendingCount > 0 ? `${overduePendingCount} overdue` : `${resolvedIssuesList.length} resolved`}
+            </span>
+          </div>
+        </button>
+
+        {([
+          { level: 'Critical', label: 'Critical Priority', desc: 'Immediate action', activeRing: 'border-rose-600 bg-rose-50/80 dark:bg-rose-950/40', text: 'text-rose-700 dark:text-rose-300', dot: 'bg-rose-600', icon: AlertOctagon },
+          { level: 'High', label: 'High Priority', desc: 'Urgent review', activeRing: 'border-orange-500 bg-orange-50/80 dark:bg-orange-950/40', text: 'text-orange-700 dark:text-orange-300', dot: 'bg-orange-500', icon: ArrowUp },
+          { level: 'Medium', label: 'Medium Priority', desc: 'Standard queue', activeRing: 'border-amber-500 bg-amber-50/80 dark:bg-amber-950/40', text: 'text-amber-700 dark:text-amber-300', dot: 'bg-amber-500', icon: Activity },
+          { level: 'Low', label: 'Low Priority', desc: 'Routine tracking', activeRing: 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/40', text: 'text-emerald-700 dark:text-emerald-300', dot: 'bg-emerald-500', icon: ArrowDown },
+        ] as const).map(({ level, label, desc, activeRing, text, dot, icon: Icon }) => {
+          const activeCount = activeByPriority[level];
+          const totalCount = issuesList.filter(i => i.priority === level).length;
+          const isSelected = priorityFilter === level;
+
+          return (
+            <button
+              key={`prio-card-${level}`}
+              type="button"
+              onClick={() => setPriorityFilter(prev => (prev === level ? 'All' : level))}
+              className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                isSelected
+                  ? activeRing
+                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+              title={`Filter by ${level} priority`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={`text-xs font-semibold flex items-center gap-1.5 ${text}`}>
+                  <span className={`w-2 h-2 rounded-full ${dot} shrink-0`} />
+                  {label}
+                </span>
+                <Icon className={`w-3.5 h-3.5 ${text} opacity-80 shrink-0`} />
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {activeCount}
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {totalCount} total · {desc}
+                </span>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Structured Issue Log Master Table */}
-      <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/60 p-4 sm:p-5 rounded-2xl shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-700/60 pb-3">
-          <div>
-            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-              <FileSpreadsheet className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              Issue Registry
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Review active issues, contract risk, and team progression.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleExportCsv}
-              className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-600"
-              title="Export all issues to CSV"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Export CSV</span>
-            </button>
-            <button
-              onClick={handleExportFullRegistryPdf}
-              className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-600"
-              title="Export complete report to PDF"
-            >
-              <Download className="w-3.5 h-3.5 text-rose-600" />
-              <span>Export PDF</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Search, Status Tabs & Filter Controls */}
-        <div className="space-y-3 bg-slate-50 dark:bg-slate-900/50 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-xs">
-          {/* Search Box & Quick Status Tabs */}
-          <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+      {/* Main Issue Workspace Container */}
+      <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+        {/* Filter & Search Bar */}
+        <div className="p-4 border-b border-slate-200 dark:border-slate-700 space-y-3 bg-slate-50/60 dark:bg-slate-900/40">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            {/* Search */}
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search by title, code, party, category..."
+                placeholder="Search by title, code, owner, or category..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-9 pr-8 py-1.5 text-xs outline-none focus:ring-1 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-9 pr-8 py-2 text-xs outline-none focus:border-blue-500 text-slate-800 dark:text-slate-100"
               />
               {searchQuery && (
                 <button
+                  type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            <div className="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
+            {/* Segmented Status Filter Tabs */}
+            <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg overflow-x-auto scrollbar-none">
               {[
-                { label: 'All', value: 'All', count: issuesList.length },
                 { label: 'Active', value: 'Active', count: activeIssuesCount },
                 { label: 'Under Review', value: 'Submitted / Under Review' },
                 { label: 'In Progress', value: 'In Progress / Evaluation' },
                 { label: 'Transferred', value: 'Transferred / Escalated' },
                 { label: 'Overdue', value: 'Overdue Pending', count: overduePendingCount },
                 { label: 'Resolved', value: 'Resolved / Approved', count: resolvedIssuesList.length },
-              ].map((tab, tabIdx) => {
+                { label: 'All', value: 'All', count: issuesList.length },
+              ].map((tab) => {
                 const isActive = statusFilter === tab.value;
-                const isOverdue = tab.value === 'Overdue Pending';
-                const isResolved = tab.value === 'Resolved / Approved';
-
                 return (
                   <button
-                    key={`top-status-tab-${tab.value}-${tabIdx}`}
+                    key={`status-tab-${tab.value}`}
+                    type="button"
                     onClick={() => setStatusFilter(tab.value)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition flex items-center gap-1 cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer flex items-center gap-1.5 ${
                       isActive
-                        ? isOverdue
-                          ? 'bg-rose-600 text-white font-semibold'
-                          : isResolved
-                            ? 'bg-teal-600 text-white font-semibold'
-                            : 'bg-blue-600 text-white font-semibold'
-                        : isOverdue
-                          ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                          : isResolved
-                            ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/40 dark:text-teal-300 border border-teal-200 dark:border-teal-800'
-                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
-                    {tab.label}
+                    <span>{tab.label}</span>
                     {tab.count !== undefined && (
-                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                      }`}>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-400">
                         {tab.count}
                       </span>
                     )}
@@ -3661,77 +3969,113 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             </div>
           </div>
 
-          {/* Quick Filters Row with Category, Priority, and More Filters Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800">
+          {/* Secondary Quick Controls: Priority Filter, Category, Sort & Export */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              {/* Category Filter */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Category:</span>
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                >
-                  <option value="All">All Categories</option>
-                  {categoriesList.map((cat, cIdx) => (
-                    <option key={`cat-opt-top-${cat}-${cIdx}`} value={cat}>{cat}</option>
-                  ))}
-                </select>
-              </div>
+              <select
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value)}
+                aria-label="Filter by Priority"
+                className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="All">Priority: All</option>
+                <option value="Critical">Priority: Critical</option>
+                <option value="High">Priority: High</option>
+                <option value="Medium">Priority: Medium</option>
+                <option value="Low">Priority: Low</option>
+              </select>
 
-              {/* Priority Filter */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Priority:</span>
-                <select
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                  className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                >
-                  <option value="All">All Priorities</option>
-                  <option value="Critical">🔴 Critical</option>
-                  <option value="High">🟠 High</option>
-                  <option value="Medium">🟡 Medium</option>
-                  <option value="Low">🟢 Low</option>
-                </select>
-              </div>
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filter by Category"
+                className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="All">Category: All</option>
+                {categoriesList.map((cat, cIdx) => (
+                  <option key={`cat-opt-top-${cat}-${cIdx}`} value={cat}>{cat}</option>
+                ))}
+              </select>
 
-              {/* Toggle More Filters Button */}
+              <select
+                value={`${sortColumn}:${sortDirection}`}
+                onChange={(e) => {
+                  const [col, dir] = e.target.value.split(':');
+                  setSortColumn(col as any);
+                  setSortDirection(dir as 'asc' | 'desc');
+                }}
+                aria-label="Sort Issues"
+                className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="priority:asc">Sort: Highest Priority First</option>
+                <option value="priority:desc">Sort: Lowest Priority First</option>
+                <option value="submittedDate:desc">Sort: Newest Submitted</option>
+                <option value="daysPending:desc">Sort: Oldest Open First</option>
+                <option value="financialImpactEtb:desc">Sort: Highest Cost Exposure</option>
+                <option value="timeImpactDays:desc">Sort: Longest Delay (EOT)</option>
+              </select>
+
               <button
                 type="button"
                 onClick={() => setShowMoreFilters(!showMoreFilters)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition cursor-pointer ${
-                  showMoreFilters || (submittedByFilter !== 'All' || impactFilter !== 'All' || ageFilter !== 'All')
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  showMoreFilters || submittedByFilter !== 'All' || impactFilter !== 'All' || ageFilter !== 'All'
                     ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
-                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{showMoreFilters ? 'Fewer Filters' : 'More Filters'}</span>
-                {(submittedByFilter !== 'All' || impactFilter !== 'All' || ageFilter !== 'All') && (
-                  <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-                )}
+                <span>More Filters</span>
               </button>
 
-              {/* Reset Button if active filters */}
               {hasActiveColumnFilters && (
                 <button
+                  type="button"
                   onClick={handleResetFiltersAndSort}
-                  className="text-rose-600 dark:text-rose-400 hover:underline text-xs font-medium flex items-center gap-1 cursor-pointer ml-1"
+                  className="text-rose-600 dark:text-rose-400 hover:underline text-xs font-medium flex items-center gap-1 cursor-pointer px-1"
                 >
                   <RotateCcw className="w-3 h-3" /> Reset
                 </button>
               )}
             </div>
 
-            {/* Results Counter */}
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Showing <span className="font-bold text-slate-800 dark:text-slate-200">{filteredIssues.length}</span> of {issuesList.length} issues
+            <div className="flex flex-wrap items-center gap-2">
+              {hasCustomColumnWidths && (
+                <button
+                  type="button"
+                  onClick={handleResetColumnWidths}
+                  className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0"
+                  title="Reset table columns to default widths"
+                >
+                  <RotateCcw className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                  <span>Reset Columns</span>
+                </button>
+              )}
+              <span className="text-slate-500 dark:text-slate-400 tabular-nums mr-1">
+                Showing <strong className="text-slate-800 dark:text-slate-200">{filteredIssues.length}</strong> of {issuesList.length}
+              </span>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportFullRegistryPdf}
+                className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-rose-600" />
+                <span>PDF</span>
+              </button>
             </div>
           </div>
 
-          {/* Expandable Advanced Filters Grid */}
+          {/* Expandable Extra Filters */}
           {showMoreFilters && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-slate-800 animate-in fade-in duration-150">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-200/70 dark:border-slate-700/70">
               <div>
                 <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
                   Originating Party
@@ -3739,7 +4083,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                 <select
                   value={submittedByFilter}
                   onChange={(e) => setSubmittedByFilter(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 outline-none cursor-pointer"
                 >
                   <option value="All">All Originators</option>
                   {submittedByList.map((party, pIdx) => (
@@ -3747,7 +4091,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                   ))}
                 </select>
               </div>
-
               <div>
                 <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
                   Impact Level
@@ -3755,340 +4098,320 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                 <select
                   value={impactFilter}
                   onChange={(e) => setImpactFilter(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 outline-none cursor-pointer"
                 >
                   <option value="All">All Impact Levels</option>
-                  <option value="financial">Financial Impact (&gt;0 ETB)</option>
+                  <option value="financial">Has Financial Cost (&gt;0 ETB)</option>
                   <option value="majorFinancial">Major Cost (&gt;5M ETB)</option>
                   <option value="eot">Has EOT Delay (&gt;0 Days)</option>
-                  <option value="majorEot">Major EOT (&gt;30 Days)</option>
+                  <option value="majorEot">Major Delay (&gt;30 Days)</option>
                 </select>
               </div>
-
               <div>
                 <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
-                  Days Pending / Age
+                  Overdue Threshold / Age
                 </label>
-                <select
-                  value={ageFilter}
-                  onChange={(e) => setAgeFilter(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                >
-                  <option value="All">All Pending Ages</option>
-                  <option value="overdue">Overdue (&gt;={pendingDaysThreshold}d)</option>
-                  <option value="under15">&lt; 15 Days</option>
-                  <option value="15to30">15 – 30 Days</option>
-                  <option value="over30">&gt; 30 Days</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
-                  Sort By
-                </label>
-                <div className="flex items-center gap-1">
+                <div className="flex gap-2">
                   <select
-                    value={sortColumn}
-                    onChange={(e) => setSortColumn(e.target.value as any)}
-                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                    value={ageFilter}
+                    onChange={(e) => setAgeFilter(e.target.value)}
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 outline-none cursor-pointer"
                   >
-                    <option value="currentStatus">Status Severity</option>
-                    <option value="submittedDate">Date Submitted</option>
-                    <option value="createdDate">Created Date</option>
-                    <option value="lastUpdated">Last Updated</option>
-                    <option value="priority">Priority</option>
-                    <option value="financialImpactEtb">Financial Impact</option>
-                    <option value="timeImpactDays">EOT Delay</option>
-                    <option value="daysPending">Days Pending</option>
-                    <option value="title">Issue Title</option>
+                    <option value="All">All Ages</option>
+                    <option value="overdue">Overdue (&ge;{pendingDaysThreshold}d)</option>
+                    <option value="under15">&lt; 15 Days</option>
+                    <option value="15to30">15 – 30 Days</option>
+                    <option value="over30">&gt; 30 Days</option>
                   </select>
-                  <button
-                    onClick={() => setSortDirection(prev => prev === 'asc' ? 'desc' : 'asc')}
-                    className="p-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer shrink-0"
-                    title={`Toggle Sort Direction (${sortDirection.toUpperCase()})`}
+                  <select
+                    value={pendingDaysThreshold}
+                    onChange={(e) => setPendingDaysThreshold(Number(e.target.value))}
+                    className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                    title="Overdue warning threshold in days"
                   >
-                    {sortDirection === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-blue-600" /> : <ArrowDown className="w-3.5 h-3.5 text-blue-600" />}
-                  </button>
+                    <option value={7}>SLA: 7d</option>
+                    <option value={14}>SLA: 14d</option>
+                    <option value={30}>SLA: 30d</option>
+                    <option value={60}>SLA: 60d</option>
+                  </select>
                 </div>
               </div>
             </div>
           )}
         </div>
 
-        {/* Structured Table Container */}
-        <div className="overflow-x-auto max-h-[600px] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs scroll-smooth">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 shadow-2xs">
-              <tr className="bg-slate-100/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 font-bold uppercase tracking-wider text-[11px]">
-                {renderSortableHeader('Date Submitted', 'submittedDate', 'w-32')}
-                {renderSortableHeader('Priority', 'priority', 'w-28 text-center')}
-                {renderSortableHeader('Required Days (Contract)', 'requiredDaysContract', 'w-28 text-center')}
-                {renderSortableHeader('Issue Description & Category', 'title', 'min-w-[260px]')}
-                {renderSortableHeader('Current Status (Risk)', 'currentStatus', 'w-40')}
-                {renderSortableHeader('Action & Exposure', 'financialImpactEtb', 'min-w-[200px]')}
-                {renderSortableHeader('Transferred To / Originator', 'submittedBy', 'w-40')}
-                {renderSortableHeader('Dept Time Taken (Days)', 'daysPending', 'min-w-[240px]')}
-                <th className="p-3 w-28 text-center">Actions</th>
+        {/* Clean, Well-Proportioned, User-Adjustable Issue Table */}
+        <div className="overflow-x-auto max-h-[680px] overflow-y-auto">
+          <table
+            style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
+            className="table-fixed text-left border-collapse text-xs"
+          >
+            <colgroup>
+              <col style={{ width: `${columnWidths.priority}px` }} />
+              <col style={{ width: `${columnWidths.issue}px` }} />
+              <col style={{ width: `${columnWidths.status}px` }} />
+              <col style={{ width: `${columnWidths.departments}px` }} />
+              <col style={{ width: `${columnWidths.actions}px` }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">
+              <tr>
+                {renderSortableHeader('Priority', 'priority', 'priority')}
+                {renderSortableHeader('Issue & Description', 'title', 'issue')}
+                {renderSortableHeader('Status', 'currentStatus', 'status')}
+                {renderSortableHeader('Transferred Departments & Days', 'submittedBy', 'departments')}
+                <th
+                  className={`relative px-4 py-3.5 pr-5 text-right font-semibold text-[11px] uppercase tracking-wider select-none ${
+                    resizingColKey === 'actions' ? 'bg-blue-50/80 dark:bg-blue-950/60' : ''
+                  }`}
+                  title="Drag right edge to resize Actions column or double-click edge to reset"
+                >
+                  <span className="truncate block">Actions</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize Actions column"
+                    onPointerDown={(e) => startColumnResize(e, 'actions')}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => resetSingleColumnWidth(e, 'actions')}
+                    title='Drag to resize "Actions" column (double-click to reset)'
+                    className="absolute right-0 top-0 bottom-0 w-3 cursor-col-resize z-20 group/resizer flex items-center justify-center touch-none"
+                  >
+                    <span
+                      className={`rounded-full transition-all ${
+                        resizingColKey === 'actions'
+                          ? 'w-[3px] h-full bg-blue-600 dark:bg-blue-400'
+                          : 'w-[2px] h-4 bg-slate-300/80 dark:bg-slate-600/80 group-hover/resizer:bg-blue-500 group-hover/resizer:h-6 group-hover/resizer:w-[3px]'
+                      }`}
+                    />
+                  </div>
+                </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
               {filteredIssues.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-slate-400 font-medium">
-                    No matching issues found in the registry. Click "Add New Issue" above to create one.
+                  <td colSpan={7} className="p-10 text-center">
+                    <div className="max-w-sm mx-auto space-y-2">
+                      <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                        {issuesList.length === 0 ? 'No issues logged yet' : 'No matching issues found'}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {issuesList.length === 0
+                          ? 'Log your first project issue with its priority level to track ownership and resolution.'
+                          : 'Try clearing your search or switching status/priority filters.'}
+                      </p>
+                      <div className="pt-2 flex items-center justify-center gap-2">
+                        {hasActiveColumnFilters && (
+                          <button
+                            type="button"
+                            onClick={handleResetFiltersAndSort}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            Reset Filters
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={openNewIssueForm}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Log Issue
+                        </button>
+                      </div>
+                    </div>
                   </td>
                 </tr>
               ) : (
                 filteredIssues.map((item, itemIdx) => {
-                  const isSelected = item.id === selectedIssue?.id;
+                  const isSelected = item.id === selectedIssue?.id && showDetailDrawer;
                   const overdue = isOverduePending(item, pendingDaysThreshold);
-                  const daysPending = calculateDaysPending(item.submittedDate);
+                  const turnaroundInfo = getIssueTurnaroundInfo(item);
                   const lastTransfer = item.transfers.length > 0 ? item.transfers[item.transfers.length - 1] : null;
-                  const actionRequired = item.currentBottleneck || item.latestProgressSummary || (lastTransfer ? lastTransfer.recommendedCourseOfAction : 'Pending review');
-                  const transferredTo = lastTransfer ? lastTransfer.transferredTo : item.submittedTo || 'N/A';
+                  const currentOwner = lastTransfer ? lastTransfer.transferredTo : (item.submittedTo || 'Unassigned');
 
                   return (
-                    <tr 
+                    <tr
                       key={`issue-row-${item.id}-${itemIdx}`}
-                      onClick={() => setSelectedIssueId(item.id)}
+                      onClick={() => {
+                        setSelectedIssueId(item.id);
+                        setDetailDrawerTab('overview');
+                        setShowDetailDrawer(true);
+                      }}
                       className={`transition-colors cursor-pointer ${
-                        isSelected 
-                          ? 'bg-blue-50/70 dark:bg-blue-950/30 font-medium' 
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-900/30'
+                        isSelected
+                          ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                          : 'hover:bg-slate-50/80 dark:hover:bg-slate-900/30'
                       }`}
                     >
-                      {/* Date Submitted & Audit Timestamps */}
-                      <td className="p-3 align-top">
-                        <div className="flex flex-col gap-1">
-                          <span className="font-mono font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1" title={`Date Submitted: ${item.submittedDate}`}>
-                            <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                            {item.submittedDate}
-                          </span>
-                          {(item.createdDate || item.lastUpdated) && (
-                            <div className="flex flex-col gap-0.5 text-[9px] text-slate-400 dark:text-slate-500 font-mono">
-                              {item.createdDate && (
-                                <span className="flex items-center gap-1" title={`Audit Created Timestamp: ${item.createdDate}`}>
-                                  <Clock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
-                                  <span>Created: {item.createdDate.split(' ')[0]}</span>
-                                </span>
-                              )}
-                              {item.lastUpdated && item.lastUpdated !== item.createdDate && (
-                                <span className="flex items-center gap-1 text-blue-600/80 dark:text-blue-400/80" title={`Audit Last Updated Timestamp: ${item.lastUpdated}`}>
-                                  <RefreshCw className="w-2.5 h-2.5 shrink-0" />
-                                  <span>Updated: {item.lastUpdated.split(' ')[0]}</span>
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          {overdue && (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/60 px-1.5 py-0.5 rounded w-max border border-rose-300 dark:border-rose-800">
-                              <AlertOctagon className="w-2.5 h-2.5" /> Overdue ({daysPending}d)
-                            </span>
-                          )}
+                      {/* Inline Editable Priority */}
+                      <td className="px-4 py-3.5 align-top min-w-0" onClick={(e) => e.stopPropagation()}>
+                        <div className={`inline-flex max-w-full items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${getPriorityBadgeClass(item.priority)}`}>
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${getPriorityDotClass(item.priority)}`} />
+                          <select
+                            value={item.priority}
+                            onChange={(e) => handleQuickPriorityChange(item.id, e.target.value as IssueLogItem['priority'])}
+                            aria-label={`Change priority for ${item.issueCode}`}
+                            className="bg-transparent outline-none cursor-pointer font-semibold pr-1 min-w-0 max-w-full truncate"
+                          >
+                            <option value="Critical" className="text-slate-900 bg-white">Critical</option>
+                            <option value="High" className="text-slate-900 bg-white">High</option>
+                            <option value="Medium" className="text-slate-900 bg-white">Medium</option>
+                            <option value="Low" className="text-slate-900 bg-white">Low</option>
+                          </select>
                         </div>
                       </td>
 
-                      {/* Priority Column */}
-                      <td className="p-3 align-top text-center">
-                        <span className={`inline-flex items-center gap-1.5 text-[10px] uppercase font-black px-2.5 py-1 rounded-lg border shadow-2xs ${getPriorityBadgeClass(item.priority)}`}>
-                          {item.priority === 'Critical' && <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-ping shrink-0" />}
-                          {item.priority === 'High' && <span className="w-1.5 h-1.5 rounded-full bg-orange-500 shrink-0" />}
-                          {item.priority === 'Medium' && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
-                          {item.priority === 'Low' && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />}
-                          <span>{item.priority}</span>
-                        </span>
-                      </td>
-
-                      {/* Required Days (Contract) */}
-                      <td className="p-3 align-top text-center">
-                        <span className="font-mono font-extrabold text-[11px] text-slate-800 dark:text-zinc-200">
-                          {item.requiredDaysContract ? `${item.requiredDaysContract}d` : 'N/A'}
-                        </span>
-                      </td>
-
-                      {/* Issue Description */}
-                      <td className="p-3 align-top">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono font-extrabold text-[10px] text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
-                              {item.issueCode}
-                            </span>
-                            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border ${getPriorityBadgeClass(item.priority)}`}>
-                              {item.priority} Priority
-                            </span>
-                            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700 px-1.5 py-0.5 rounded">
-                              {item.category}
-                            </span>
-                          </div>
-                          <h4 className="font-bold text-slate-900 dark:text-slate-100 text-xs leading-snug">
+                      {/* Issue Title, Description & Quiet Metadata */}
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="space-y-1.5">
+                          <div className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 leading-snug">
                             {item.title}
-                          </h4>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 leading-tight">
-                            {item.initialDescription}
-                          </p>
-                        </div>
-                      </td>
-
-                      {/* Current Status */}
-                      <td className="p-3 align-top">
-                        <div className="space-y-1">
-                          <span className={`inline-block text-[10px] font-extrabold px-2.5 py-1 rounded-lg border ${getStatusBadgeClass(item.currentStatus)}`}>
-                            {item.currentStatus}
-                          </span>
-                          {item.currentStage && (
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                              {item.currentStage}
+                          </div>
+                          {(item.initialDescription || item.latestProgressSummary) && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                              {item.initialDescription || item.latestProgressSummary}
                             </p>
                           )}
-                        </div>
-                      </td>
-
-                      {/* Action Required */}
-                      <td className="p-3 align-top">
-                        <div className="bg-slate-50 dark:bg-slate-900/60 p-2 rounded-lg border border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-700 dark:text-slate-300">
-                          <span className="text-[9px] font-bold uppercase text-slate-400 block mb-0.5">Bottleneck / Action:</span>
-                          <p className="line-clamp-2 leading-tight">
-                            {actionRequired}
-                          </p>
-                        </div>
-                      </td>
-
-                      {/* Transferred To */}
-                      <td className="p-3 align-top">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1 text-slate-800 dark:text-slate-200 font-bold text-[11px]">
-                            <UserCheck className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                            <span className="line-clamp-2">{transferredTo}</span>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-mono font-medium text-blue-600 dark:text-blue-400">{item.issueCode}</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span>{item.category}</span>
+                            {item.clauseReference && (
+                              <>
+                                <span aria-hidden="true">&middot;</span>
+                                <span className="truncate max-w-[180px]" title={item.clauseReference}>{item.clauseReference}</span>
+                              </>
+                            )}
                           </div>
-                          {item.transfers.length > 0 ? (
-                            <span className="text-[9px] font-extrabold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 px-1.5 py-0.5 rounded inline-flex items-center gap-1 border border-purple-200 dark:border-purple-800">
-                              <History className="w-2.5 h-2.5" /> Transfer #{item.transfers.length}
-                            </span>
-                          ) : (
-                            <span className="text-[9px] text-slate-400 italic block">
-                              Initial Submission
-                            </span>
+                        </div>
+                      </td>
+
+                      {/* Inline Editable Status */}
+                      <td className="px-4 py-3.5 align-top" onClick={(e) => e.stopPropagation()}>
+                        <div className="space-y-1.5">
+                          <select
+                            value={item.currentStatus}
+                            onChange={(e) => handleQuickStatusChange(item.id, e.target.value as IssueLogItem['currentStatus'])}
+                            aria-label={`Change status for ${item.issueCode}`}
+                            className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer ${getStatusBadgeClass(item.currentStatus)}`}
+                          >
+                            <option value="Submitted / Under Review" className="text-slate-900 bg-white">Submitted / Under Review</option>
+                            <option value="In Progress / Evaluation" className="text-slate-900 bg-white">In Progress / Evaluation</option>
+                            <option value="Transferred / Escalated" className="text-slate-900 bg-white">Transferred / Escalated</option>
+                            <option value="Resolved / Approved" className="text-slate-900 bg-white">Resolved / Approved</option>
+                            <option value="Rejected / Closed" className="text-slate-900 bg-white">Rejected / Closed</option>
+                          </select>
+                          {overdue && (
+                            <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 tabular-nums">
+                              Overdue &middot; {turnaroundInfo.daysPending}d pending
+                            </div>
                           )}
                         </div>
                       </td>
 
-                      {/* Department Time Taken */}
-                      <td className="p-3 align-top">
+                      {/* Transferred Departments & Days */}
+                      <td className="px-4 py-3.5 align-top">
                         {(() => {
-                          const deptRecords = getDepartmentTimeRecords(item);
-                          const totalDays = deptRecords.reduce((sum, r) => sum + r.daysTaken, 0);
-
+                          const deptRecs = getDepartmentTimeRecords(item);
                           return (
-                            <div className="space-y-1.5 min-w-[220px]">
-                              <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-700/80 pb-1">
-                                <span className="text-[9px] font-black uppercase text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                                  <Clock className="w-3 h-3 text-purple-500 shrink-0" />
-                                  {deptRecords.length} Dept Stage{deptRecords.length > 1 ? 's' : ''}
-                                </span>
-                                <span className="text-[10px] font-mono font-black text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
-                                  Total: {totalDays}d
-                                </span>
-                              </div>
-
-                              <div className="space-y-1 max-h-[140px] overflow-y-auto pr-0.5 custom-scrollbar">
-                                {deptRecords.map((rec, rIdx) => (
-                                  <div 
-                                    key={`dept-rec-${rec.department}-${rIdx}`}
-                                    className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60 text-[10px] flex items-center justify-between gap-1.5"
+                            <div className="space-y-1.5">
+                              {deptRecs.map((rec, dIdx) => {
+                                const isCurrentStep = dIdx === deptRecs.length - 1;
+                                return (
+                                  <div
+                                    key={`row-dept-${item.id}-${dIdx}`}
+                                    className={`flex items-start justify-between gap-2.5 text-[11px] ${
+                                      dIdx < deptRecs.length - 1 ? 'pb-1.5 border-b border-slate-100 dark:border-slate-700/60' : ''
+                                    }`}
                                   >
-                                    <div className="min-w-0 flex-1">
-                                      <span className="font-bold text-slate-800 dark:text-slate-200 truncate block text-[10.5px]">
-                                        {rec.department}
+                                    <span
+                                      className={`leading-snug ${
+                                        isCurrentStep
+                                          ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                          : 'text-slate-600 dark:text-slate-300'
+                                      }`}
+                                      title={rec.department}
+                                    >
+                                      {deptRecs.length > 1 ? `${dIdx + 1}. ` : ''}{rec.department}
+                                    </span>
+                                    <span className="font-mono tabular-nums whitespace-nowrap shrink-0 text-right">
+                                      <strong className="text-slate-900 dark:text-white">{rec.daysTaken}d</strong>{' '}
+                                      <span
+                                        className={
+                                          rec.status === 'Transferred'
+                                            ? 'text-purple-600 dark:text-purple-400'
+                                            : rec.status === 'Resolved / Closed'
+                                              ? 'text-emerald-600 dark:text-emerald-400'
+                                              : 'text-amber-600 dark:text-amber-400'
+                                        }
+                                      >
+                                        ({rec.status === 'Resolved / Closed' ? 'Resolved' : rec.status})
                                       </span>
-                                      <span className="text-[9px] text-slate-400 font-mono block">
-                                        {rec.startDate} → {rec.endDate}
-                                      </span>
-                                    </div>
-                                    <div className="text-right shrink-0">
-                                      <span className={`font-mono font-black block text-[11px] ${
-                                        rec.status === 'Active' 
-                                          ? 'text-amber-600 dark:text-amber-400' 
-                                          : rec.status === 'Resolved / Closed' 
-                                            ? 'text-emerald-600 dark:text-emerald-400' 
-                                            : 'text-purple-600 dark:text-purple-400'
-                                      }`}>
-                                        {rec.daysTaken}d
-                                      </span>
-                                      <span className="text-[8px] font-extrabold uppercase tracking-wide text-slate-400">
-                                        {rec.status}
-                                      </span>
-                                    </div>
+                                    </span>
                                   </div>
-                                ))}
-                              </div>
+                                );
+                              })}
+                              {item.transfers.length > 0 && (
+                                <div className="text-[10.5px] text-slate-400 dark:text-slate-400 font-mono tabular-nums pt-0.5">
+                                  {item.transfers.length} transfer{item.transfers.length > 1 ? 's' : ''} &middot; Current: {currentOwner}
+                                </div>
+                              )}
                             </div>
                           );
                         })()}
                       </td>
 
-                      {/* Minimized Actions Dropdown */}
-                      <td className="p-3 align-top text-center" onClick={(e) => e.stopPropagation()}>
-                        <div className="relative inline-block text-left">
+                      {/* Exposure (Tabular Numerals) */}
+                      <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums">
+                        {(item.financialImpactEtb || 0) > 0 || (item.timeImpactDays || 0) > 0 ? (
+                          <div className="space-y-1">
+                            {(item.financialImpactEtb || 0) > 0 && (
+                              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                {formatAccounting(item.financialImpactEtb || 0, 'ETB')}
+                              </div>
+                            )}
+                            {(item.timeImpactDays || 0) > 0 && (
+                              <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                                {item.timeImpactDays}d EOT
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">&mdash;</span>
+                        )}
+                      </td>
+
+
+
+                      {/* Row Actions */}
+                      <td className="px-4 py-3.5 align-top text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center justify-end gap-1 relative">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedIssueId(item.id);
+                              setDetailDrawerTab('overview');
+                              setShowDetailDrawer(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-300 text-xs font-medium transition cursor-pointer"
+                          >
+                            View
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => setActiveActionMenuId(activeActionMenuId === item.id ? null : item.id)}
-                            className={`p-1.5 rounded-xl border font-bold text-xs transition cursor-pointer flex items-center gap-1 shadow-2xs ${
-                              activeActionMenuId === item.id
-                                ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
-                                : 'bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-purple-300'
-                            }`}
-                            title="Actions Menu"
+                            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 transition cursor-pointer"
+                            title="More actions"
+                            aria-label="More actions"
                           >
                             <MoreVertical className="w-4 h-4" />
-                            <span className="text-[10px] uppercase tracking-wider font-extrabold pr-0.5">Action</span>
                           </button>
 
                           {activeActionMenuId === item.id && (
                             <>
-                              {/* Backdrop overlay */}
-                              <div
-                                className="fixed inset-0 z-30"
-                                onClick={() => setActiveActionMenuId(null)}
-                              />
-
-                              {/* Dropdown Menu */}
-                              <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xl py-1.5 px-1 text-left space-y-0.5 font-sans animate-in fade-in zoom-in-95 duration-100">
-                                <div className="px-2.5 py-1 mb-1 border-b border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
-                                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                                    Issue Actions
-                                  </span>
-                                  <span className="text-[10px] font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/80 px-1.5 py-0.5 rounded">
-                                    {item.issueCode}
-                                  </span>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedIssueId(item.id);
-                                    setShowHistoryModal(true);
-                                    setActiveActionMenuId(null);
-                                  }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/60 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
-                                >
-                                  <History className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                                  <span>Log Status Change & Note</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedIssueId(item.id);
-                                    setAuditLogIssueFilter(item.id);
-                                    setShowAuditLogModal(true);
-                                    setActiveActionMenuId(null);
-                                  }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-purple-50 dark:hover:bg-purple-950/60 text-slate-700 dark:text-slate-200 hover:text-purple-600 dark:hover:text-purple-400 text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
-                                >
-                                  <ShieldAlert className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                                  <span>Action Audit Log & Traceability</span>
-                                </button>
-
+                              <div className="fixed inset-0 z-30" onClick={() => setActiveActionMenuId(null)} />
+                              <div className="absolute right-0 top-full mt-1 z-40 w-52 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 px-1 text-left space-y-0.5">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -4096,12 +4419,10 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                                     setShowEditIssueModal(true);
                                     setActiveActionMenuId(null);
                                   }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 cursor-pointer"
                                 >
-                                  <Edit2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                  <span>Edit Issue Details</span>
+                                  <Edit2 className="w-3.5 h-3.5 text-slate-500" /> Edit Full Details
                                 </button>
-
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -4109,41 +4430,32 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                                     setShowAddTransferModal(true);
                                     setActiveActionMenuId(null);
                                   }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 cursor-pointer"
                                 >
-                                  <ArrowRight className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                                  <span>Record Team Transfer</span>
+                                  <ArrowRight className="w-3.5 h-3.5 text-purple-500" /> Transfer Team
                                 </button>
-
-                                 <button
+                                <button
                                   type="button"
                                   onClick={() => {
                                     setSelectedIssueId(item.id);
-                                    setLessonsInput(item.lessonsLearned || '');
-                                    setReviewNotesInput(item.reviewNotes || '');
-                                    setShowLessonsModal(true);
+                                    setHistoryNewStatusInput(item.currentStatus);
+                                    setShowHistoryModal(true);
                                     setActiveActionMenuId(null);
                                   }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-teal-50 dark:hover:bg-teal-950/60 text-slate-700 dark:text-slate-200 hover:text-teal-600 dark:hover:text-teal-400 text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 cursor-pointer"
                                 >
-                                  <BookOpen className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                                  <span>Lessons Learned & Review</span>
+                                  <History className="w-3.5 h-3.5 text-blue-500" /> Log Status Note
                                 </button>
-
-                                {item.lessonsLearned && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      handleDeleteLessonsLearned(item.id);
-                                      setActiveActionMenuId(null);
-                                    }}
-                                    className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:text-rose-800 font-bold text-2xs flex items-center gap-2 transition cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                                    <span>Delete Lesson Learned</span>
-                                  </button>
-                                )}
-
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    openLessonsLearnedModal(item);
+                                    setActiveActionMenuId(null);
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 cursor-pointer"
+                                >
+                                  <BookOpen className="w-3.5 h-3.5 text-teal-500" /> Lessons Learned
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -4151,24 +4463,31 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                                     setRetroTrackingIssueId(item.id);
                                     setActiveActionMenuId(null);
                                   }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-slate-700 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 cursor-pointer"
                                 >
-                                  <Zap className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                                  <span>View Lifecycle Journey</span>
+                                  <Zap className="w-3.5 h-3.5 text-emerald-500" /> Lifecycle Journey
                                 </button>
-
-                                {isAdmin && (
-                                  <div className="pt-1 mt-1 border-t border-slate-100 dark:border-slate-700/60">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleExportSingleIssuePdf(item);
+                                    setActiveActionMenuId(null);
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-rose-500" /> Export PDF Dossier
+                                </button>
+                                {effectiveIsAdmin && (
+                                  <div className="pt-1 mt-1 border-t border-slate-100 dark:border-slate-700">
                                     <button
                                       type="button"
                                       onClick={() => {
                                         handleDeleteIssue(item.id);
                                         setActiveActionMenuId(null);
                                       }}
-                                      className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-2xs font-bold flex items-center gap-2 transition cursor-pointer"
+                                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-medium flex items-center gap-2 cursor-pointer"
                                     >
-                                      <Trash2 className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                                      <span>Delete Issue</span>
+                                      <Trash2 className="w-3.5 h-3.5" /> Delete Issue
                                     </button>
                                   </div>
                                 )}
@@ -4184,876 +4503,552 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             </tbody>
           </table>
         </div>
-
-        {/* Action Toolbar Below Table (Export Only) */}
-        <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-700/60">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleExportCsv}
-              className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-600"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-              Export CSV / Excel
-            </button>
-            <button
-              onClick={() => selectedIssue && handleExportSingleIssuePdf(selectedIssue)}
-              className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-600"
-            >
-              <Download className="w-4 h-4 text-rose-600" />
-              Export PDF Dossier
-            </button>
-          </div>
-        </div>
       </div>
 
-      {/* Main Content Layout: Sidebar selector & 1-Page Log Sheet */}
-      <div className="hidden">
-        
-        {/* Left Column: Issue List & Multi-Filter Controls */}
-        <div className="lg:col-span-4 bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 p-4 rounded-2xl shadow-sm space-y-3 flex flex-col">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-2.5">
-            <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Layers className="w-4 h-4 text-blue-500" />
-              Project Issue Registry
-            </span>
-            <span className="text-[10px] font-extrabold bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 px-2 py-0.5 rounded-full">
-              {filteredIssues.length} Listed
-            </span>
-          </div>
-
-          {/* Filtering Controls */}
-          <div className="space-y-2.5">
-            {/* Search Box */}
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search code, title, category..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
-              />
-            </div>
-
-            {/* Status Pills with Overdue Filter Badge */}
-            <div>
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Status Filter</span>
-              <div className="flex items-center gap-1.5 text-2xs overflow-x-auto pb-1 scrollbar-none">
-                {['All', 'Submitted / Under Review', 'In Progress / Evaluation', 'Transferred / Escalated', 'Resolved / Approved', 'Overdue Pending'].map((st, sIdx) => {
-                  const isSelected = statusFilter === st;
-                  const isOverdueTab = st === 'Overdue Pending';
-                  return (
-                    <button
-                      key={`mob-status-pill-${st}-${sIdx}`}
-                      onClick={() => setStatusFilter(st)}
-                      className={`px-2 py-1 rounded-lg whitespace-nowrap font-bold transition flex items-center gap-1 cursor-pointer ${
-                        isSelected
-                          ? isOverdueTab ? 'bg-rose-600 text-white shadow-xs' : 'bg-blue-600 text-white shadow-xs'
-                          : isOverdueTab
-                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                            : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-                      }`}
-                    >
-                      {isOverdueTab && <AlertOctagon className="w-3 h-3 text-rose-500" />}
-                      {st === 'All' ? 'All Statuses' : st === 'Overdue Pending' ? `Overdue (${overduePendingCount})` : st.split('/')[0].trim()}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Severity / Priority & Category Filter Row */}
-            <div className="grid grid-cols-2 gap-2 text-2xs">
-              <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Priority / Severity</span>
-                <select
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 font-semibold text-slate-800 dark:text-slate-200 outline-none"
-                >
-                  <option value="All">All Priorities</option>
-                  <option value="Critical">🔴 Critical</option>
-                  <option value="High">🟠 High</option>
-                  <option value="Medium">🔵 Medium</option>
-                  <option value="Low">🟢 Low</option>
-                </select>
-              </div>
-
-              <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Category</span>
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 font-semibold text-slate-800 dark:text-slate-200 outline-none"
-                >
-                  <option value="All">All Categories</option>
-                  {categoriesList.map((cat, cIdx) => (
-                    <option key={`cat-opt-mob-${cat}-${cIdx}`} value={cat}>{cat}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Pending SLA Threshold & Reset */}
-            <div className="flex items-center justify-between text-2xs pt-1.5 border-t border-slate-100 dark:border-slate-700">
-              <div className="flex items-center gap-1.5 text-slate-500">
-                <Clock className="w-3 h-3 text-amber-500 shrink-0" />
-                <span className="font-bold">Pending Warning Limit:</span>
-                <select
-                  value={pendingDaysThreshold}
-                  onChange={(e) => setPendingDaysThreshold(Number(e.target.value))}
-                  className="bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-extrabold border border-amber-200 dark:border-amber-800 rounded px-1.5 py-0.5 text-2xs outline-none cursor-pointer"
-                >
-                  <option value={7}>7 Days</option>
-                  <option value={14}>14 Days</option>
-                  <option value={30}>30 Days</option>
-                  <option value={60}>60 Days</option>
-                </select>
-              </div>
-
-              {(statusFilter !== 'All' || priorityFilter !== 'All' || categoryFilter !== 'All' || searchQuery !== '') && (
-                <button
-                  onClick={() => {
-                    setStatusFilter('All');
-                    setPriorityFilter('All');
-                    setCategoryFilter('All');
-                    setSearchQuery('');
-                  }}
-                  className="text-rose-600 dark:text-rose-400 hover:underline font-bold flex items-center gap-0.5 cursor-pointer"
-                >
-                  <X className="w-3 h-3" /> Clear
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Issues List */}
-          <div className="space-y-2 overflow-y-auto max-h-[600px] pr-1">
-            {filteredIssues.length === 0 ? (
-              <div className="text-center py-8 text-xs text-slate-400 font-medium">
-                No matching issues found for selected filter criteria.
-              </div>
-            ) : (
-              filteredIssues.map((item, itemIdx) => {
-                const isSelected = item.id === selectedIssue?.id;
-                const overdue = isOverduePending(item, pendingDaysThreshold);
-                const daysPending = calculateDaysPending(item.submittedDate);
-
-                return (
-                  <div
-                    key={`issue-card-${item.id}-${itemIdx}`}
-                    onClick={() => setSelectedIssueId(item.id)}
-                    className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
-                      isSelected
-                        ? overdue
-                          ? 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-400 dark:border-rose-600 shadow-xs'
-                          : 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-400 dark:border-blue-600 shadow-xs'
-                        : overdue
-                          ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300/60 dark:border-rose-800/50 hover:bg-rose-100/60'
-                          : 'bg-slate-50/50 dark:bg-slate-900/30 border-slate-200/60 dark:border-slate-700/50 hover:bg-slate-100/60 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <div className="flex justify-between items-start gap-1">
-                      <span className="text-[10px] font-mono font-extrabold text-blue-600 dark:text-blue-400">
-                        {item.issueCode}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        {overdue && (
-                          <span className="text-[9px] font-black text-white bg-rose-600 dark:bg-rose-700 px-1.5 py-0.5 rounded flex items-center gap-0.5 animate-pulse shadow-2xs">
-                            <AlertOctagon className="w-2.5 h-2.5" /> OVERDUE ({daysPending}d)
-                          </span>
-                        )}
-                        <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border ${getPriorityBadgeClass(item.priority)}`}>
-                          {item.priority}
-                        </span>
-                      </div>
-                    </div>
-
-                    <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100 line-clamp-2 mt-1">
-                      {item.title}
-                    </h4>
-
-                    <div className="flex justify-between items-center text-[10px] text-slate-500 dark:text-slate-400 mt-2 pt-1 border-t border-slate-200/40 dark:border-slate-700/40">
-                      <span>{item.category}</span>
-                      <span className="font-mono">{item.submittedDate}</span>
-                    </div>
-
-                    <div className="flex justify-between items-center mt-1.5">
-                      <span className={`text-[9px] font-bold px-2 py-0.5 rounded-md border ${getStatusBadgeClass(item.currentStatus)}`}>
-                        {item.currentStatus}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {item.transfers.length > 0 && (
-                          <span className="text-[9px] font-extrabold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/30 px-1.5 py-0.5 rounded flex items-center gap-0.5">
-                            <History className="w-2.5 h-2.5" /> {item.transfers.length} Transfers
-                          </span>
-                        )}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleExportSingleIssuePdf(item);
-                          }}
-                          className="text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 p-1 rounded hover:bg-purple-50 dark:hover:bg-purple-950/40 transition cursor-pointer"
-                          title="Export PDF Dossier"
-                        >
-                          <Download className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* Right Column: Pristine ISSUE LOG SHEET */}
-        <div className="lg:col-span-8">
-          {selectedIssue ? (
-            <div 
-              id="one-page-issue-sheet" 
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-6 rounded-2xl shadow-md space-y-6 text-slate-800 dark:text-slate-100"
+      {/* SLIDE-OVER ISSUE DETAIL DRAWER */}
+      <AnimatePresence>
+        {showDetailDrawer && selectedIssue && (
+          <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/50 backdrop-blur-xs">
+            <div className="flex-1" onClick={() => setShowDetailDrawer(false)} />
+            <motion.div
+              id="one-page-issue-sheet"
+              initial={{ x: 40, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: 40, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="w-full max-w-2xl bg-white dark:bg-slate-800 border-l border-slate-200 dark:border-slate-700 h-full flex flex-col shadow-2xl text-slate-800 dark:text-slate-100"
             >
-              {/* Overdue Warning Callout Box for Inspected Issue */}
-              {isOverduePending(selectedIssue, pendingDaysThreshold) && (
-                <div className="bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-500/80 p-4 rounded-xl flex items-start gap-3 shadow-xs no-print">
-                  <AlertOctagon className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 animate-bounce" />
-                  <div>
-                    <h4 className="text-xs font-black uppercase text-rose-800 dark:text-rose-200 tracking-wider">
-                      🚨 ACTION REQUIRED: Issue Pending Resolution for {calculateDaysPending(selectedIssue.submittedDate)} Days (Exceeds {pendingDaysThreshold}-Day Limit)
-                    </h4>
-                    <p className="text-xs text-rose-700 dark:text-rose-300 mt-1 leading-relaxed">
-                      This issue was submitted on <strong>{selectedIssue.submittedDate}</strong> and remains un-resolved at stage <strong>"{selectedIssue.currentStage}"</strong>. Because it exceeds the designated {pendingDaysThreshold}-day resolution threshold, immediate team transfer handover or executive steering escalation is required.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Official Sheet Header */}
-              <div className="border-b-2 border-slate-900 dark:border-slate-100 pb-4 space-y-3">
-                <div className="flex justify-between items-start gap-4">
-                  <div>
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 block">
-                      ETHIOPIAN ROADS ADMINISTRATION • CONTRACTUAL & PROJECT ISSUE ESCALATION SHEET
-                    </span>
-                    <h1 className="text-xl font-black text-slate-900 dark:text-white mt-1 leading-tight">
+              {/* Drawer Header */}
+              <div className="p-5 border-b border-slate-200 dark:border-slate-700 space-y-3 shrink-0">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">{selectedIssue.issueCode}</span>
+                      <span aria-hidden="true">&middot;</span>
+                      <span>{selectedIssue.category}</span>
+                      <span aria-hidden="true">&middot;</span>
+                      <span className="font-mono tabular-nums">Submitted {selectedIssue.submittedDate}</span>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
                       {selectedIssue.title}
-                    </h1>
-                    <div className="flex items-center gap-3 mt-2 text-xs text-slate-600 dark:text-slate-300 font-medium">
-                      <span><strong>Project:</strong> {project.name}</span>
-                      <span>•</span>
-                      <span><strong>Contract Type:</strong> {project.contractType}</span>
-                    </div>
+                    </h3>
                   </div>
 
-                  <div className="text-right flex flex-col items-end gap-1.5">
-                    <span className="text-sm font-mono font-black text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 px-3 py-1 rounded-lg border border-blue-200 dark:border-blue-800">
-                      {selectedIssue.issueCode}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`text-2xs font-extrabold px-2 py-0.5 rounded border ${getPriorityBadgeClass(selectedIssue.priority)}`}>
-                        {selectedIssue.priority} Priority
-                      </span>
-                      <span className={`text-2xs font-extrabold px-2 py-0.5 rounded border ${getStatusBadgeClass(selectedIssue.currentStatus)}`}>
-                        {selectedIssue.currentStatus}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Quick Single-Button Action Toolbar */}
-                <div className="no-print pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-700/80">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={() => {
-                        setAuditLogIssueFilter(selectedIssue.id);
-                        setAuditLogActiveTab('chronology');
-                        setShowAuditLogModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-2xs font-bold px-3 py-1.5 rounded-xl transition shadow-xs cursor-pointer"
-                    >
-                      <FileClock className="w-3.5 h-3.5" />
-                      Detailed Chronological Audit Trail
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        setHistoryNewStatusInput(selectedIssue.currentStatus);
-                        setShowHistoryModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-2xs font-bold px-3 py-1.5 rounded-xl transition shadow-xs cursor-pointer"
-                    >
-                      <History className="w-3.5 h-3.5" />
-                      Log Status Change / Note
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        setLessonsInput(selectedIssue.lessonsLearned || '');
-                        setReviewNotesInput(selectedIssue.reviewNotes || '');
-                        setShowLessonsModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white text-2xs font-bold px-3 py-1.5 rounded-xl transition shadow-xs cursor-pointer"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      Record Lessons Learned
-                    </button>
-
-                    <button
-                      onClick={() => setShowAddTransferModal(true)}
-                      className="inline-flex items-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white text-2xs font-bold px-3 py-1.5 rounded-xl transition shadow-xs cursor-pointer"
-                    >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      Transfer Handover
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleExportSingleIssuePdf(selectedIssue)}
-                      className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-2xs font-bold px-2.5 py-1.5 rounded-xl transition cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" /> PDF Dossier
-                    </button>
-                    <button
-                      onClick={() => window.print()}
-                      className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-2xs font-bold px-2.5 py-1.5 rounded-xl transition cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" /> Print Sheet
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* PART 1: ISSUE DETAILS WHEN SUBMITTED */}
-              <div className="space-y-3">
-                <div className="bg-slate-100 dark:bg-slate-900/80 px-3 py-1.5 rounded-lg border-l-4 border-blue-600 flex justify-between items-center">
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 text-blue-600" />
-                    PART 1: Initial Issue Submission Record (When Submitted)
-                  </h3>
-                  <div className="no-print flex items-center gap-2">
-                    <button
-                      onClick={() => setShowEditIssueModal(true)}
-                      className="text-2xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <Edit2 className="w-3 h-3" /> Edit Entry
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 md:grid-cols-6 gap-3 bg-slate-50 dark:bg-slate-900/40 p-3.5 rounded-xl border border-slate-150 dark:border-slate-700/60 text-xs">
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Date Submitted</span>
-                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{selectedIssue.submittedDate}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Created Timestamp</span>
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                      <Clock className="w-3 h-3 text-slate-400 shrink-0" />
-                      {selectedIssue.createdDate || selectedIssue.submittedDate}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Last Updated</span>
-                    <span className="font-mono font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1">
-                      <RefreshCw className="w-3 h-3 text-blue-500 shrink-0" />
-                      {selectedIssue.lastUpdated || selectedIssue.submittedDate}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Submitted By</span>
-                    <span className="font-bold text-slate-800 dark:text-slate-200">{selectedIssue.submittedBy}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Submitted To</span>
-                    <span className="font-bold text-slate-800 dark:text-slate-200">{selectedIssue.submittedTo}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Clause / Standard Ref</span>
-                    <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{selectedIssue.clauseReference || 'N/A'}</span>
-                  </div>
-                </div>
-
-                <div className="bg-slate-50 dark:bg-slate-900/40 p-3.5 rounded-xl border border-slate-150 dark:border-slate-700/60 space-y-2">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Original Issue Statement & Description</span>
-                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed font-sans">
-                      {selectedIssue.initialDescription}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200/50 dark:border-slate-700/50 text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase">Financial Exposure Submitted:</span>
-                      <span className="font-mono font-black text-rose-600 dark:text-rose-400">
-                        {formatAccounting(selectedIssue.financialImpactEtb || 0, 'ETB')}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase">Time Extension Exposure:</span>
-                      <span className="font-mono font-black text-amber-600 dark:text-amber-400">
-                        {selectedIssue.timeImpactDays ? `${selectedIssue.timeImpactDays} Calendar Days` : 'No EOT claimed'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* PART 2: WHERE THE ISSUE REACHED (CURRENT STATUS & STAGE) */}
-              <div className="space-y-3">
-                <div className="bg-slate-100 dark:bg-slate-900/80 px-3 py-1.5 rounded-lg border-l-4 border-emerald-600">
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                    PART 2: Current Status & Progress Stage (Where the Issue Reached)
-                  </h3>
-                </div>
-
-                <div className="bg-emerald-50/40 dark:bg-emerald-950/20 p-4 rounded-xl border border-emerald-100 dark:border-emerald-900/40 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-200/60 dark:border-emerald-800/40 pb-2.5 text-xs">
-                    <div>
-                      <span className="text-[10px] font-extrabold uppercase text-emerald-700 dark:text-emerald-400 block">Current Reached Milestone Stage</span>
-                      <span className="font-extrabold text-slate-900 dark:text-white text-sm">
-                        {selectedIssue.currentStage}
-                      </span>
-                    </div>
-                    <span className={`self-start sm:self-auto text-2xs font-extrabold px-2.5 py-1 rounded-lg border ${getStatusBadgeClass(selectedIssue.currentStatus)}`}>
-                      {selectedIssue.currentStatus}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Latest Progress Summary & Evaluation Findings</span>
-                    <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed font-sans font-medium">
-                      {selectedIssue.latestProgressSummary}
-                    </p>
-                  </div>
-
-                  {selectedIssue.currentBottleneck && (
-                    <div className="bg-amber-50 dark:bg-amber-950/30 p-2.5 rounded-lg border border-amber-200 dark:border-amber-900/50 flex items-start gap-2 text-xs">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-bold text-amber-800 dark:text-amber-300 block text-[10px] uppercase">Active Bottleneck / Pending Action Item</span>
-                        <span className="text-amber-900 dark:text-amber-200 font-medium">{selectedIssue.currentBottleneck}</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* PART 3: TEAM TRANSFER RECORD & COURSE OF ACTION HISTORY */}
-              <div className="space-y-3">
-                <div className="bg-slate-100 dark:bg-slate-900/80 px-3 py-1.5 rounded-lg border-l-4 border-purple-600 flex justify-between items-center">
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    <History className="w-3.5 h-3.5 text-purple-600" />
-                    PART 3: Team Transfer & Handover Trail (Previous Team Action & Next Course)
-                  </h3>
-                </div>
-
-                {selectedIssue.transfers.length === 0 ? (
-                  <div className="bg-slate-50 dark:bg-slate-900/30 p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-400">
-                    No team transfers recorded yet. The issue is currently managed by the initial receiving team ({selectedIssue.submittedTo}).
-                  </div>
-                ) : (
-                  <div className="space-y-3 relative before:absolute before:inset-0 before:left-3.5 before:w-0.5 before:bg-purple-200 dark:before:bg-purple-900/60 before:z-0">
-                    {selectedIssue.transfers.map((tr, index) => (
-                      <div 
-                        key={`tr-${selectedIssue.id}-${tr.id || index}-${index}`} 
-                        className="relative z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-4 rounded-xl shadow-xs space-y-2 ml-7"
-                      >
-                        {/* Timeline dot */}
-                        <div className="absolute -left-[31px] top-4 w-4 h-4 rounded-full bg-purple-600 text-white flex items-center justify-center text-[9px] font-bold shadow-xs">
-                          {index + 1}
-                        </div>
-
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-100 dark:border-slate-800 pb-2">
-                          <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 flex-wrap">
-                            <span className="text-slate-500 font-normal">From:</span>
-                            <span className="text-slate-900 dark:text-white font-extrabold">{tr.transferredFrom}</span>
-                            <ArrowRight className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                            <span className="text-slate-500 font-normal">To:</span>
-                            <span className="text-purple-700 dark:text-purple-300 font-extrabold">{tr.transferredTo}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {(() => {
-                              const deptRecords = getDepartmentTimeRecords(selectedIssue);
-                              const stepRec = deptRecords[index];
-                              if (!stepRec) return null;
-                              return (
-                                <span className="text-[10px] font-mono font-extrabold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 px-2 py-0.5 rounded border border-purple-200 dark:border-purple-800 flex items-center gap-1">
-                                  <Clock className="w-3 h-3 text-purple-600 shrink-0" />
-                                  Time in Dept: {stepRec.daysTaken}d ({stepRec.startDate} → {stepRec.endDate})
-                                </span>
-                              );
-                            })()}
-                            <span className="text-[10px] font-mono font-bold text-slate-500 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200/60 dark:border-slate-700">
-                              Transfer Date: {tr.transferDate}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-1">
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-lg">
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block">Trigger / Reason for Transfer</span>
-                            <p className="text-slate-700 dark:text-slate-300 leading-normal">{tr.transferReason}</p>
-                          </div>
-                          <div className="space-y-1 bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-lg">
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block">Action Taken by Previous Team</span>
-                            <p className="text-slate-700 dark:text-slate-300 leading-normal">{tr.actionTakenByPreviousTeam}</p>
-                          </div>
-                        </div>
-
-                        <div className="bg-purple-50/70 dark:bg-purple-950/30 p-3 rounded-lg border border-purple-100 dark:border-purple-900/40 text-xs space-y-1">
-                          <span className="text-[10px] font-black uppercase text-purple-700 dark:text-purple-300 block flex items-center gap-1">
-                            <ChevronRight className="w-3 h-3 text-purple-600" /> Next Course of Action Recommended
-                          </span>
-                          <p className="text-purple-950 dark:text-purple-100 font-semibold leading-relaxed">
-                            {tr.recommendedCourseOfAction}
-                          </p>
-                          {tr.transferredBy && (
-                            <span className="text-[10px] text-purple-500 dark:text-purple-400 block pt-1 font-mono text-right">
-                              Transferred By: {tr.transferredBy}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* PART 4: STATUS HISTORY & USER TRACKER AUDIT TRAIL */}
-              <div className="space-y-3">
-                <div className="bg-slate-100 dark:bg-slate-900/80 px-3 py-1.5 rounded-lg border-l-4 border-blue-600 flex justify-between items-center">
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    <History className="w-3.5 h-3.5 text-blue-600" />
-                    PART 4: Status History & User Tracker Audit Trail
-                  </h3>
-                  <button
-                    onClick={() => {
-                      setHistoryNewStatusInput(selectedIssue.currentStatus);
-                      setShowHistoryModal(true);
-                    }}
-                    className="no-print text-2xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" /> Log Status Update / Change Note
-                  </button>
-                </div>
-
-                {(!selectedIssue.history || selectedIssue.history.length === 0) ? (
-                  <div className="bg-slate-50 dark:bg-slate-900/30 p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-400">
-                    No status updates logged yet. Initial submission recorded on {selectedIssue.submittedDate} by {selectedIssue.submittedBy}.
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 relative before:absolute before:inset-0 before:left-3.5 before:w-0.5 before:bg-blue-200 dark:before:bg-blue-900/60 before:z-0">
-                    {selectedIssue.history.map((hist, hIdx) => (
-                      <div
-                        key={`hist-${selectedIssue.id}-${hist.id || hIdx}-${hIdx}`}
-                        className="relative z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3 rounded-xl shadow-xs text-xs space-y-1.5 ml-7"
-                      >
-                        <div className="absolute -left-[31px] top-3.5 w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center text-[9px] font-bold shadow-xs">
-                          {(selectedIssue.history?.length ?? 0) - hIdx}
-                        </div>
-
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-100 dark:border-slate-800 pb-1.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded text-[11px]">
-                              <UserIcon className="w-3 h-3 text-blue-600" />
-                              {hist.user}
-                            </span>
-                            <span className="text-[10px] font-mono font-bold text-slate-400">
-                              {hist.timestamp}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 uppercase">
-                              {hist.changeType || 'Status Change'}
-                            </span>
-                            {hist.previousStatus !== hist.newStatus && (
-                              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                {hist.previousStatus} → {hist.newStatus}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <p className="text-slate-700 dark:text-slate-300 leading-relaxed font-sans text-xs">
-                          {hist.notes}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* PART 5: LESSONS LEARNED & RETROSPECTIVE REVIEW */}
-              <div className="space-y-3">
-                <div className="bg-slate-100 dark:bg-slate-900/80 px-3 py-1.5 rounded-lg border-l-4 border-teal-600 flex justify-between items-center">
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-teal-600" />
-                    PART 5: Lessons Learned & Retrospective Review
-                  </h3>
-                  <div className="flex items-center gap-2">
-                    {selectedIssue.lessonsLearned && (
-                      <button
-                        onClick={() => handleDeleteLessonsLearned(selectedIssue.id)}
-                        className="no-print text-2xs font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/80 flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/80 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 cursor-pointer transition shadow-2xs"
-                        title="Master Admin Permission: Permanently delete this lesson learned entry from system"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                        <span>Master Admin: Delete Lesson Learned</span>
-                      </button>
-                    )}
+                  <div className="flex items-center gap-1.5 shrink-0 no-print">
                     <button
                       type="button"
-                      onClick={() => setRetroTrackingIssueId(selectedIssue.id)}
-                      className="no-print text-2xs font-bold text-teal-700 dark:text-teal-300 hover:underline flex items-center gap-1 bg-teal-50 dark:bg-teal-950/60 px-2.5 py-1 rounded-lg border border-teal-200 dark:border-teal-800 cursor-pointer transition hover:bg-teal-100 dark:hover:bg-teal-900/80"
-                      title="View detailed lifecycle history and track issue through until lesson learned"
+                      onClick={() => handleExportSingleIssuePdf(selectedIssue)}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      title="Export PDF Dossier"
                     >
-                      <History className="w-3 h-3 text-teal-600 dark:text-teal-400" /> View Detailed History & Journey
+                      <Download className="w-4 h-4" />
                     </button>
                     <button
-                      onClick={() => openLessonsLearnedModal(selectedIssue)}
-                      className="no-print text-2xs font-bold text-teal-700 dark:text-teal-300 hover:underline flex items-center gap-1 bg-teal-50 dark:bg-teal-950/60 px-2.5 py-1 rounded-lg border border-teal-200 dark:border-teal-800 cursor-pointer transition hover:bg-teal-100 dark:hover:bg-teal-900/80"
+                      type="button"
+                      onClick={() => window.print()}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      title="Print Issue Sheet"
                     >
-                      <PenTool className="w-3 h-3" /> Record / Edit Lessons Learned & Resolution Dossier
+                      <Printer className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDetailDrawer(false)}
+                      className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 cursor-pointer"
+                      aria-label="Close drawer"
+                    >
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
 
-                {/* Resolution & Turnaround Duration Bar */}
-                {(() => {
-                  const info = getIssueTurnaroundInfo(selectedIssue);
-                  return (
-                    <div className="bg-gradient-to-r from-teal-50/70 via-slate-50 to-teal-50/40 dark:from-teal-950/30 dark:via-slate-900/40 dark:to-teal-950/20 p-3 rounded-xl border border-teal-200/80 dark:border-teal-800/50 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-2 bg-teal-600 text-white rounded-lg shadow-xs shrink-0">
-                          <Clock className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <div className="text-[10px] uppercase font-black tracking-wider text-teal-800 dark:text-teal-300">
-                            {info.isResolved ? 'Total Issue Lifecycle Turnaround' : 'Active Duration (Open / In-Progress)'}
-                          </div>
-                          <div className="font-extrabold text-sm text-slate-900 dark:text-white flex items-baseline gap-1.5 flex-wrap">
-                            <span className="text-teal-700 dark:text-teal-300">{info.turnaroundDays} Calendar Days</span>
-                            <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                              ({info.isResolved ? `Submitted: ${selectedIssue.submittedDate || 'N/A'} → Determined / Closed: ${info.resolvedDate || 'N/A'}` : `Submitted on: ${selectedIssue.submittedDate || 'N/A'}`})
-                            </span>
-                          </div>
-                        </div>
-                      </div>
+                {/* Quick Priority & Status Bar */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 no-print">
+                  <div>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
+                      Priority Level
+                    </span>
+                    <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
+                      {(['Critical', 'High', 'Medium', 'Low'] as const).map((lvl) => {
+                        const active = selectedIssue.priority === lvl;
+                        return (
+                          <button
+                            key={`drawer-prio-${lvl}`}
+                            type="button"
+                            onClick={() => handleQuickPriorityChange(selectedIssue.id, lvl)}
+                            className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                              active
+                                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${getPriorityDotClass(lvl)}`} />
+                            <span>{lvl}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-                      <div className="flex items-center gap-2">
-                        <span className={`px-2.5 py-1 rounded-full text-2xs font-extrabold border ${
-                          selectedIssue.currentStatus === 'Resolved / Approved'
-                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
-                            : selectedIssue.currentStatus === 'Rejected / Closed'
-                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
-                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
-                        }`}>
-                          {selectedIssue.currentStatus}
+                  <div>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
+                      Current Status
+                    </span>
+                    <select
+                      value={selectedIssue.currentStatus}
+                      onChange={(e) => handleQuickStatusChange(selectedIssue.id, e.target.value as IssueLogItem['currentStatus'])}
+                      className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold outline-none cursor-pointer ${getStatusBadgeClass(selectedIssue.currentStatus)}`}
+                    >
+                      <option value="Submitted / Under Review" className="text-slate-900 bg-white">Submitted / Under Review</option>
+                      <option value="In Progress / Evaluation" className="text-slate-900 bg-white">In Progress / Evaluation</option>
+                      <option value="Transferred / Escalated" className="text-slate-900 bg-white">Transferred / Escalated</option>
+                      <option value="Resolved / Approved" className="text-slate-900 bg-white">Resolved / Approved</option>
+                      <option value="Rejected / Closed" className="text-slate-900 bg-white">Rejected / Closed</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Drawer Tabs */}
+                <div className="flex items-center gap-4 border-t border-slate-100 dark:border-slate-700 pt-2.5 text-xs overflow-x-auto no-print">
+                  {[
+                    { id: 'overview', label: 'Overview' },
+                    { id: 'transfers', label: `Transfers (${selectedIssue.transfers.length})` },
+                    { id: 'history', label: `History (${selectedIssue.history?.length || 0})` },
+                    { id: 'lessons', label: 'Lessons Learned' },
+                  ].map((tab) => (
+                    <button
+                      key={`drawer-tab-${tab.id}`}
+                      type="button"
+                      onClick={() => setDetailDrawerTab(tab.id as any)}
+                      className={`pb-1 font-semibold whitespace-nowrap border-b-2 transition cursor-pointer ${
+                        detailDrawerTab === tab.id
+                          ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                          : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Drawer Scrollable Body */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                {detailDrawerTab === 'overview' && (
+                  <>
+                    {/* Key Summary Grid */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pb-4 border-b border-slate-100 dark:border-slate-700">
+                      <div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Assigned To</span>
+                        <span className="font-semibold text-slate-900 dark:text-white block mt-0.5">
+                          {selectedIssue.transfers.length > 0
+                            ? selectedIssue.transfers[selectedIssue.transfers.length - 1].transferredTo
+                            : selectedIssue.submittedTo}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Submitted By</span>
+                        <span className="font-semibold text-slate-900 dark:text-white block mt-0.5">{selectedIssue.submittedBy}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Contract Clause</span>
+                        <span className="font-mono font-medium text-slate-800 dark:text-slate-200 block mt-0.5">
+                          {selectedIssue.clauseReference || 'N/A'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Financial Exposure</span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white block mt-0.5">
+                          {formatAccounting(selectedIssue.financialImpactEtb || 0, 'ETB')}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">EOT / Time Impact</span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white block mt-0.5">
+                          {selectedIssue.timeImpactDays ? `${selectedIssue.timeImpactDays} Days` : '0 Days'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Duration</span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white block mt-0.5">
+                          {getIssueTurnaroundInfo(selectedIssue).displayText}
                         </span>
                       </div>
                     </div>
-                  );
-                })()}
 
-                {selectedIssue.lessonsLearned ? (
-                  <div className="bg-gradient-to-br from-teal-50/60 to-emerald-50/40 dark:from-teal-950/30 dark:to-emerald-950/20 p-4 rounded-xl border border-teal-200/80 dark:border-teal-800/50 space-y-3">
-                    <div className="flex flex-wrap justify-between items-center border-b border-teal-200/60 dark:border-teal-800/40 pb-2 gap-2">
-                      <div className="flex items-center gap-1.5 text-teal-800 dark:text-teal-300 text-xs font-black uppercase tracking-wider">
-                        <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                        Key Lesson & Strategic Risk Prevention Takeaway
+                    {/* Issue Description */}
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Description</span>
+                      <p className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                        {selectedIssue.initialDescription || 'No description provided.'}
+                      </p>
+                    </div>
+
+                    {/* Latest Progress & Bottleneck */}
+                    <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-700">
+                      <div>
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Current Stage & Latest Progress</span>
+                        <p className="font-medium text-slate-900 dark:text-white mt-0.5">{selectedIssue.currentStage}</p>
+                        <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">{selectedIssue.latestProgressSummary}</p>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {selectedIssue.lessonsLearnedUpdatedBy && (
-                          <div className="text-[10px] font-mono text-teal-700 dark:text-teal-400 font-bold">
-                            Logged By: {selectedIssue.lessonsLearnedUpdatedBy} {selectedIssue.lessonsLearnedUpdatedAt ? `(${selectedIssue.lessonsLearnedUpdatedAt})` : ''}
-                          </div>
-                        )}
+                      {selectedIssue.currentBottleneck && (
+                        <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60">
+                          <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 block">Active Bottleneck</span>
+                          <p className="text-amber-900 dark:text-amber-200 mt-0.5">{selectedIssue.currentBottleneck}</p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Quick Progress Note Input */}
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-2 no-print">
+                      <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 block">
+                        Add Quick Progress Update
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={quickNoteText}
+                          onChange={(e) => setQuickNoteText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleQuickDrawerNote(selectedIssue.id);
+                            }
+                          }}
+                          placeholder="Write a brief progress update or action taken..."
+                          className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs outline-none focus:border-blue-500"
+                        />
                         <button
                           type="button"
-                          onClick={() => setRetroTrackingIssueId(selectedIssue.id)}
-                          className="no-print text-2xs font-bold text-teal-700 dark:text-teal-300 hover:underline flex items-center gap-1 cursor-pointer bg-white/80 dark:bg-slate-900/70 px-2 py-0.5 rounded border border-teal-200 dark:border-teal-800 transition hover:bg-white dark:hover:bg-slate-900"
-                          title="Track this issue through until it became part of lesson learned"
+                          onClick={() => handleQuickDrawerNote(selectedIssue.id)}
+                          disabled={!quickNoteText.trim()}
+                          className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <History className="w-3 h-3 text-teal-600" /> View Detailed Journey ➜
+                          Save Update
                         </button>
                       </div>
                     </div>
+                  </>
+                )}
 
-                    <p className="text-xs text-slate-800 dark:text-slate-100 leading-relaxed font-sans font-medium italic bg-white/80 dark:bg-slate-900/60 p-3 rounded-lg border border-teal-100 dark:border-teal-900/40">
-                      "{selectedIssue.lessonsLearned}"
-                    </p>
-
-                    {/* Display Resolution Steps Record if present */}
-                    {selectedIssue.resolutionSteps && selectedIssue.resolutionSteps.length > 0 && (
-                      <div className="pt-2 border-t border-teal-200/60 dark:border-teal-900/40 space-y-2">
-                        <div className="flex items-center justify-between text-2xs font-bold uppercase text-teal-900 dark:text-teal-300">
-                          <span className="flex items-center gap-1">
-                            <ListOrdered className="w-3.5 h-3.5 text-teal-600" />
-                            Codified Steps Taken Until Resolved ({selectedIssue.resolutionSteps.length})
-                          </span>
-                        </div>
-                        <div className="space-y-1.5">
-                          {selectedIssue.resolutionSteps.map((st, sIdx) => (
-                            <div key={`st-${selectedIssue.id}-${st.id || sIdx}-${sIdx}`} className="bg-white/80 dark:bg-slate-900/60 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900/40 text-2xs space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-mono font-bold bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-300 px-1.5 py-0.5 rounded text-[10px]">
-                                    Step {st.stepNumber || sIdx + 1}
+                {detailDrawerTab === 'transfers' && (
+                  <div className="space-y-4">
+                    {/* Department Days Track Record Table */}
+                    <div className="space-y-2">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 block">
+                        Department Turnaround Track Record
+                      </span>
+                      <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
+                            <tr>
+                              <th className="p-2.5 font-semibold">Department Name</th>
+                              <th className="p-2.5 font-semibold">Period</th>
+                              <th className="p-2.5 font-semibold">Outcome</th>
+                              <th className="p-2.5 font-semibold text-right">Days</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
+                            {getDepartmentTimeRecords(selectedIssue).map((rec, dIdx) => (
+                              <tr key={`drawer-dept-${dIdx}`}>
+                                <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">{rec.department}</td>
+                                <td className="p-2.5 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                                  {rec.startDate} &rarr; {rec.endDate}
+                                </td>
+                                <td className="p-2.5 text-[11px] font-medium">
+                                  <span className={
+                                    rec.status === 'Transferred'
+                                      ? 'text-purple-600 dark:text-purple-400'
+                                      : rec.status === 'Resolved / Closed'
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-amber-600 dark:text-amber-400'
+                                  }>
+                                    {rec.status}
                                   </span>
-                                  <span className="text-slate-500 font-mono">{st.date}</span>
-                                  <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                                    <UserIcon className="w-2.5 h-2.5 text-teal-600" />
-                                    {st.performedBy}
-                                  </span>
-                                </div>
-                                <span className="font-bold text-[10px] text-teal-800 dark:text-teal-300">
-                                  {st.statusAtStep}
-                                </span>
-                              </div>
-                              <div className="font-medium text-slate-800 dark:text-slate-200">
-                                {st.actionTaken}
-                              </div>
-                              {st.notes && (
-                                <p className="text-slate-500 dark:text-slate-400 italic">
-                                  {st.notes}
-                                </p>
-                              )}
-                            </div>
-                          ))}
-                        </div>
+                                </td>
+                                <td className="p-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                                  {rec.daysTaken}d
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
-                    )}
+                    </div>
 
-                    {/* Fallback steps text if present */}
-                    {(!selectedIssue.resolutionSteps || selectedIssue.resolutionSteps.length === 0) && selectedIssue.stepsTakenUntilResolved && (
-                      <div className="pt-2 border-t border-teal-200/60 dark:border-teal-900/40 space-y-1">
-                        <span className="text-[10px] font-extrabold uppercase text-teal-800 dark:text-teal-300 flex items-center gap-1">
-                          <ListOrdered className="w-3.5 h-3.5 text-teal-600" />
-                          Steps Taken Until Resolved
-                        </span>
-                        <div className="bg-white/80 dark:bg-slate-900/60 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900/40 text-2xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-                          {selectedIssue.stepsTakenUntilResolved}
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-700">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Department Handovers ({selectedIssue.transfers.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddTransferModal(true)}
+                        className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Record Transfer
+                      </button>
+                    </div>
+                    {selectedIssue.transfers.length === 0 ? (
+                      <p className="text-slate-500 dark:text-slate-400 py-6 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                        No team handovers recorded yet. Currently with {selectedIssue.submittedTo}.
+                      </p>
+                    ) : (
+                      selectedIssue.transfers.map((tr, idx) => (
+                        <div key={`drawer-tr-${tr.id || idx}`} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 font-semibold text-slate-900 dark:text-white">
+                            <span>{tr.transferredFrom} &rarr; {tr.transferredTo}</span>
+                            <span className="font-mono text-[11px] text-slate-500">{tr.transferDate}</span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300"><strong>Reason:</strong> {tr.transferReason}</p>
+                          <p className="text-slate-600 dark:text-slate-300"><strong>Action Taken:</strong> {tr.actionTakenByPreviousTeam}</p>
+                          <p className="text-purple-700 dark:text-purple-300"><strong>Next Step:</strong> {tr.recommendedCourseOfAction}</p>
                         </div>
-                      </div>
-                    )}
-
-                    {selectedIssue.reviewNotes && (
-                      <div className="pt-1">
-                        <span className="text-[10px] font-extrabold uppercase text-slate-400 block mb-1">
-                          Additional Case Review Notes & Recommendations
-                        </span>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 font-sans leading-normal">
-                          {selectedIssue.reviewNotes}
-                        </p>
-                      </div>
+                      ))
                     )}
                   </div>
-                ) : (
-                  <div className="bg-slate-50 dark:bg-slate-900/30 p-5 rounded-xl border border-dashed border-teal-300 dark:border-teal-800/60 text-center space-y-2">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      No explicit lesson learned recorded for this issue yet. Recording lessons learned allows future project managers to review resolved challenges and avoid repeating contractual or technical errors.
-                    </p>
-                    <button
-                      onClick={() => openLessonsLearnedModal(selectedIssue)}
-                      className="no-print inline-flex items-center gap-1.5 text-xs font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 px-3 py-1.5 rounded-lg border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/80 cursor-pointer"
-                    >
-                      <PenTool className="w-3.5 h-3.5" /> Record Lessons Learned Now
-                    </button>
+                )}
+
+                {detailDrawerTab === 'history' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Activity Timeline ({selectedIssue.history?.length || 0})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHistoryNewStatusInput(selectedIssue.currentStatus);
+                          setShowHistoryModal(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add Note / Status
+                      </button>
+                    </div>
+                    {(!selectedIssue.history || selectedIssue.history.length === 0) ? (
+                      <p className="text-slate-500 dark:text-slate-400 py-6 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                        Initial submission recorded on {selectedIssue.submittedDate}.
+                      </p>
+                    ) : (
+                      selectedIssue.history.map((hist, idx) => (
+                        <div key={`drawer-hist-${hist.id || idx}`} className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              {hist.user} &middot; {hist.changeType || 'Update'}
+                            </span>
+                            <span className="font-mono tabular-nums">{hist.timestamp}</span>
+                          </div>
+                          {hist.previousStatus && hist.previousStatus !== hist.newStatus && (
+                            <div className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                              {hist.previousStatus} &rarr; {hist.newStatus}
+                            </div>
+                          )}
+                          <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{hist.notes}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {detailDrawerTab === 'lessons' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">Lessons Learned</span>
+                      <button
+                        type="button"
+                        onClick={() => openLessonsLearnedModal(selectedIssue)}
+                        className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs cursor-pointer"
+                      >
+                        {selectedIssue.lessonsLearned ? 'Edit Dossier' : 'Record Lesson Learned'}
+                      </button>
+                    </div>
+                    {selectedIssue.lessonsLearned ? (
+                      <div className="p-4 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-2">
+                        <p className="text-slate-800 dark:text-slate-100 leading-relaxed">"{selectedIssue.lessonsLearned}"</p>
+                        {selectedIssue.reviewNotes && (
+                          <p className="text-slate-600 dark:text-slate-300 pt-2 border-t border-teal-200/60 dark:border-teal-800/60">
+                            <strong>Review Notes:</strong> {selectedIssue.reviewNotes}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-slate-500 dark:text-slate-400 py-6 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                        No lesson learned codified yet for this issue.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
 
-              {/* Sheet Footer Signatures */}
-              <div className="pt-6 border-t border-slate-200 dark:border-slate-700 grid grid-cols-3 gap-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                <div>
-                  <div className="h-8 border-b border-dashed border-slate-300 dark:border-slate-600 mb-1" />
-                  <span className="font-bold text-[10px] uppercase block">Submitted / Verified By</span>
-                  <span className="text-[10px]">Resident Engineer / Representative</span>
+              {/* Drawer Footer */}
+              <div className="p-4 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs no-print">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowEditIssueModal(true)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium cursor-pointer"
+                  >
+                    Edit Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddTransferModal(true)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium cursor-pointer"
+                  >
+                    Transfer Team
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRetroTrackingIssueId(selectedIssue.id)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium cursor-pointer"
+                  >
+                    Full Journey
+                  </button>
                 </div>
-                <div>
-                  <div className="h-8 border-b border-dashed border-slate-300 dark:border-slate-600 mb-1" />
-                  <span className="font-bold text-[10px] uppercase block">Transfer Handover By</span>
-                  <span className="text-[10px]">Previous Team Lead</span>
-                </div>
-                <div>
-                  <div className="h-8 border-b border-dashed border-slate-300 dark:border-slate-600 mb-1" />
-                  <span className="font-bold text-[10px] uppercase block">Received & Endorsed By</span>
-                  <span className="text-[10px]">ERA Directorate / Steering Committee</span>
-                </div>
+                {effectiveIsAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteIssue(selectedIssue.id)}
+                    className="px-3 py-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-medium cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                )}
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
-            </div>
-          ) : (
-            <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-12 rounded-2xl text-center text-slate-400">
-              Select or create an issue to view its 1-Page Log Sheet.
-            </div>
-          )}
-        </div>
-      </div>
+      {/* IN-APP DELETE CONFIRMATION MODAL */}
+      <AnimatePresence>
+        {confirmDeleteTarget && (
+          <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5 max-w-md w-full shadow-xl space-y-4 text-slate-800 dark:text-slate-100"
+            >
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Confirm Deletion
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Are you sure you want to permanently delete <strong>{confirmDeleteTarget.label}</strong>? This action cannot be undone.
+                </p>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteTarget(null)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmDeleteTarget.type === 'issue') {
+                      performDeleteIssue(confirmDeleteTarget.id);
+                    } else {
+                      performDeleteLessonsLearned(confirmDeleteTarget.id);
+                    }
+                    setConfirmDeleteTarget(null);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Delete
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
-      {/* MODAL 1: NEW ISSUE ENTRY */}
+      {/* MODAL 1: STREAMLINED NEW ISSUE ENTRY */}
       <AnimatePresence>
         {showNewIssueModal && (
           <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
             <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl space-y-4 text-slate-800 dark:text-slate-100"
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-6 max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl space-y-4 text-slate-800 dark:text-slate-100"
             >
               <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-700 pb-3">
-                <h3 className="text-base font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-                  <Plus className="w-5 h-5 text-blue-500" /> Log New Contractual / Project Issue
-                </h3>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Log New Issue
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Set the priority level and describe the issue clearly.
+                  </p>
+                </div>
                 <button
+                  type="button"
                   onClick={() => setShowNewIssueModal(false)}
-                  className="text-slate-400 hover:text-slate-600 text-sm font-bold cursor-pointer"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                  aria-label="Close"
                 >
-                  ✕
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Automatic Timestamp & User Tracker Info Box */}
-              <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 p-3 rounded-xl flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <div>
-                    <span className="font-extrabold text-blue-900 dark:text-blue-200 block">Automatic Timestamp Tracking</span>
-                    <span className="text-[11px] text-blue-700 dark:text-blue-300">
-                      Captured Time: <strong className="font-mono font-bold">{new Date().toISOString().replace('T', ' ').substring(0, 16)}</strong>
-                    </span>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <span className="text-[10px] uppercase font-bold text-slate-400 block">System Logger</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                    <UserIcon className="w-3 h-3 text-blue-600" /> {currentUsername}
-                  </span>
-                </div>
-              </div>
-
               <form onSubmit={handleCreateIssue} className="space-y-4 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-bold block mb-1">Issue Reference Code <span className="text-rose-500">*</span></label>
-                    <input
-                      type="text"
-                      required
-                      value={newIssue.issueCode}
-                      onChange={(e) => setNewIssue({ ...newIssue, issueCode: e.target.value })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
-                    />
+                <div>
+                  <label className="font-semibold block mb-1">Issue Title <span className="text-rose-500">*</span></label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="e.g. Right-of-Way utility pole obstruction at Ch 24+500"
+                    value={newIssue.title}
+                    onChange={(e) => setNewIssue({ ...newIssue, title: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-xs outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                {/* Clear 4-Button Priority Selector */}
+                <div>
+                  <label className="font-semibold block mb-1.5">Priority Level <span className="text-rose-500">*</span></label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {([
+                      { level: 'Critical', hint: 'Immediate action', activeCls: 'border-rose-600 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300', dot: 'bg-rose-600' },
+                      { level: 'High', hint: 'Urgent review', activeCls: 'border-orange-500 bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300', dot: 'bg-orange-500' },
+                      { level: 'Medium', hint: 'Standard', activeCls: 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300', dot: 'bg-amber-500' },
+                      { level: 'Low', hint: 'Routine notice', activeCls: 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300', dot: 'bg-emerald-500' },
+                    ] as const).map((p) => {
+                      const active = newIssue.priority === p.level;
+                      return (
+                        <button
+                          key={`new-prio-${p.level}`}
+                          type="button"
+                          onClick={() => setNewIssue({ ...newIssue, priority: p.level })}
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? p.activeCls
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <span className={`w-2 h-2 rounded-full ${p.dot}`} />
+                            <span>{p.level}</span>
+                          </div>
+                          <span className="text-[11px] opacity-75 block mt-0.5">{p.hint}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="font-bold block mb-1">Category</label>
+                    <label className="font-semibold block mb-1">Category</label>
                     <select
                       value={newIssue.category}
                       onChange={(e) => setNewIssue({ ...newIssue, category: e.target.value as any })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5"
                     >
                       <option value="Contractual Claim">Contractual Claim</option>
                       <option value="Right of Way (ROW)">Right of Way (ROW)</option>
@@ -5064,150 +5059,115 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       <option value="Safety/Environmental">Safety/Environmental</option>
                     </select>
                   </div>
-                </div>
-
-                <div>
-                  <label className="font-bold block mb-1">Issue Title / Subject <span className="text-rose-500">*</span></label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Brief descriptive title..."
-                    value={newIssue.title}
-                    onChange={(e) => setNewIssue({ ...newIssue, title: e.target.value })}
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
-                  />
-                </div>
-
-                <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="font-bold block mb-1">Date Submitted</label>
-                    <input
-                      type="date"
-                      value={newIssue.submittedDate}
-                      onChange={(e) => setNewIssue({ ...newIssue, submittedDate: e.target.value })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-bold block mb-1">Reporter / Submitted By <span className="text-rose-500">*</span></label>
+                    <label className="font-semibold block mb-1">Assigned To</label>
                     <input
                       type="text"
-                      required
-                      placeholder="Name or role of reporter..."
-                      value={newIssue.submittedBy || currentUsername}
-                      onChange={(e) => setNewIssue({ ...newIssue, submittedBy: e.target.value })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-bold block mb-1">Submitted To</label>
-                    <input
-                      type="text"
+                      placeholder="e.g. Consultant RE or Directorate"
                       value={newIssue.submittedTo}
                       onChange={(e) => setNewIssue({ ...newIssue, submittedTo: e.target.value })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-4 gap-3">
-                  <div>
-                    <label className="font-bold block mb-1">Contract / Clause Ref</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. FIDIC 8.4"
-                      value={newIssue.clauseReference}
-                      onChange={(e) => setNewIssue({ ...newIssue, clauseReference: e.target.value })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-bold block mb-1">Required Days (Contract)</label>
-                    <input
-                      type="number"
-                      placeholder="e.g. 14"
-                      value={newIssue.requiredDaysContract || ''}
-                      onChange={(e) => setNewIssue({ ...newIssue, requiredDaysContract: parseInt(e.target.value) || undefined })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-bold block mb-1">Financial Exposure</label>
-                    <input
-                      type="number"
-                      value={newIssue.financialImpactEtb}
-                      onChange={(e) => setNewIssue({ ...newIssue, financialImpactEtb: parseFloat(e.target.value) || 0 })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-bold block mb-1">Time Exposure (Days)</label>
-                    <input
-                      type="number"
-                      value={newIssue.timeImpactDays}
-                      onChange={(e) => setNewIssue({ ...newIssue, timeImpactDays: parseInt(e.target.value) || 0 })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="font-bold block mb-1">Issue Description / Original Problem Statement <span className="text-rose-500">*</span></label>
+                  <label className="font-semibold block mb-1">Description <span className="text-rose-500">*</span></label>
                   <textarea
                     rows={3}
                     required
-                    placeholder="Provide a detailed description of the issue, site conditions, contract impact, or cause when submitted..."
+                    placeholder="What happened, where is it located, and what action is needed?"
                     value={newIssue.initialDescription}
                     onChange={(e) => setNewIssue({ ...newIssue, initialDescription: e.target.value })}
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 font-sans"
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 outline-none focus:border-blue-500"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-bold block mb-1">Priority Level <span className="text-rose-500">*</span></label>
-                    <select
-                      value={newIssue.priority}
-                      onChange={(e) => setNewIssue({ ...newIssue, priority: e.target.value as any })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-bold"
-                    >
-                      <option value="Critical">🔴 Critical (Immediate Action)</option>
-                      <option value="High">🟠 High (Urgent Review)</option>
-                      <option value="Medium">🟡 Medium (Standard Priority)</option>
-                      <option value="Low">🟢 Low (Routine Notice)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="font-bold block mb-1">Current Milestone Stage</label>
-                    <input
-                      type="text"
-                      value={newIssue.currentStage}
-                      onChange={(e) => setNewIssue({ ...newIssue, currentStage: e.target.value })}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
-                    />
-                  </div>
-                </div>
+                {/* Collapsible Optional Contract & Impact Fields */}
+                <div className="border-t border-slate-100 dark:border-slate-700 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalNewFields(!showOptionalNewFields)}
+                    className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showOptionalNewFields ? 'rotate-180' : ''}`} />
+                    <span>{showOptionalNewFields ? 'Hide optional contract & exposure details' : 'Add optional contract clause, cost, or EOT exposure'}</span>
+                  </button>
 
-                <div className="flex items-center gap-2.5 p-2.5 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 rounded-xl text-[11px] text-blue-900 dark:text-blue-200">
-                  <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span>
-                    <strong>Automatic Audit Logging:</strong> <code>Created Date</code> and <code>Last Updated</code> timestamps will be automatically captured and maintained without requiring manual data entry.
-                  </span>
+                  {showOptionalNewFields && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-3 pt-3 border-t border-slate-100 dark:border-slate-700">
+                      <div>
+                        <label className="font-medium block mb-1">Issue Code</label>
+                        <input
+                          type="text"
+                          value={newIssue.issueCode}
+                          onChange={(e) => setNewIssue({ ...newIssue, issueCode: e.target.value })}
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-medium block mb-1">Date Submitted</label>
+                        <input
+                          type="date"
+                          value={newIssue.submittedDate}
+                          onChange={(e) => setNewIssue({ ...newIssue, submittedDate: e.target.value })}
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-medium block mb-1">Submitted By</label>
+                        <input
+                          type="text"
+                          value={newIssue.submittedBy || currentUsername}
+                          onChange={(e) => setNewIssue({ ...newIssue, submittedBy: e.target.value })}
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-medium block mb-1">Clause Reference</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. FIDIC 8.4"
+                          value={newIssue.clauseReference}
+                          onChange={(e) => setNewIssue({ ...newIssue, clauseReference: e.target.value })}
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-medium block mb-1">Cost Exposure (ETB)</label>
+                        <input
+                          type="number"
+                          value={newIssue.financialImpactEtb}
+                          onChange={(e) => setNewIssue({ ...newIssue, financialImpactEtb: parseFloat(e.target.value) || 0 })}
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-medium block mb-1">Time Impact (Days)</label>
+                        <input
+                          type="number"
+                          value={newIssue.timeImpactDays}
+                          onChange={(e) => setNewIssue({ ...newIssue, timeImpactDays: parseInt(e.target.value) || 0 })}
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-700">
                   <button
                     type="button"
                     onClick={() => setShowNewIssueModal(false)}
-                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 font-bold"
+                    className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 font-medium cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                   >
-                    Create Issue Entry
+                    Create Issue
                   </button>
                 </div>
               </form>
@@ -5371,63 +5331,65 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
         )}
       </AnimatePresence>
 
-      {/* MODAL 3: EDIT ISSUE STATUS / STAGE */}
+      {/* MODAL 3: EDIT ISSUE DETAILS, PRIORITY & PROGRESS */}
       <AnimatePresence>
         {showEditIssueModal && selectedIssue && (
           <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
             <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 max-w-xl w-full shadow-xl space-y-4 text-slate-800 dark:text-slate-100"
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-6 max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl space-y-4 text-slate-800 dark:text-slate-100"
             >
               <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-700 pb-3">
-                <h3 className="text-base font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-                  <Edit2 className="w-5 h-5 text-blue-500" /> Update Current Issue Status & Progress
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Edit Issue · <span className="font-mono text-blue-600 dark:text-blue-400">{selectedIssue.issueCode}</span>
                 </h3>
                 <button
+                  type="button"
                   onClick={() => setShowEditIssueModal(false)}
-                  className="text-slate-400 hover:text-slate-600 text-sm font-bold"
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
                 >
-                  ✕
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
               <form onSubmit={handleUpdateIssueDetails} className="space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">Issue Title</label>
+                  <input
+                    type="text"
+                    value={selectedIssue.title}
+                    onChange={(e) => {
+                      const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+                      const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, title: e.target.value, lastUpdated: nowStr } : item);
+                      saveIssues(updated, 'Title updated');
+                    }}
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                  />
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="font-bold block mb-1">Current Status</label>
+                    <label className="font-semibold block mb-1">Priority Level</label>
+                    <select
+                      value={selectedIssue.priority}
+                      onChange={(e) => handleQuickPriorityChange(selectedIssue.id, e.target.value as IssueLogItem['priority'])}
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-semibold"
+                    >
+                      <option value="Critical">Critical</option>
+                      <option value="High">High</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Low">Low</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-semibold block mb-1">Current Status</label>
                     <select
                       value={selectedIssue.currentStatus}
-                      onChange={(e) => {
-                        const newSt = e.target.value as any;
-                        const isResolved = newSt === 'Resolved / Approved' || newSt === 'Rejected / Closed';
-                        const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
-                        const resDate = isResolved ? (selectedIssue.resolvedDate || nowStr.split(' ')[0]) : undefined;
-                        const tDays = isResolved ? (selectedIssue.turnaroundDays ?? calculateTurnaroundDays(selectedIssue.submittedDate, resDate)) : undefined;
-
-                        const historyRecord: IssueHistoryRecord = {
-                          id: `hist-${Date.now()}`,
-                          timestamp: nowStr,
-                          user: currentUsername,
-                          previousStatus: selectedIssue.currentStatus,
-                          newStatus: newSt,
-                          stage: selectedIssue.currentStage,
-                          changeType: 'Status Change',
-                          notes: `Issue status transitioned from "${selectedIssue.currentStatus}" to "${newSt}" by ${currentUsername}.`
-                        };
-
-                        const updated = issuesList.map(item => item.id === selectedIssue.id ? { 
-                          ...item, 
-                          currentStatus: newSt,
-                          resolvedDate: resDate,
-                          turnaroundDays: tDays,
-                          lastUpdated: nowStr,
-                          history: [historyRecord, ...(item.history || [])]
-                        } : item);
-                        saveIssues(updated, `Status updated to ${newSt}`);
-                      }}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                      onChange={(e) => handleQuickStatusChange(selectedIssue.id, e.target.value as IssueLogItem['currentStatus'])}
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-semibold"
                     >
                       <option value="Submitted / Under Review">Submitted / Under Review</option>
                       <option value="In Progress / Evaluation">In Progress / Evaluation</option>
@@ -5436,26 +5398,93 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       <option value="Rejected / Closed">Rejected / Closed</option>
                     </select>
                   </div>
+                </div>
 
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="font-bold block mb-1">Current Milestone Stage Name</label>
-                    <input
-                      type="text"
-                      value={selectedIssue.currentStage}
+                    <label className="font-semibold block mb-1">Category</label>
+                    <select
+                      value={selectedIssue.category}
                       onChange={(e) => {
                         const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
-                        const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, currentStage: e.target.value, lastUpdated: nowStr } : item);
-                        saveIssues(updated, 'Stage updated');
+                        const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, category: e.target.value, lastUpdated: nowStr } : item);
+                        saveIssues(updated, 'Category updated');
+                      }}
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                    >
+                      <option value="Contractual Claim">Contractual Claim</option>
+                      <option value="Right of Way (ROW)">Right of Way (ROW)</option>
+                      <option value="Design Revision">Design Revision</option>
+                      <option value="Financial/Payment">Financial/Payment</option>
+                      <option value="EOT Request">EOT Request</option>
+                      <option value="Technical/Quality">Technical/Quality</option>
+                      <option value="Safety/Environmental">Safety/Environmental</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-semibold block mb-1">Assigned To</label>
+                    <input
+                      type="text"
+                      value={selectedIssue.submittedTo}
+                      onChange={(e) => {
+                        const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+                        const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, submittedTo: e.target.value, lastUpdated: nowStr } : item);
+                        saveIssues(updated, 'Assignee updated');
                       }}
                       className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
                     />
                   </div>
                 </div>
 
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold block mb-1">Financial Exposure (ETB)</label>
+                    <input
+                      type="number"
+                      value={selectedIssue.financialImpactEtb || 0}
+                      onChange={(e) => {
+                        const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+                        const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, financialImpactEtb: parseFloat(e.target.value) || 0, lastUpdated: nowStr } : item);
+                        saveIssues(updated, 'Financial exposure updated');
+                      }}
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-semibold block mb-1">Time Exposure (Days)</label>
+                    <input
+                      type="number"
+                      value={selectedIssue.timeImpactDays || 0}
+                      onChange={(e) => {
+                        const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+                        const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, timeImpactDays: parseInt(e.target.value) || 0, lastUpdated: nowStr } : item);
+                        saveIssues(updated, 'Time exposure updated');
+                      }}
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono"
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="font-bold block mb-1">Latest Progress Summary (Where the issue reached)</label>
+                  <label className="font-semibold block mb-1">Current Milestone Stage</label>
+                  <input
+                    type="text"
+                    value={selectedIssue.currentStage}
+                    onChange={(e) => {
+                      const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+                      const updated = issuesList.map(item => item.id === selectedIssue.id ? { ...item, currentStage: e.target.value, lastUpdated: nowStr } : item);
+                      saveIssues(updated, 'Stage updated');
+                    }}
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-semibold block mb-1">Latest Progress Summary</label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={selectedIssue.latestProgressSummary}
                     onChange={(e) => {
                       const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
@@ -5467,7 +5496,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                 </div>
 
                 <div>
-                  <label className="font-bold block mb-1">Active Bottleneck / Blockers</label>
+                  <label className="font-semibold block mb-1">Active Bottleneck / Blockers</label>
                   <input
                     type="text"
                     value={selectedIssue.currentBottleneck || ''}
@@ -5480,11 +5509,11 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                   />
                 </div>
 
-                <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-700">
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-700">
                   <button
                     type="button"
                     onClick={() => setShowEditIssueModal(false)}
-                    className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold"
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                   >
                     Done
                   </button>
@@ -6602,11 +6631,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       <button
                         type="button"
                         onClick={() => {
-                          if (window.confirm(`Master Admin Action: Are you sure you want to permanently delete issue ${trackingIssue.issueCode} from the system?`)) {
-                            handleDeleteIssue(trackingIssue.id);
-                            setRetroTrackingIssueId(null);
-                            setShowArchiveModal(false);
-                          }
+                          handleDeleteIssue(trackingIssue.id);
                         }}
                         className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer transition shadow-xs"
                         title="Master Admin Permission: Permanently delete this issue from system"
@@ -7537,6 +7562,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             </div>
           );
         })()}
+      </AnimatePresence>
       {/* System Traceability, User Action Audit Log & Detailed Chronological History Modal */}
       <AnimatePresence>
         {showAuditLogModal && (
@@ -8240,8 +8266,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             </motion.div>
           </div>
         )}
-      </AnimatePresence>
-
       </AnimatePresence>
     </div>
   );
