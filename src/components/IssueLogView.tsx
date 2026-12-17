@@ -537,19 +537,19 @@ type IssueTableColumnKey =
 const ISSUE_COL_WIDTHS_STORAGE_KEY = 'era_issue_log_column_widths_v3';
 
 const DEFAULT_ISSUE_COL_WIDTHS: Record<IssueTableColumnKey, number> = {
-  priority: 150,
-  issue: 420,
-  status: 210,
-  departments: 340,
-  actions: 110,
+  priority: 148,
+  issue: 360,
+  status: 190,
+  departments: 290,
+  actions: 118,
 };
 
 const MIN_ISSUE_COL_WIDTHS: Record<IssueTableColumnKey, number> = {
-  priority: 110,
-  issue: 220,
-  status: 140,
-  departments: 200,
-  actions: 90,
+  priority: 120,
+  issue: 180,
+  status: 135,
+  departments: 180,
+  actions: 102,
 };
 
 const MAX_ISSUE_COL_WIDTH = 900;
@@ -675,10 +675,33 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   const startColumnResize = (e: React.PointerEvent<HTMLDivElement>, colKey: IssueTableColumnKey) => {
     e.preventDefault();
     e.stopPropagation();
+    const thEl = e.currentTarget.closest('th');
+    const rowEl = thEl?.parentElement;
+    let initialWidth = columnWidths[colKey];
+
+    if (!hasCustomColumnWidths && rowEl) {
+      const colOrder: IssueTableColumnKey[] = ['priority', 'issue', 'status', 'departments', 'actions'];
+      const measured: Record<IssueTableColumnKey, number> = { ...columnWidths };
+      colOrder.forEach((key, idx) => {
+        const cell = rowEl.children[idx] as HTMLElement | undefined;
+        if (cell) {
+          const w = Math.round(cell.getBoundingClientRect().width);
+          if (w > 0) {
+            measured[key] = Math.min(MAX_ISSUE_COL_WIDTH, Math.max(MIN_ISSUE_COL_WIDTHS[key], w));
+          }
+        }
+      });
+      initialWidth = measured[colKey];
+      setColumnWidths(measured);
+    } else if (thEl) {
+      const w = Math.round(thEl.getBoundingClientRect().width);
+      if (w > 0) initialWidth = w;
+    }
+
     resizeDragRef.current = {
       colKey,
       startX: e.clientX,
-      startWidth: columnWidths[colKey],
+      startWidth: initialWidth,
       didDrag: false,
     };
     setResizingColKey(colKey);
@@ -3395,7 +3418,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     curY += 14;
 
     filteredIssues.forEach((issue) => {
-      if (!issue.currentBottleneck && issue.transfers.length === 0) return;
+      if (!issue.currentBottleneck && (issue.transfers?.length || 0) === 0) return;
 
       const bTitleLines = doc.splitTextToSize(`[${issue.issueCode}] ${issue.title}`, contentWidth - 16);
       const btext = issue.currentBottleneck ? `Bottleneck: ${issue.currentBottleneck}` : `Latest Stage: ${issue.currentStage}`;
@@ -3633,7 +3656,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
           if (suppressSortClickRef.current) return;
           handleSortToggle(columnKey);
         }}
-        className={`relative px-4 py-3.5 pr-5 cursor-pointer select-none transition-colors hover:bg-slate-200/70 dark:hover:bg-slate-800/80 ${
+        className={`relative px-3 py-3.5 pr-4 cursor-pointer select-none transition-colors hover:bg-slate-200/70 dark:hover:bg-slate-800/80 ${
           isSorted ? 'bg-blue-100/70 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300' : ''
         } ${isResizing ? 'bg-blue-50/80 dark:bg-blue-950/60' : ''} ${className}`}
         title={`Click to sort by ${label} (${isSorted ? (sortDirection === 'asc' ? 'Ascending' : 'Descending') : 'Sort'}). Drag right edge to resize column or double-click edge to reset.`}
@@ -3675,13 +3698,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   const activeIssuesCount = issuesList.filter(item => !isResolvedStatus(item.currentStatus)).length;
   const resolvedIssuesList = issuesList.filter(item => isResolvedStatus(item.currentStatus) || Boolean(item.lessonsLearned && item.lessonsLearned.trim().length > 0));
   const overduePendingCount = issuesList.filter(item => isOverduePending(item, pendingDaysThreshold)).length;
-
-  const activeByPriority = {
-    Critical: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'Critical').length,
-    High: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'High').length,
-    Medium: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'Medium').length,
-    Low: issuesList.filter(i => !isResolvedStatus(i.currentStatus) && i.priority === 'Low').length,
-  };
 
   const getPriorityBadgeClass = (p: string) => {
     switch (p) {
@@ -3838,73 +3854,6 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             <span>Log Issue</span>
           </button>
         </div>
-      </div>
-
-      {/* Clickable Priority Tracker Strip — Click any priority to filter immediately */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            setPriorityFilter('All');
-            setStatusFilter('Active');
-          }}
-          className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
-            priorityFilter === 'All' && statusFilter === 'Active'
-              ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
-              : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
-          }`}
-        >
-          <span className={`text-xs font-medium block ${priorityFilter === 'All' && statusFilter === 'Active' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-500 dark:text-slate-400'}`}>
-            Active Issues
-          </span>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-bold font-mono tabular-nums">{activeIssuesCount}</span>
-            <span className={`text-[11px] tabular-nums ${priorityFilter === 'All' && statusFilter === 'Active' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-500 dark:text-slate-400'}`}>
-              {overduePendingCount > 0 ? `${overduePendingCount} overdue` : `${resolvedIssuesList.length} resolved`}
-            </span>
-          </div>
-        </button>
-
-        {([
-          { level: 'Critical', label: 'Critical Priority', desc: 'Immediate action', activeRing: 'border-rose-600 bg-rose-50/80 dark:bg-rose-950/40', text: 'text-rose-700 dark:text-rose-300', dot: 'bg-rose-600', icon: AlertOctagon },
-          { level: 'High', label: 'High Priority', desc: 'Urgent review', activeRing: 'border-orange-500 bg-orange-50/80 dark:bg-orange-950/40', text: 'text-orange-700 dark:text-orange-300', dot: 'bg-orange-500', icon: ArrowUp },
-          { level: 'Medium', label: 'Medium Priority', desc: 'Standard queue', activeRing: 'border-amber-500 bg-amber-50/80 dark:bg-amber-950/40', text: 'text-amber-700 dark:text-amber-300', dot: 'bg-amber-500', icon: Activity },
-          { level: 'Low', label: 'Low Priority', desc: 'Routine tracking', activeRing: 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/40', text: 'text-emerald-700 dark:text-emerald-300', dot: 'bg-emerald-500', icon: ArrowDown },
-        ] as const).map(({ level, label, desc, activeRing, text, dot, icon: Icon }) => {
-          const activeCount = activeByPriority[level];
-          const totalCount = issuesList.filter(i => i.priority === level).length;
-          const isSelected = priorityFilter === level;
-
-          return (
-            <button
-              key={`prio-card-${level}`}
-              type="button"
-              onClick={() => setPriorityFilter(prev => (prev === level ? 'All' : level))}
-              className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
-                isSelected
-                  ? activeRing
-                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
-              }`}
-              title={`Filter by ${level} priority`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className={`text-xs font-semibold flex items-center gap-1.5 ${text}`}>
-                  <span className={`w-2 h-2 rounded-full ${dot} shrink-0`} />
-                  {label}
-                </span>
-                <Icon className={`w-3.5 h-3.5 ${text} opacity-80 shrink-0`} />
-              </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {activeCount}
-                </span>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {totalCount} total · {desc}
-                </span>
-              </div>
-            </button>
-          );
-        })}
       </div>
 
       {/* Main Issue Workspace Container */}
@@ -4141,17 +4090,17 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
         </div>
 
         {/* Clean, Well-Proportioned, User-Adjustable Issue Table */}
-        <div className="overflow-x-auto max-h-[680px] overflow-y-auto">
+        <div className="overflow-x-auto max-h-[680px] min-h-[240px] overflow-y-auto">
           <table
-            style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
-            className="table-fixed text-left border-collapse text-xs"
+            style={hasCustomColumnWidths ? { width: `${totalTableWidth}px`, minWidth: '100%' } : undefined}
+            className="w-full table-fixed text-left border-collapse text-xs"
           >
             <colgroup>
-              <col style={{ width: `${columnWidths.priority}px` }} />
-              <col style={{ width: `${columnWidths.issue}px` }} />
-              <col style={{ width: `${columnWidths.status}px` }} />
-              <col style={{ width: `${columnWidths.departments}px` }} />
-              <col style={{ width: `${columnWidths.actions}px` }} />
+              <col style={{ width: hasCustomColumnWidths ? `${columnWidths.priority}px` : '14%' }} />
+              <col style={{ width: hasCustomColumnWidths ? `${columnWidths.issue}px` : '32%' }} />
+              <col style={{ width: hasCustomColumnWidths ? `${columnWidths.status}px` : '17%' }} />
+              <col style={{ width: hasCustomColumnWidths ? `${columnWidths.departments}px` : '26%' }} />
+              <col style={{ width: hasCustomColumnWidths ? `${columnWidths.actions}px` : '11%' }} />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">
               <tr>
@@ -4160,7 +4109,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                 {renderSortableHeader('Status', 'currentStatus', 'status')}
                 {renderSortableHeader('Transferred Departments & Days', 'submittedBy', 'departments')}
                 <th
-                  className={`relative px-4 py-3.5 pr-5 text-right font-semibold text-[11px] uppercase tracking-wider select-none ${
+                  className={`relative px-3 py-3.5 pr-4 text-right font-semibold text-[11px] uppercase tracking-wider select-none ${
                     resizingColKey === 'actions' ? 'bg-blue-50/80 dark:bg-blue-950/60' : ''
                   }`}
                   title="Drag right edge to resize Actions column or double-click edge to reset"
@@ -4190,7 +4139,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
               {filteredIssues.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-10 text-center">
+                  <td colSpan={5} className="p-10 text-center">
                     <div className="max-w-sm mx-auto space-y-2">
                       <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                         {issuesList.length === 0 ? 'No issues logged yet' : 'No matching issues found'}
@@ -4223,10 +4172,11 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                 </tr>
               ) : (
                 filteredIssues.map((item, itemIdx) => {
+                  const transfersList = item.transfers || [];
                   const isSelected = item.id === selectedIssue?.id && showDetailDrawer;
                   const overdue = isOverduePending(item, pendingDaysThreshold);
                   const turnaroundInfo = getIssueTurnaroundInfo(item);
-                  const lastTransfer = item.transfers.length > 0 ? item.transfers[item.transfers.length - 1] : null;
+                  const lastTransfer = transfersList.length > 0 ? transfersList[transfersList.length - 1] : null;
                   const currentOwner = lastTransfer ? lastTransfer.transferredTo : (item.submittedTo || 'Unassigned');
 
                   return (
@@ -4244,14 +4194,14 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       }`}
                     >
                       {/* Inline Editable Priority */}
-                      <td className="px-4 py-3.5 align-top min-w-0" onClick={(e) => e.stopPropagation()}>
-                        <div className={`inline-flex max-w-full items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${getPriorityBadgeClass(item.priority)}`}>
+                      <td className="px-3 py-3.5 align-top min-w-0" onClick={(e) => e.stopPropagation()}>
+                        <div className={`inline-flex max-w-full items-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs font-semibold ${getPriorityBadgeClass(item.priority)}`}>
                           <span className={`w-2 h-2 rounded-full shrink-0 ${getPriorityDotClass(item.priority)}`} />
                           <select
                             value={item.priority}
                             onChange={(e) => handleQuickPriorityChange(item.id, e.target.value as IssueLogItem['priority'])}
                             aria-label={`Change priority for ${item.issueCode}`}
-                            className="bg-transparent outline-none cursor-pointer font-semibold pr-1 min-w-0 max-w-full truncate"
+                            className="bg-transparent outline-none cursor-pointer font-semibold pr-0.5 min-w-0 max-w-full truncate"
                           >
                             <option value="Critical" className="text-slate-900 bg-white">Critical</option>
                             <option value="High" className="text-slate-900 bg-white">High</option>
@@ -4262,13 +4212,13 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       </td>
 
                       {/* Issue Title, Description & Quiet Metadata */}
-                      <td className="px-4 py-3.5 align-top">
-                        <div className="space-y-1.5">
-                          <div className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 leading-snug">
+                      <td className="px-3 py-3.5 align-top min-w-0 overflow-hidden">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 leading-snug break-words">
                             {item.title}
                           </div>
                           {(item.initialDescription || item.latestProgressSummary) && (
-                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2 break-words">
                               {item.initialDescription || item.latestProgressSummary}
                             </p>
                           )}
@@ -4279,7 +4229,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                             {item.clauseReference && (
                               <>
                                 <span aria-hidden="true">&middot;</span>
-                                <span className="truncate max-w-[180px]" title={item.clauseReference}>{item.clauseReference}</span>
+                                <span className="truncate max-w-full" title={item.clauseReference}>{item.clauseReference}</span>
                               </>
                             )}
                           </div>
@@ -4287,13 +4237,13 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       </td>
 
                       {/* Inline Editable Status */}
-                      <td className="px-4 py-3.5 align-top" onClick={(e) => e.stopPropagation()}>
-                        <div className="space-y-1.5">
+                      <td className="px-3 py-3.5 align-top min-w-0" onClick={(e) => e.stopPropagation()}>
+                        <div className="space-y-1.5 min-w-0">
                           <select
                             value={item.currentStatus}
                             onChange={(e) => handleQuickStatusChange(item.id, e.target.value as IssueLogItem['currentStatus'])}
                             aria-label={`Change status for ${item.issueCode}`}
-                            className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer ${getStatusBadgeClass(item.currentStatus)}`}
+                            className={`w-full min-w-0 px-2 py-1.5 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer truncate ${getStatusBadgeClass(item.currentStatus)}`}
                           >
                             <option value="Submitted / Under Review" className="text-slate-900 bg-white">Submitted / Under Review</option>
                             <option value="In Progress / Evaluation" className="text-slate-900 bg-white">In Progress / Evaluation</option>
@@ -4310,22 +4260,22 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       </td>
 
                       {/* Transferred Departments & Days */}
-                      <td className="px-4 py-3.5 align-top">
+                      <td className="px-3 py-3.5 align-top min-w-0 overflow-hidden">
                         {(() => {
                           const deptRecs = getDepartmentTimeRecords(item);
                           return (
-                            <div className="space-y-1.5">
+                            <div className="space-y-1.5 min-w-0">
                               {deptRecs.map((rec, dIdx) => {
                                 const isCurrentStep = dIdx === deptRecs.length - 1;
                                 return (
                                   <div
                                     key={`row-dept-${item.id}-${dIdx}`}
-                                    className={`flex items-start justify-between gap-2.5 text-[11px] ${
+                                    className={`flex items-start justify-between gap-2 text-[11px] min-w-0 ${
                                       dIdx < deptRecs.length - 1 ? 'pb-1.5 border-b border-slate-100 dark:border-slate-700/60' : ''
                                     }`}
                                   >
                                     <span
-                                      className={`leading-snug ${
+                                      className={`leading-snug min-w-0 break-words ${
                                         isCurrentStep
                                           ? 'font-semibold text-slate-900 dark:text-slate-100'
                                           : 'text-slate-600 dark:text-slate-300'
@@ -4351,9 +4301,9 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                                   </div>
                                 );
                               })}
-                              {item.transfers.length > 0 && (
-                                <div className="text-[10.5px] text-slate-400 dark:text-slate-400 font-mono tabular-nums pt-0.5">
-                                  {item.transfers.length} transfer{item.transfers.length > 1 ? 's' : ''} &middot; Current: {currentOwner}
+                              {transfersList.length > 0 && (
+                                <div className="text-[10.5px] text-slate-400 dark:text-slate-400 font-mono tabular-nums pt-0.5 break-words">
+                                  {transfersList.length} transfer{transfersList.length > 1 ? 's' : ''} &middot; Current: {currentOwner}
                                 </div>
                               )}
                             </div>
@@ -4361,30 +4311,8 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                         })()}
                       </td>
 
-                      {/* Exposure (Tabular Numerals) */}
-                      <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums">
-                        {(item.financialImpactEtb || 0) > 0 || (item.timeImpactDays || 0) > 0 ? (
-                          <div className="space-y-1">
-                            {(item.financialImpactEtb || 0) > 0 && (
-                              <div className="font-semibold text-slate-800 dark:text-slate-200">
-                                {formatAccounting(item.financialImpactEtb || 0, 'ETB')}
-                              </div>
-                            )}
-                            {(item.timeImpactDays || 0) > 0 && (
-                              <div className="text-[11px] text-amber-700 dark:text-amber-400">
-                                {item.timeImpactDays}d EOT
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">&mdash;</span>
-                        )}
-                      </td>
-
-
-
                       {/* Row Actions */}
-                      <td className="px-4 py-3.5 align-top text-right" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-3 py-3.5 align-top text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center justify-end gap-1 relative">
                           <button
                             type="button"
@@ -4612,7 +4540,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                 <div className="flex items-center gap-4 border-t border-slate-100 dark:border-slate-700 pt-2.5 text-xs overflow-x-auto no-print">
                   {[
                     { id: 'overview', label: 'Overview' },
-                    { id: 'transfers', label: `Transfers (${selectedIssue.transfers.length})` },
+                    { id: 'transfers', label: `Transfers (${selectedIssue.transfers?.length || 0})` },
                     { id: 'history', label: `History (${selectedIssue.history?.length || 0})` },
                     { id: 'lessons', label: 'Lessons Learned' },
                   ].map((tab) => (
@@ -4641,7 +4569,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                       <div>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Assigned To</span>
                         <span className="font-semibold text-slate-900 dark:text-white block mt-0.5">
-                          {selectedIssue.transfers.length > 0
+                          {(selectedIssue.transfers?.length || 0) > 0
                             ? selectedIssue.transfers[selectedIssue.transfers.length - 1].transferredTo
                             : selectedIssue.submittedTo}
                         </span>
@@ -4778,7 +4706,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-700">
                       <span className="font-semibold text-slate-700 dark:text-slate-200">
-                        Department Handovers ({selectedIssue.transfers.length})
+                        Department Handovers ({selectedIssue.transfers?.length || 0})
                       </span>
                       <button
                         type="button"
@@ -4788,12 +4716,12 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                         <Plus className="w-3.5 h-3.5" /> Record Transfer
                       </button>
                     </div>
-                    {selectedIssue.transfers.length === 0 ? (
+                    {(selectedIssue.transfers?.length || 0) === 0 ? (
                       <p className="text-slate-500 dark:text-slate-400 py-6 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
                         No team handovers recorded yet. Currently with {selectedIssue.submittedTo}.
                       </p>
                     ) : (
-                      selectedIssue.transfers.map((tr, idx) => (
+                      (selectedIssue.transfers || []).map((tr, idx) => (
                         <div key={`drawer-tr-${tr.id || idx}`} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5">
                           <div className="flex items-center justify-between gap-2 font-semibold text-slate-900 dark:text-white">
                             <span>{tr.transferredFrom} &rarr; {tr.transferredTo}</span>
@@ -8036,7 +7964,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
                         <span className="font-extrabold text-purple-600 dark:text-purple-400 text-sm block mt-0.5">
                           {deptRecords.length} Department Stage{deptRecords.length > 1 ? 's' : ''}
                         </span>
-                        <span className="text-[10px] text-slate-400 block">{auditIssue.transfers.length} Transfers</span>
+                        <span className="text-[10px] text-slate-400 block">{auditIssue.transfers?.length || 0} Transfers</span>
                       </div>
 
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-indigo-100 dark:border-indigo-900/50">
