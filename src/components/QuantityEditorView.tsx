@@ -221,6 +221,12 @@ export default function QuantityEditorView({ project, onUpdateQuantities, onUpda
                 <th className="p-3 w-32 text-right">Program Scheduled Plan</th>
                 <th className="p-3 w-32 text-right">To-Date Contractor Executed</th>
                 <th className="p-3 w-28 text-center">% Plan Conformance</th>
+                <th
+                  className="p-3 w-32 text-center"
+                  title="Percentage of Design Drawings Quantity Executed (To-Date Executed ÷ Design Drawings Qty × 100)"
+                >
+                  % Design Qty Executed
+                </th>
                 <th className="p-3 w-12 text-center">Del</th>
               </tr>
             </thead>
@@ -237,6 +243,18 @@ export default function QuantityEditorView({ project, onUpdateQuantities, onUpda
                   pctColor = 'text-amber-500 font-bold';
                 } else {
                   pctColor = 'text-rose-500 font-bold';
+                }
+
+                const designPct = q.design > 0 ? (q.exec / q.design) * 100 : 0;
+                let designPctColor = 'text-slate-400 font-semibold';
+                if (q.design > 0) {
+                  if (designPct >= 95) {
+                    designPctColor = 'text-emerald-600 dark:text-emerald-400 font-black';
+                  } else if (designPct >= 50) {
+                    designPctColor = 'text-blue-600 dark:text-blue-400 font-bold';
+                  } else {
+                    designPctColor = 'text-slate-600 dark:text-slate-300 font-bold';
+                  }
                 }
 
                 return (
@@ -295,6 +313,12 @@ export default function QuantityEditorView({ project, onUpdateQuantities, onUpda
                     </td>
                     <td className={`p-3 text-center font-mono ${pctColor}`}>
                       {planPct.toFixed(2)}%
+                    </td>
+                    <td
+                      className={`p-3 text-center font-mono ${designPctColor}`}
+                      title={q.design > 0 ? `${formatMoney(q.exec)} / ${formatMoney(q.design)} (${designPct.toFixed(2)}%)` : 'No Design Qty specified'}
+                    >
+                      {designPct.toFixed(2)}%
                     </td>
                     <td className="p-3 text-center animate-pulse">
                       <button
