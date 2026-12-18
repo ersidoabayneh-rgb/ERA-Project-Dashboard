@@ -4,6 +4,8 @@ import {
   DailySiteLogEntry,
   DailyActivityLaborItem,
   DailyEquipmentFleetItem,
+  DailyIdleEquipmentRecord,
+  DailySafetyIncidentRecord,
   DailyMaterialItem,
   DailyProductionItem,
   DailyTomorrowPlanItem,
@@ -12,6 +14,34 @@ import {
 } from '../types';
 import { MONTH_NAMES, parseMonthKey } from './monthlySync';
 import { safeDispatchCustomEvent } from './storage';
+
+export const SAFETY_INCIDENT_TYPES: Array<DailySafetyIncidentRecord['incidentType']> = [
+  'Near Miss',
+  'First Aid Case',
+  'Medical Treatment Injury',
+  'Lost Time Injury (LTI)',
+  'Traffic / Public Safety Incident',
+  'Equipment / Property Damage',
+  'Environmental / Spill Incident',
+  'Fatality'
+];
+
+export const SAFETY_INCIDENT_SEVERITIES: Array<DailySafetyIncidentRecord['severity']> = [
+  'Low',
+  'Moderate',
+  'High',
+  'Critical'
+];
+
+export const IDLE_EQUIPMENT_CATEGORIES: Array<DailyIdleEquipmentRecord['idleCategory']> = [
+  'Standby (No Front / Waiting)',
+  'Mechanical Breakdown',
+  'Preventive Maintenance',
+  'Operator Unavailable',
+  'Fuel / Spare Parts Shortage',
+  'Weather / Site Flooded',
+  'ROW / Obstruction Halt'
+];
 
 export const DEFAULT_LABOR_CATEGORIES: Array<DailyActivityLaborItem['category']> = [
   'Project Manager / Engineers',
@@ -90,6 +120,15 @@ export interface NormalizedDailyDayRecord {
   breakdownEquipment: number;
   totalEquipmentUnits: number;
   totalEquipmentHours: number;
+  idleEquipmentList: DailyIdleEquipmentRecord[];
+  idleEquipmentCount: number;
+  totalIdleEquipmentHours: number;
+  safetyIncidents: DailySafetyIncidentRecord[];
+  safetyIncidentCount: number;
+  toolboxTalkConducted: boolean;
+  toolboxTalkTopic: string;
+  toolboxAttendees: number;
+  safetyChecklistNote: string;
   materialsList: DailyMaterialItem[];
   totalMaterialReceived: number;
   totalMaterialUsed: number;
@@ -228,7 +267,7 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
       if (['3.1', '3.2', '4', '5'].includes(a.activityType)) {
         executedM3 += Number(a.metricM3) || Number(a.metricKm) || 0;
       } else if (['14', '14.1', '14.2', '15', '16', '17'].includes(a.activityType)) {
-        executedStructures += Number(a.quantityExecuted) || Number(a.metricKm) || 0;
+        executedStructures += Number(a.quantityExecuted ?? a.metricKm ?? 0) || 0;
       } else if (['1', '2', '6', '7', '8', '9', '10', '11', '12'].includes(a.activityType)) {
         const kmVal = Number(a.metricKm) || (a.metricM ? Number(a.metricM) / 1000 : 0);
         executedKm += kmVal;
@@ -258,6 +297,20 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
       : (typeof rawDailyKm === 'string' && rawDailyKm.trim() !== '' ? Number(rawDailyKm) : NaN);
     const dailyKmAccomplishment = !isNaN(parsedDailyKm) && parsedDailyKm >= 0 ? Number(parsedDailyKm.toFixed(3)) : undefined;
 
+    const idleEquipmentList: DailyIdleEquipmentRecord[] = Array.isArray(log?.idleEquipmentList)
+      ? log!.idleEquipmentList!
+      : [];
+    const idleEquipmentCount = idleEquipmentList.length > 0
+      ? idleEquipmentList.reduce((sum, eq) => sum + (Number(eq.quantity) || 1), 0)
+      : standbyEquipment + breakdownEquipment;
+    const totalIdleEquipmentHours = idleEquipmentList.reduce(
+      (sum, eq) => sum + ((Number(eq.idleHours) || 0) * Math.max(1, Number(eq.quantity) || 1)),
+      0
+    );
+    const safetyIncidents: DailySafetyIncidentRecord[] = Array.isArray(log?.safetyIncidents)
+      ? log!.safetyIncidents!
+      : [];
+
     records.push({
       date,
       monthKey: getMonthKeyFromIsoDate(date),
@@ -277,6 +330,15 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
       breakdownEquipment,
       totalEquipmentUnits,
       totalEquipmentHours,
+      idleEquipmentList,
+      idleEquipmentCount,
+      totalIdleEquipmentHours: Number(totalIdleEquipmentHours.toFixed(1)),
+      safetyIncidents,
+      safetyIncidentCount: safetyIncidents.length,
+      toolboxTalkConducted: Boolean(log?.toolboxTalkConducted),
+      toolboxTalkTopic: log?.toolboxTalkTopic || '',
+      toolboxAttendees: Number(log?.toolboxAttendees) || 0,
+      safetyChecklistNote: log?.safetyChecklistNote || '',
       materialsList,
       totalMaterialReceived,
       totalMaterialUsed,

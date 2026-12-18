@@ -3067,7 +3067,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   // Structured PDF Export for Master Issue Registry Report
   const handleExportFullRegistryPdf = () => {
     const doc = new jsPDF({
-      orientation: 'portrait',
+      orientation: 'landscape',
       unit: 'pt',
       format: 'a4'
     });
@@ -3138,46 +3138,59 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     const totalDays = filteredIssues.reduce((acc, curr) => acc + (curr.timeImpactDays || 0), 0);
     const activeCount = filteredIssues.filter(i => !i.currentStatus.includes('Resolved') && !i.currentStatus.includes('Rejected')).length;
     const transferredCount = filteredIssues.filter(i => i.currentStatus.includes('Transferred') || i.currentStatus.includes('Escalated')).length;
+    const totalDaysConsumedAll = filteredIssues.reduce((acc, curr) => {
+      const info = getIssueTurnaroundInfo(curr);
+      return acc + (Number.isFinite(info.turnaroundDays) ? info.turnaroundDays : 0);
+    }, 0);
+    const avgDaysConsumed = filteredIssues.length > 0 ? Math.round(totalDaysConsumedAll / filteredIssues.length) : 0;
 
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(margin, curY, contentWidth, 42, 4, 4, 'DF');
+    doc.roundedRect(margin, curY, contentWidth, 44, 4, 4, 'DF');
 
-    const kpiWidth = contentWidth / 4;
+    const kpiWidth = contentWidth / 5;
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
     doc.setTextColor(148, 163, 184);
     doc.text("TOTAL LOGGED ISSUES", margin + 10, curY + 13);
-    doc.setFontSize(11);
+    doc.setFontSize(10.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${filteredIssues.length} Items`, margin + 10, curY + 28);
+    doc.text(`${filteredIssues.length} Items`, margin + 10, curY + 29);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
     doc.setTextColor(148, 163, 184);
     doc.text("ACTIVE / ESCALATED", margin + kpiWidth + 10, curY + 13);
-    doc.setFontSize(10);
+    doc.setFontSize(9.5);
     doc.setTextColor(147, 51, 234);
-    doc.text(`${activeCount} Active (${transferredCount} Escalated)`, margin + kpiWidth + 10, curY + 28);
+    doc.text(`${activeCount} Active (${transferredCount} Escalated)`, margin + kpiWidth + 10, curY + 29, { maxWidth: kpiWidth - 16 });
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
     doc.setTextColor(148, 163, 184);
-    doc.text("TOTAL FINANCIAL EXPOSURE", margin + (kpiWidth * 2) + 10, curY + 13);
-    doc.setFontSize(10);
+    doc.text("AVG / TOTAL DAYS CONSUMED", margin + (kpiWidth * 2) + 10, curY + 13);
+    doc.setFontSize(9.5);
+    doc.setTextColor(37, 99, 235);
+    doc.text(`${avgDaysConsumed} d Avg (${totalDaysConsumedAll} d Total)`, margin + (kpiWidth * 2) + 10, curY + 29, { maxWidth: kpiWidth - 16 });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text("TOTAL FINANCIAL EXPOSURE", margin + (kpiWidth * 3) + 10, curY + 13);
+    doc.setFontSize(9.5);
     doc.setTextColor(225, 29, 72);
-    doc.text(formatAccounting(totalFinancial, 'ETB'), margin + (kpiWidth * 2) + 10, curY + 28);
+    doc.text(formatAccounting(totalFinancial, 'ETB'), margin + (kpiWidth * 3) + 10, curY + 29, { maxWidth: kpiWidth - 16 });
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
     doc.setTextColor(148, 163, 184);
-    doc.text("TOTAL TIME IMPACT (EOT)", margin + (kpiWidth * 3) + 10, curY + 13);
-    doc.setFontSize(11);
+    doc.text("TOTAL TIME IMPACT (EOT)", margin + (kpiWidth * 4) + 10, curY + 13);
+    doc.setFontSize(10.5);
     doc.setTextColor(217, 119, 6);
-    doc.text(`${totalDays} Days`, margin + (kpiWidth * 3) + 10, curY + 28);
+    doc.text(`${totalDays} Days`, margin + (kpiWidth * 4) + 10, curY + 29);
 
-    curY += 54;
+    curY += 56;
 
     // Issue Table
     doc.setFont('helvetica', 'bold');
@@ -3186,68 +3199,141 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     doc.text("Comprehensive Issue Log Registry Table", margin, curY);
     curY += 12;
 
+    const fixedColsWidth = 66 + 174 + 64 + 184 + 72 + 82 + 42;
     const tableCols = [
-      { title: "Code", width: 68 },
-      { title: "Category & Description", width: 192 },
-      { title: "Clause", width: 65 },
-      { title: "Financial (ETB)", width: 75 },
-      { title: "EOT", width: 38 },
-      { title: "Priority / Status", width: 85 }
+      { title: "Code", width: 66 },
+      { title: "Category & Description", width: 174 },
+      { title: "Clause", width: 64 },
+      { title: "Departments Involved (Days)", width: 184 },
+      { title: "Days Consumed", width: 72 },
+      { title: "Financial (ETB)", width: 82 },
+      { title: "EOT", width: 42 },
+      { title: "Priority / Status", width: contentWidth - fixedColsWidth }
     ];
 
     const drawTableHeader = () => {
-      doc.setFillColor(30, 41, 59);
-      doc.rect(margin, curY, contentWidth, 18, 'F');
-
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7);
+      const headerWrapped = tableCols.map(col => doc.splitTextToSize(col.title, col.width - 8) as string[]);
+      const maxHeaderLines = Math.max(...headerWrapped.map(lines => lines.length));
+      const headerHeight = Math.max(20, (maxHeaderLines * 8.5) + 8);
+
+      doc.setFillColor(30, 41, 59);
+      doc.rect(margin, curY, contentWidth, headerHeight, 'F');
+
       doc.setTextColor(255, 255, 255);
 
       let tx = margin;
       tableCols.forEach((col, cIdx) => {
-        doc.text(col.title, tx + 4, curY + 12);
+        const lines = headerWrapped[cIdx];
+        const totalTextH = lines.length * 8.5;
+        const startY = curY + ((headerHeight - totalTextH) / 2) + 6.5;
+        lines.forEach((line, li) => {
+          doc.text(line, tx + 4, startY + (li * 8.5));
+        });
         tx += col.width;
         if (cIdx < tableCols.length - 1) {
           doc.setDrawColor(71, 85, 105);
           doc.setLineWidth(0.5);
-          doc.line(tx, curY, tx, curY + 18);
+          doc.line(tx, curY, tx, curY + headerHeight);
         }
       });
 
       doc.setDrawColor(30, 41, 59);
-      doc.rect(margin, curY, contentWidth, 18, 'S');
+      doc.rect(margin, curY, contentWidth, headerHeight, 'S');
 
-      curY += 18;
+      curY += headerHeight;
     };
 
     drawTableHeader();
 
     filteredIssues.forEach((issue, idx) => {
-      // Wrap all text fields strictly to column boundaries with padding
-      const codeLines = doc.splitTextToSize(issue.issueCode || '-', tableCols[0].width - 8);
-      const titleLines = doc.splitTextToSize(issue.title || 'Untitled Issue', tableCols[1].width - 8);
-      const catLines = doc.splitTextToSize(`[${issue.category || 'General'}]`, tableCols[1].width - 8);
-      
+      const turnaroundInfo = getIssueTurnaroundInfo(issue);
+      const totalDaysConsumed = Number.isFinite(turnaroundInfo.turnaroundDays) ? turnaroundInfo.turnaroundDays : 0;
+      const deptRecords = getDepartmentTimeRecords(issue);
+
+      // Wrap all text fields strictly using the exact rendering font & fontSize per column
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      const codeLines = doc.splitTextToSize(issue.issueCode || '-', tableCols[0].width - 8) as string[];
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      const titleLines = doc.splitTextToSize(issue.title || 'Untitled Issue', tableCols[1].width - 8) as string[];
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6);
+      const catLines = doc.splitTextToSize(`[${issue.category || 'General'}]`, tableCols[1].width - 8) as string[];
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
       const clauseText = issue.clauseReference && issue.clauseReference.trim() ? issue.clauseReference : 'N/A';
-      const clauseLines = doc.splitTextToSize(clauseText, tableCols[2].width - 8);
+      const clauseLines = doc.splitTextToSize(clauseText, tableCols[2].width - 8) as string[];
 
+      // Col 3: Departments & Days Spent per Department
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      const fallbackDept = issue.submittedTo || 'Initial Reviewing Authority';
+      const deptEntries: { lines: string[]; isActive: boolean; isClosed: boolean }[] =
+        deptRecords.length > 0
+          ? deptRecords.map((rec, dIdx) => {
+              const prefix = deptRecords.length > 1 ? `${dIdx + 1}. ` : '';
+              const statusTag = rec.status === 'Resolved / Closed' ? 'Closed' : rec.status;
+              const entryStr = `${prefix}${rec.department}: ${rec.daysTaken} d (${statusTag})`;
+              return {
+                lines: doc.splitTextToSize(entryStr, tableCols[3].width - 8) as string[],
+                isActive: rec.status === 'Active',
+                isClosed: rec.status === 'Resolved / Closed'
+              };
+            })
+          : [
+              {
+                lines: doc.splitTextToSize(`${fallbackDept}: ${totalDaysConsumed} d`, tableCols[3].width - 8) as string[],
+                isActive: !turnaroundInfo.isResolved,
+                isClosed: turnaroundInfo.isResolved
+              }
+            ];
+
+      // Col 4: Total Days Consumed & Status Sub-label
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      const daysMainText = `${totalDaysConsumed} ${totalDaysConsumed === 1 ? 'Day' : 'Days'}`;
+      const daysMainLines = doc.splitTextToSize(daysMainText, tableCols[4].width - 8) as string[];
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.8);
+      const daysSubText = turnaroundInfo.isResolved
+        ? `Resolved${turnaroundInfo.resolvedDate ? ` (${turnaroundInfo.resolvedDate})` : ''}`
+        : `Active${issue.submittedDate ? ` since ${issue.submittedDate}` : ''}`;
+      const daysSubLines = doc.splitTextToSize(daysSubText, tableCols[4].width - 8) as string[];
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
       const finText = formatAccounting(issue.financialImpactEtb || 0, '');
-      const finLines = doc.splitTextToSize(finText, tableCols[3].width - 8);
+      const finLines = doc.splitTextToSize(finText, tableCols[5].width - 8) as string[];
 
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
       const timeText = issue.timeImpactDays ? `${issue.timeImpactDays} d` : '0 d';
-      const timeLines = doc.splitTextToSize(timeText, tableCols[4].width - 6);
+      const timeLines = doc.splitTextToSize(timeText, tableCols[6].width - 6) as string[];
 
-      const priorityLines = doc.splitTextToSize(issue.priority || 'Normal', tableCols[5].width - 8);
-      const statusLines = doc.splitTextToSize(issue.currentStatus || 'Open', tableCols[5].width - 8);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      const priorityLines = doc.splitTextToSize(issue.priority || 'Normal', tableCols[7].width - 8) as string[];
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6);
+      const statusLines = doc.splitTextToSize(issue.currentStatus || 'Open', tableCols[7].width - 8) as string[];
 
       // Compute dynamic row height so wording never overflows or cuts off
       const col0H = codeLines.length * 8.5;
       const col1H = (titleLines.length * 8.5) + (catLines.length * 7.5) + 3;
       const col2H = clauseLines.length * 8;
-      const col3H = finLines.length * 8.5;
-      const col4H = timeLines.length * 8.5;
-      const col5H = (priorityLines.length * 8) + (statusLines.length * 7.5) + 3;
-      const maxContentH = Math.max(col0H, col1H, col2H, col3H, col4H, col5H);
+      const col3H = deptEntries.reduce((sum, entry, eIdx) => {
+        return sum + (entry.lines.length * 8) + (eIdx < deptEntries.length - 1 ? 2 : 0);
+      }, 0);
+      const col4H = (daysMainLines.length * 9) + (daysSubLines.length * 7) + 2;
+      const col5H = finLines.length * 8.5;
+      const col6H = timeLines.length * 8.5;
+      const col7H = (priorityLines.length * 8) + (statusLines.length * 7.5) + 3;
+      const maxContentH = Math.max(col0H, col1H, col2H, col3H, col4H, col5H, col6H, col7H);
       const rowHeight = Math.max(26, maxContentH + 10);
 
       // Page break check with table header continuation
@@ -3310,25 +3396,70 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
       });
       rx += tableCols[2].width;
 
-      // Col 3: Financial Impact (wrapped)
+      // Col 3: Departments Involved & Days in Each Department (wrapped)
+      let deptY = curY + 10;
+      deptEntries.forEach((entry, eIdx) => {
+        doc.setFont('helvetica', entry.isActive ? 'bold' : 'normal');
+        doc.setFontSize(6.5);
+        if (entry.isActive) {
+          doc.setTextColor(37, 99, 235);
+        } else if (entry.isClosed) {
+          doc.setTextColor(5, 150, 105);
+        } else {
+          doc.setTextColor(51, 65, 85);
+        }
+        entry.lines.forEach((line: string) => {
+          doc.text(line, rx + 4, deptY);
+          deptY += 8;
+        });
+        if (eIdx < deptEntries.length - 1) {
+          deptY += 2;
+        }
+      });
+      rx += tableCols[3].width;
+
+      // Col 4: Days Consumed (wrapped)
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      if (turnaroundInfo.isResolved) {
+        doc.setTextColor(5, 150, 105);
+      } else if (totalDaysConsumed >= 30) {
+        doc.setTextColor(225, 29, 72);
+      } else {
+        doc.setTextColor(217, 119, 6);
+      }
+      daysMainLines.forEach((line: string, li: number) => {
+        doc.text(line, rx + 4, curY + 10 + (li * 9));
+      });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.8);
+      doc.setTextColor(100, 116, 139);
+      const daysSubStartY = curY + 10 + (daysMainLines.length * 9) + 1;
+      daysSubLines.forEach((line: string, li: number) => {
+        doc.text(line, rx + 4, daysSubStartY + (li * 7));
+      });
+      rx += tableCols[4].width;
+
+      // Col 5: Financial Impact (wrapped)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7);
       doc.setTextColor(225, 29, 72);
       finLines.forEach((line: string, li: number) => {
         doc.text(line, rx + 4, curY + 10 + (li * 8.5));
       });
-      rx += tableCols[3].width;
+      rx += tableCols[5].width;
 
-      // Col 4: EOT Days (wrapped)
+      // Col 6: EOT Days (wrapped)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7);
       doc.setTextColor(217, 119, 6);
       timeLines.forEach((line: string, li: number) => {
         doc.text(line, rx + 4, curY + 10 + (li * 8.5));
       });
-      rx += tableCols[4].width;
+      rx += tableCols[6].width;
 
-      // Col 5: Priority & Status (wrapped)
+      // Col 7: Priority & Status (wrapped)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.5);
       if (issue.priority === 'Critical') doc.setTextColor(225, 29, 72);

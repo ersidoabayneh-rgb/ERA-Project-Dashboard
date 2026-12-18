@@ -805,6 +805,7 @@ export interface Project {
   issues?: IssueLogItem[];
   dailyActivities?: DailyActivityRecord[];
   dailySiteLogs?: Record<string, DailySiteLogEntry>;
+  structureStageWeights?: Partial<Record<'pipe' | 'box' | 'slab' | 'bridge', number[]>>;
   dlpDefects?: DlpDefect[];
   aiChatHistory?: AiChatMessage[];
   documents?: ProjectDocument[];
@@ -931,6 +932,49 @@ export interface DailyTomorrowPlanItem {
   remarks: string;
 }
 
+export interface DailySafetyIncidentRecord {
+  id: string;
+  date?: string;
+  time?: string;
+  locationStation: string;
+  incidentType:
+    | 'Near Miss'
+    | 'First Aid Case'
+    | 'Medical Treatment Injury'
+    | 'Lost Time Injury (LTI)'
+    | 'Traffic / Public Safety Incident'
+    | 'Equipment / Property Damage'
+    | 'Environmental / Spill Incident'
+    | 'Fatality'
+    | string;
+  severity: 'Low' | 'Moderate' | 'High' | 'Critical' | string;
+  personsInvolved: string;
+  description: string;
+  immediateAction: string;
+  reportedTo?: string;
+  status: 'Open' | 'Under Investigation' | 'Closed / Mitigated' | string;
+}
+
+export interface DailyIdleEquipmentRecord {
+  id: string;
+  equipmentName: string;
+  plateOrSerialNo?: string;
+  capacityOrType?: string;
+  quantity: number;
+  idleCategory:
+    | 'Standby (No Front / Waiting)'
+    | 'Mechanical Breakdown'
+    | 'Preventive Maintenance'
+    | 'Operator Unavailable'
+    | 'Fuel / Spare Parts Shortage'
+    | 'Weather / Site Flooded'
+    | 'ROW / Obstruction Halt'
+    | string;
+  idleHours: number;
+  stationLocation?: string;
+  reasonAndAction: string;
+}
+
 export interface DailySiteLogEntry {
   date: string; // YYYY-MM-DD
   weather: string;
@@ -939,6 +983,7 @@ export interface DailySiteLogEntry {
   dailyNotes: string; // Construction Manager textual context tying labor, equipment & material inputs
   laborSummary: DailyActivityLaborItem[];
   equipmentFleet: DailyEquipmentFleetItem[];
+  idleEquipmentList?: DailyIdleEquipmentRecord[];
   materialsList: DailyMaterialItem[];
   productionList: DailyProductionItem[];
   isNoWorkDay: boolean;
@@ -946,6 +991,11 @@ export interface DailySiteLogEntry {
   noWorkNotes?: string;
   siteChallenges?: string[];
   tomorrowPlans?: DailyTomorrowPlanItem[];
+  safetyIncidents?: DailySafetyIncidentRecord[];
+  toolboxTalkConducted?: boolean;
+  toolboxTalkTopic?: string;
+  toolboxAttendees?: number;
+  safetyChecklistNote?: string;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -1034,6 +1084,10 @@ export interface DailyActivityRecord {
   slabWingwallsPct?: number;
   slabPitchingPct?: number;
   slabBackfillPct?: number;
+
+  // Custom sub-activity weightages (%) and converted structure completion in No. (0..1)
+  stageWeights?: number[];
+  structureToDateNo?: number;
   
   // Quality & Inspection Status (WIR)
   qcStatus: string;

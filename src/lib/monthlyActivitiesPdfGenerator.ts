@@ -59,12 +59,17 @@ export function extractActivityExecutedQty(act: DailyActivityRecord): number {
   const secId = normalizeSpecialSectionId(act.activityType, act);
 
   if (['14', '15', '16', '17'].includes(secId)) {
-    const q = Number(act.quantityExecuted);
-    if (!isNaN(q) && q > 0) return q;
-    if (secId === '17') {
-      return Number(act.bridgeDailyProgress) || Number(act.metricKm) || 0;
+    if (act.quantityExecuted !== undefined && act.quantityExecuted !== null && !isNaN(Number(act.quantityExecuted))) {
+      return Math.max(0, Number(act.quantityExecuted));
     }
-    return Number(act.metricKm) || 0;
+    if (act.metricKm !== undefined && act.metricKm !== null && !isNaN(Number(act.metricKm))) {
+      return Math.max(0, Number(act.metricKm));
+    }
+    if (secId === '17' && act.bridgeDailyProgress !== undefined && act.bridgeDailyProgress !== null && !isNaN(Number(act.bridgeDailyProgress))) {
+      const val = Number(act.bridgeDailyProgress);
+      return Math.max(0, val > 1 ? Number((val / 100).toFixed(4)) : val);
+    }
+    return 0;
   }
 
   if (secId === '13') {
@@ -857,6 +862,138 @@ export function generateMonthlyActivitiesSummaryPdf(options: MonthlyActivitiesPd
         { header: 'Status', dataKey: 'status', widthPercent: 8, align: 'center' }
       ],
       rows: logRowsForTable,
+      onPageBreak: () => {
+        pageNumber += 1;
+        const nextFrame = drawFrameForPage(pageNumber);
+        return nextFrame.contentY;
+      }
+    });
+  }
+
+  // Section 3: Monthly Safety Incidents & Idle Equipment Summary
+  const siteLogsEntries = Object.entries(project.dailySiteLogs || {})
+    .filter(([dateKey]) => dateKey.startsWith(summary.monthYYYYMM))
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  const monthSafetyIncidents = siteLogsEntries.flatMap(([dateKey, entry]) =>
+    (entry?.safetyIncidents || []).map(inc => ({
+      date: dateKey,
+      time: inc.time || '-',
+      station: inc.locationStation || '-',
+      type: inc.incidentType || 'Incident',
+      severity: inc.severity || 'Moderate',
+      persons: inc.personsInvolved || '0',
+      description: inc.description || '-',
+      action: inc.immediateAction || '-',
+      status: inc.status || 'Open'
+    }))
+  );
+
+  const monthIdleEquipment = siteLogsEntries.flatMap(([dateKey, entry]) =>
+    (entry?.idleEquipmentList || []).map(eq => ({
+      date: dateKey,
+      name: eq.equipmentName || 'Equipment',
+      plate: eq.plateOrSerialNo || '-',
+      qty: String(Math.max(1, Number(eq.quantity) || 1)),
+      category: eq.idleCategory || 'Standby',
+      hours: `${Number(eq.idleHours || 0).toFixed(1)} h`,
+      station: eq.stationLocation || '-',
+      reason: eq.reasonAndAction || '-'
+    }))
+  );
+
+  if (curY + 80 > pageHeight - margin - 25) {
+    doc.addPage();
+    pageNumber += 1;
+    curY = drawFrameForPage(pageNumber).contentY;
+  } else {
+    curY += 8;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(159, 18, 57);
+  doc.text(`3. SITE SAFETY INCIDENTS & IDLE EQUIPMENT LOG (${summary.monthDisplayLabel.toUpperCase()})`, margin, curY);
+  curY += 8;
+
+  if (monthSafetyIncidents.length === 0) {
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(110, 231, 183);
+    doc.roundedRect(margin, curY, contentWidth, 24, 3, 3, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(6, 95, 70);
+    doc.text(
+      `MONTHLY HSE COMPLIANCE: Zero (0) safety incidents logged across ${summary.monthDisplayLabel} (${summary.monthYYYYMM}).`,
+      margin + 10,
+      curY + 15
+    );
+    curY += 32;
+  } else {
+    curY = drawSafeTable(doc, {
+      startY: curY,
+      margin,
+      maxWidth: contentWidth,
+      headerBgColor: [159, 18, 57],
+      headerTextColor: [255, 255, 255],
+      headerFontSize: 7,
+      fontSize: 6.5,
+      rowPadding: 2.8,
+      columns: [
+        { header: 'Date', dataKey: 'date', widthPercent: 9, align: 'center' },
+        { header: 'Time', dataKey: 'time', widthPercent: 6, align: 'center' },
+        { header: 'Station / Location', dataKey: 'station', widthPercent: 14, align: 'left' },
+        { header: 'Incident Type', dataKey: 'type', widthPercent: 15, align: 'left' },
+        { header: 'Severity', dataKey: 'severity', widthPercent: 8, align: 'center' },
+        { header: 'Persons', dataKey: 'persons', widthPercent: 10, align: 'left' },
+        { header: 'Description', dataKey: 'description', widthPercent: 17, align: 'left' },
+        { header: 'Corrective Action', dataKey: 'action', widthPercent: 13, align: 'left' },
+        { header: 'Status', dataKey: 'status', widthPercent: 8, align: 'center' }
+      ],
+      rows: monthSafetyIncidents,
+      onPageBreak: () => {
+        pageNumber += 1;
+        const nextFrame = drawFrameForPage(pageNumber);
+        return nextFrame.contentY;
+      }
+    });
+  }
+
+  if (monthIdleEquipment.length > 0) {
+    if (curY + 60 > pageHeight - margin - 25) {
+      doc.addPage();
+      pageNumber += 1;
+      curY = drawFrameForPage(pageNumber).contentY;
+    } else {
+      curY += 6;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(180, 83, 9);
+    doc.text(`3B. REGISTERED IDLE EQUIPMENT LOG (${monthIdleEquipment.length} RECORDS IN ${summary.monthDisplayLabel.toUpperCase()})`, margin, curY);
+    curY += 8;
+
+    curY = drawSafeTable(doc, {
+      startY: curY,
+      margin,
+      maxWidth: contentWidth,
+      headerBgColor: [180, 83, 9],
+      headerTextColor: [255, 255, 255],
+      headerFontSize: 7,
+      fontSize: 6.5,
+      rowPadding: 2.8,
+      columns: [
+        { header: 'Date', dataKey: 'date', widthPercent: 9, align: 'center' },
+        { header: 'Equipment Name', dataKey: 'name', widthPercent: 18, align: 'left' },
+        { header: 'Plate / ID', dataKey: 'plate', widthPercent: 10, align: 'center' },
+        { header: 'Qty', dataKey: 'qty', widthPercent: 5, align: 'center' },
+        { header: 'Idle Category', dataKey: 'category', widthPercent: 16, align: 'left' },
+        { header: 'Idle Hrs', dataKey: 'hours', widthPercent: 8, align: 'center' },
+        { header: 'Location', dataKey: 'station', widthPercent: 12, align: 'left' },
+        { header: 'Root Cause & Recovery Plan', dataKey: 'reason', widthPercent: 22, align: 'left' }
+      ],
+      rows: monthIdleEquipment,
       onPageBreak: () => {
         pageNumber += 1;
         const nextFrame = drawFrameForPage(pageNumber);

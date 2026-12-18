@@ -5,7 +5,7 @@ import {
   Activity, Sun, AlertTriangle, ClipboardList,
   Calendar, Factory, CheckSquare, Square, Sliders, RefreshCw,
   Check, Printer, RotateCcw, FileText, Search, Users, Save, MessageSquare, Link2,
-  CalendarDays, Package, Filter
+  CalendarDays, Package, Filter, ShieldAlert, Wrench, FileDown
 } from 'lucide-react';
 import {
   Project,
@@ -16,6 +16,8 @@ import {
   DailySiteLogEntry,
   DailyActivityLaborItem,
   DailyEquipmentFleetItem,
+  DailyIdleEquipmentRecord,
+  DailySafetyIncidentRecord,
   DailyMaterialItem,
   DailyTomorrowPlanItem
 } from '../types';
@@ -32,10 +34,24 @@ import {
   reconcileProductionListWithLogistics,
   syncDailyProductionToLogistics,
   createLogisticsProductionItemFromDaily,
-  extractUnitFromLogisticsItem
+  extractUnitFromLogisticsItem,
+  SAFETY_INCIDENT_TYPES,
+  SAFETY_INCIDENT_SEVERITIES,
+  IDLE_EQUIPMENT_CATEGORIES
 } from '../lib/dailyActivitiesSync';
+import { downloadDailyProgressReportPdf } from '../lib/dailyProgressReportPdf';
 import eraLogo from '../assets/logo.png';
-import { SpecialStructuresStandaloneTables } from './SpecialStructuresStandaloneTables';
+import {
+  SpecialStructuresStandaloneTables,
+  computeStructureStageMetrics,
+  getPreviousRecordForLocation,
+  resolveStructureWeightsPct,
+  getStructureStageValues,
+  cleanLocationLabel,
+  findDuplicateStructureLocation,
+  generateUniqueStructureLocation,
+  SubTableKey
+} from './SpecialStructuresStandaloneTables';
 import { MonthlyKmAccomplishmentSummary } from './MonthlyKmAccomplishmentSummary';
 import { DailyActivitiesSummaryDashboard } from './DailyActivitiesSummaryDashboard';
 import DailyActivitiesCalendar from './DailyActivitiesCalendar';
@@ -616,6 +632,37 @@ function hydrateDayFieldsFromProject(proj: Project, dateStr: string) {
     ? explicitLog.tomorrowPlans
     : readLocalJson<DailyTomorrowPlanItem[]>(`era_plans_${proj.id}_${dateStr}`, createDefaultTomorrowPlans());
 
+  const idleEquipmentList = explicitLog?.idleEquipmentList && Array.isArray(explicitLog.idleEquipmentList)
+    ? explicitLog.idleEquipmentList
+    : readLocalJson<DailyIdleEquipmentRecord[]>(`era_idle_equip_${proj.id}_${dateStr}`, []);
+
+  const safetyIncidents = explicitLog?.safetyIncidents && Array.isArray(explicitLog.safetyIncidents)
+    ? explicitLog.safetyIncidents
+    : readLocalJson<DailySafetyIncidentRecord[]>(`era_safety_incidents_${proj.id}_${dateStr}`, []);
+
+  const storedToolbox = readLocalJson<{
+    conducted?: boolean;
+    topic?: string;
+    attendees?: number;
+    checklistNote?: string;
+  }>(`era_toolbox_${proj.id}_${dateStr}`, {});
+
+  const toolboxTalkConducted = explicitLog?.toolboxTalkConducted !== undefined
+    ? Boolean(explicitLog.toolboxTalkConducted)
+    : Boolean(storedToolbox.conducted);
+
+  const toolboxTalkTopic = explicitLog?.toolboxTalkTopic !== undefined
+    ? explicitLog.toolboxTalkTopic
+    : (storedToolbox.topic || '');
+
+  const toolboxAttendees = explicitLog?.toolboxAttendees !== undefined
+    ? Number(explicitLog.toolboxAttendees) || 0
+    : (Number(storedToolbox.attendees) || 0);
+
+  const safetyChecklistNote = explicitLog?.safetyChecklistNote !== undefined
+    ? explicitLog.safetyChecklistNote
+    : (storedToolbox.checklistNote || '');
+
   return {
     dailyNotes,
     dailyKmAccomplishment,
@@ -627,9 +674,15 @@ function hydrateDayFieldsFromProject(proj: Project, dateStr: string) {
     noWorkNotes,
     productionList,
     equipmentFleet,
+    idleEquipmentList,
     materialsList,
     siteChallenges,
     tomorrowPlans,
+    safetyIncidents,
+    toolboxTalkConducted,
+    toolboxTalkTopic,
+    toolboxAttendees,
+    safetyChecklistNote,
     updatedAt: explicitLog?.updatedAt || null
   };
 }
@@ -664,7 +717,7 @@ export default function DailyActivitiesView({
   const [laborSummary, setLaborSummary] = useState<DailyActivityLaborItem[]>(initialHydration.laborSummary);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(initialHydration.updatedAt);
 
-  const [activeTab, setActiveTab] = useState<'register' | 'resources' | 'challenges' | 'summary' | 'all'>('register');
+  const [activeTab, setActiveTab] = useState<'register' | 'resources' | 'safety' | 'challenges' | 'summary' | 'all'>('register');
   const [showActiveOnly, setShowActiveOnly] = useState(true);
   const [confirmActionKey, setConfirmActionKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -923,6 +976,16 @@ export default function DailyActivitiesView({
   // Equipment Fleet Deployment State
   const [equipmentFleet, setEquipmentFleet] = useState<EquipmentFleetItem[]>(initialHydration.equipmentFleet);
 
+  // Idle Equipment Register State
+  const [idleEquipmentList, setIdleEquipmentList] = useState<DailyIdleEquipmentRecord[]>(initialHydration.idleEquipmentList);
+
+  // Safety Incident Reporting & HSE Toolbox Talk State
+  const [safetyIncidents, setSafetyIncidents] = useState<DailySafetyIncidentRecord[]>(initialHydration.safetyIncidents);
+  const [toolboxTalkConducted, setToolboxTalkConducted] = useState<boolean>(initialHydration.toolboxTalkConducted);
+  const [toolboxTalkTopic, setToolboxTalkTopic] = useState<string>(initialHydration.toolboxTalkTopic);
+  const [toolboxAttendees, setToolboxAttendees] = useState<number>(initialHydration.toolboxAttendees);
+  const [safetyChecklistNote, setSafetyChecklistNote] = useState<string>(initialHydration.safetyChecklistNote);
+
   // Materials Tracker
   const [materialsList, setMaterialsList] = useState<DailyMaterialItem[]>(initialHydration.materialsList);
 
@@ -947,6 +1010,12 @@ export default function DailyActivitiesView({
     noWorkNotes,
     productionList,
     equipmentFleet,
+    idleEquipmentList,
+    safetyIncidents,
+    toolboxTalkConducted,
+    toolboxTalkTopic,
+    toolboxAttendees,
+    safetyChecklistNote,
     materialsList,
     siteChallenges,
     tomorrowPlans,
@@ -968,6 +1037,12 @@ export default function DailyActivitiesView({
     noWorkNotes,
     productionList,
     equipmentFleet,
+    idleEquipmentList,
+    safetyIncidents,
+    toolboxTalkConducted,
+    toolboxTalkTopic,
+    toolboxAttendees,
+    safetyChecklistNote,
     materialsList,
     siteChallenges,
     tomorrowPlans,
@@ -1020,10 +1095,16 @@ export default function DailyActivitiesView({
       noWorkNotes: s.noWorkNotes,
       laborSummary: (s.laborSummary || []).map(l => ({ category: l.category, count: Number(l.count) || 0 })),
       equipmentFleet: s.equipmentFleet || [],
+      idleEquipmentList: s.idleEquipmentList || [],
       materialsList: s.materialsList || [],
       productionList: s.productionList || [],
       siteChallenges: s.siteChallenges || [],
       tomorrowPlans: s.tomorrowPlans || [],
+      safetyIncidents: s.safetyIncidents || [],
+      toolboxTalkConducted: Boolean(s.toolboxTalkConducted),
+      toolboxTalkTopic: s.toolboxTalkTopic || '',
+      toolboxAttendees: Number(s.toolboxAttendees) || 0,
+      safetyChecklistNote: s.safetyChecklistNote || '',
       updatedAt: nowIso,
       updatedBy: s.currentUserObj?.username || s.currentUserObj?.name || 'Construction Manager'
     };
@@ -1155,9 +1236,15 @@ export default function DailyActivitiesView({
     setNoWorkNotes(hydrated.noWorkNotes);
     setProductionList(hydrated.productionList);
     setEquipmentFleet(hydrated.equipmentFleet);
+    setIdleEquipmentList(hydrated.idleEquipmentList);
     setMaterialsList(hydrated.materialsList);
     setSiteChallenges(hydrated.siteChallenges);
     setTomorrowPlans(hydrated.tomorrowPlans);
+    setSafetyIncidents(hydrated.safetyIncidents);
+    setToolboxTalkConducted(hydrated.toolboxTalkConducted);
+    setToolboxTalkTopic(hydrated.toolboxTalkTopic);
+    setToolboxAttendees(hydrated.toolboxAttendees);
+    setSafetyChecklistNote(hydrated.safetyChecklistNote);
     setLastSyncedAt(hydrated.updatedAt);
     setSelectedRowIds([]);
     setPrintTargetDate(selectedDate);
@@ -1213,6 +1300,14 @@ export default function DailyActivitiesView({
       [`era_no_work_notes_${project.id}_${selectedDate}`, noWorkNotes],
       [`era_production_${project.id}_${selectedDate}`, productionList],
       [`era_equipment_${project.id}_${selectedDate}`, equipmentFleet],
+      [`era_idle_equip_${project.id}_${selectedDate}`, idleEquipmentList],
+      [`era_safety_incidents_${project.id}_${selectedDate}`, safetyIncidents],
+      [`era_toolbox_${project.id}_${selectedDate}`, {
+        conducted: toolboxTalkConducted,
+        topic: toolboxTalkTopic,
+        attendees: toolboxAttendees,
+        checklistNote: safetyChecklistNote
+      }],
       [`era_challenges_${project.id}_${selectedDate}`, siteChallenges],
       [`era_plans_${project.id}_${selectedDate}`, tomorrowPlans],
       [`era_active_sections_${project.id}`, sections],
@@ -1225,7 +1320,7 @@ export default function DailyActivitiesView({
     } catch {
       // Primary persistence lives in project.dailySiteLogs & Firestore; skip mirror on tight quota
     }
-  }, [dailyNotes, dailyKmAccomplishment, laborSummary, isNoWorkDay, noWorkReason, noWorkNotes, productionList, equipmentFleet, siteChallenges, tomorrowPlans, sections, project.id, selectedDate]);
+  }, [dailyNotes, dailyKmAccomplishment, laborSummary, isNoWorkDay, noWorkReason, noWorkNotes, productionList, equipmentFleet, idleEquipmentList, safetyIncidents, toolboxTalkConducted, toolboxTalkTopic, toolboxAttendees, safetyChecklistNote, siteChallenges, tomorrowPlans, sections, project.id, selectedDate]);
 
   // Navigate date with Previous/Next buttons
   const handleDateNav = (offset: number) => {
@@ -1265,6 +1360,11 @@ export default function DailyActivitiesView({
     const activeEquipment = equipmentFleet.reduce((acc, eq) => acc + (Number(eq.operatingCount) || 0), 0);
     const standbyEquipment = equipmentFleet.reduce((acc, eq) => acc + (Number(eq.standbyCount) || 0), 0);
     const breakdownEquipment = equipmentFleet.reduce((acc, eq) => acc + (Number(eq.breakdownCount) || 0) + (Number(eq.maintenanceCount) || 0), 0);
+    const registeredIdleUnits = idleEquipmentList.reduce((acc, eq) => acc + Math.max(1, Number(eq.quantity) || 1), 0);
+    const totalIdleHours = idleEquipmentList.reduce(
+      (acc, eq) => acc + ((Number(eq.idleHours) || 0) * Math.max(1, Number(eq.quantity) || 1)),
+      0
+    );
     const activeSectionsToday = new Set(currentActivities.map(a => a.activityType)).size;
     const totalPlantActual = productionList.reduce((acc, p) => acc + (Number(p.actualOutput) || 0), 0);
     const totalLaborCount = laborSummary.reduce((acc, l) => acc + (Number(l.count) || 0), 0);
@@ -1275,6 +1375,8 @@ export default function DailyActivitiesView({
       activeEquipment,
       standbyEquipment,
       breakdownEquipment,
+      registeredIdleUnits,
+      totalIdleHours,
       totalFleet: activeEquipment + standbyEquipment + breakdownEquipment,
       totalActivities: currentActivities.length,
       activeSectionsToday,
@@ -1282,9 +1384,10 @@ export default function DailyActivitiesView({
       totalPlantActual,
       totalLaborCount,
       totalMaterialUsed,
-      totalMaterialReceived
+      totalMaterialReceived,
+      safetyIncidentCount: safetyIncidents.length
     };
-  }, [equipmentFleet, currentActivities, productionList, laborSummary, materialsList]);
+  }, [equipmentFleet, idleEquipmentList, safetyIncidents, currentActivities, productionList, laborSummary, materialsList]);
 
   // Merge active day's live Daily Km Accomplishment & site context so Monthly Summary & PDF reflect unsaved edits immediately
   const liveDailySiteLogs = useMemo<Record<string, DailySiteLogEntry>>(() => {
@@ -1298,7 +1401,14 @@ export default function DailyActivitiesView({
       dailyNotes,
       isNoWorkDay,
       weather,
-      shift
+      shift,
+      equipmentFleet,
+      idleEquipmentList,
+      safetyIncidents,
+      toolboxTalkConducted,
+      toolboxTalkTopic,
+      toolboxAttendees,
+      safetyChecklistNote
     };
     if (parsedKm !== undefined && Number.isFinite(parsedKm) && parsedKm >= 0) {
       nextEntry.dailyKmAccomplishment = parsedKm;
@@ -1307,7 +1417,22 @@ export default function DailyActivitiesView({
     }
     base[selectedDate] = nextEntry;
     return base;
-  }, [project.dailySiteLogs, selectedDate, dailyKmAccomplishment, dailyNotes, isNoWorkDay, weather, shift]);
+  }, [
+    project.dailySiteLogs,
+    selectedDate,
+    dailyKmAccomplishment,
+    dailyNotes,
+    isNoWorkDay,
+    weather,
+    shift,
+    equipmentFleet,
+    idleEquipmentList,
+    safetyIncidents,
+    toolboxTalkConducted,
+    toolboxTalkTopic,
+    toolboxAttendees,
+    safetyChecklistNote
+  ]);
 
   // Check activities exceeding BOQ quantity threshold (> 20% variance)
   const activitiesExceedingBoq = useMemo(() => {
@@ -1347,8 +1472,8 @@ export default function DailyActivitiesView({
         curVal += Number(a.metricM3) || Number(a.metricKm) || 0;
       } else if (sectionId === '13') {
         curVal += Number(a.pcsThisDay) || 0;
-      } else if (sectionId === '17') {
-        curVal += Number(a.bridgeDailyProgress) || 0;
+      } else if (['14', '14.1', '14.2', '15', '16', '17'].includes(sectionId)) {
+        curVal += Number(a.quantityExecuted ?? a.metricKm) || 0;
       } else {
         curVal += Number(a.metricKm) || 0;
       }
@@ -1361,8 +1486,8 @@ export default function DailyActivitiesView({
         prevVal += Number(a.metricM3) || Number(a.metricKm) || 0;
       } else if (sectionId === '13') {
         prevVal += Number(a.pcsThisDay) || 0;
-      } else if (sectionId === '17') {
-        prevVal += Number(a.bridgeDailyProgress) || 0;
+      } else if (['14', '14.1', '14.2', '15', '16', '17'].includes(sectionId)) {
+        prevVal += Number(a.quantityExecuted ?? a.metricKm) || 0;
       } else {
         prevVal += Number(a.metricKm) || 0;
       }
@@ -1376,7 +1501,6 @@ export default function DailyActivitiesView({
   };
 
   // Handlers for activity rows
-  // Handlers for activity rows
   const handleAddRowAt = (sectionId: string, locationPreset?: string) => {
     const defaultUnit = getDefaultUnit(sectionId);
     let loc = locationPreset || '';
@@ -1389,27 +1513,50 @@ export default function DailyActivitiesView({
     const isSlab = sectionId === '16' || sectionId === '14.2';
     const isBridge = sectionId === '17';
 
-    if (isPipe) {
-      loc = locationPreset || '200+313';
-      actName = 'RCP Pipe Construction';
-      desc = `RCP Culvert at Stn ${loc} - Excavation`;
-      stage = 'Excavation';
-    } else if (isBox) {
-      loc = locationPreset || 'Box Culvert @ Km 195+600 (2x2m)';
-      actName = 'Box Culvert Construction';
-      desc = `Box Culvert at ${loc} - Excavation & Blinding`;
-      stage = 'Excavation & Blinding';
-    } else if (isSlab) {
-      loc = locationPreset || 'Slab Culvert @ Km 197+200 (Span 4m)';
-      actName = 'Slab Culvert Construction';
-      desc = `Slab Culvert at ${loc} - Excavation & Footing`;
-      stage = 'Excavation & Footing';
-    } else if (isBridge) {
-      loc = locationPreset || 'Bridge @ Km 198+450';
-      actName = 'Bridge Construction';
-      desc = `${loc} - Foundation`;
-      stage = 'Foundation';
+    const structKey: SubTableKey | null = isPipe ? 'pipe' : isBox ? 'box' : isSlab ? 'slab' : isBridge ? 'bridge' : null;
+    if (structKey) {
+      const cleanedPreset = cleanLocationLabel(locationPreset);
+      if (cleanedPreset && findDuplicateStructureLocation(activities, structKey, cleanedPreset, selectedDate)) {
+        setFeedbackNotice({
+          type: 'warning',
+          text: `Duplicate location blocked: "${cleanedPreset}" already exists on ${selectedDate}. Every location must be unique.`
+        });
+        setTimeout(() => setFeedbackNotice(null), 4000);
+        return;
+      }
+      if (isPipe) {
+        loc = generateUniqueStructureLocation(activities, 'pipe', selectedDate, cleanedPreset || '200+313');
+        actName = 'RCP Pipe Construction';
+        desc = `RCP Culvert at Stn ${loc} - Excavation`;
+        stage = 'Excavation';
+      } else if (isBox) {
+        loc = generateUniqueStructureLocation(activities, 'box', selectedDate, cleanedPreset || 'Box Culvert @ Km 195+600 (2x2m)');
+        actName = 'Box Culvert Construction';
+        desc = `Box Culvert at ${loc} - Excavation & Blinding`;
+        stage = 'Excavation & Blinding';
+      } else if (isSlab) {
+        loc = generateUniqueStructureLocation(activities, 'slab', selectedDate, cleanedPreset || 'Slab Culvert @ Km 197+200 (Span 4m)');
+        actName = 'Slab Culvert Construction';
+        desc = `Slab Culvert at ${loc} - Excavation & Footing`;
+        stage = 'Excavation & Footing';
+      } else if (isBridge) {
+        loc = generateUniqueStructureLocation(activities, 'bridge', selectedDate, cleanedPreset || 'Bridge @ Km 198+450');
+        actName = 'Bridge Construction';
+        desc = `${loc} - Foundation`;
+        stage = 'Foundation';
+      }
     }
+
+    const priorRecord = structKey ? getPreviousRecordForLocation(activities, structKey, loc, selectedDate) : undefined;
+    const initialWeights = structKey
+      ? resolveStructureWeightsPct(structKey, priorRecord?.stageWeights, project.structureStageWeights?.[structKey])
+      : undefined;
+    const inheritedStages = structKey
+      ? getStructureStageValues(structKey, priorRecord, 0)
+      : [];
+    const initialMetrics = structKey
+      ? computeStructureStageMetrics(structKey, inheritedStages, 0, priorRecord, initialWeights)
+      : undefined;
 
     const newAct: DailyActivityRecord = {
       id: 'act_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
@@ -1422,44 +1569,48 @@ export default function DailyActivitiesView({
       // Pipe fields
       pipeLocation: isPipe ? loc : undefined,
       pipeSelectedStage: isPipe ? stage : undefined,
-      pipeExcavationPct: isPipe ? 100 : undefined,
-      pipeMasonryPct: isPipe ? 100 : undefined,
-      pipePavedWaterwayPct: isPipe ? 100 : undefined,
-      pipeInstallationPct: isPipe ? 100 : undefined,
-      pipeBackfillPct: isPipe ? 100 : undefined,
-      pipePreviousPct: (isPipe || isBox || isSlab) ? 100 : undefined,
-      pipeDailyProgressPct: (isPipe || isBox || isSlab) ? 0 : undefined,
-      pipeToDatePct: (isPipe || isBox || isSlab) ? 100 : undefined,
+      pipeExcavationPct: isPipe ? (inheritedStages[0] ?? 0) : undefined,
+      pipeMasonryPct: isPipe ? (inheritedStages[1] ?? 0) : undefined,
+      pipePavedWaterwayPct: isPipe ? (inheritedStages[2] ?? 0) : undefined,
+      pipeInstallationPct: isPipe ? (inheritedStages[3] ?? 0) : undefined,
+      pipeBackfillPct: isPipe ? (inheritedStages[4] ?? 0) : undefined,
+      pipePreviousPct: (isPipe || isBox || isSlab) ? (initialMetrics?.previousPct ?? 0) : undefined,
+      pipeDailyProgressPct: (isPipe || isBox || isSlab) ? (initialMetrics?.dailyProgressPct ?? 0) : undefined,
+      pipeToDatePct: (isPipe || isBox || isSlab) ? (initialMetrics?.toDatePct ?? 0) : undefined,
       // Box Culvert fields
       boxCulvertLocation: isBox ? loc : undefined,
       boxCulvertSelectedStage: isBox ? stage : undefined,
-      boxExcavationPct: isBox ? 100 : undefined,
-      boxBottomSlabPct: isBox ? 100 : undefined,
-      boxWallsPct: isBox ? 100 : undefined,
-      boxTopSlabPct: isBox ? 100 : undefined,
-      boxWingwallsPct: isBox ? 100 : undefined,
-      boxBackfillPct: isBox ? 100 : undefined,
+      boxExcavationPct: isBox ? (inheritedStages[0] ?? 0) : undefined,
+      boxBottomSlabPct: isBox ? (inheritedStages[1] ?? 0) : undefined,
+      boxWallsPct: isBox ? (inheritedStages[2] ?? 0) : undefined,
+      boxTopSlabPct: isBox ? (inheritedStages[3] ?? 0) : undefined,
+      boxWingwallsPct: isBox ? (inheritedStages[4] ?? 0) : undefined,
+      boxBackfillPct: isBox ? (inheritedStages[5] ?? 0) : undefined,
       // Slab Culvert fields
       slabCulvertLocation: isSlab ? loc : undefined,
       slabCulvertSelectedStage: isSlab ? stage : undefined,
-      slabExcavationPct: isSlab ? 100 : undefined,
-      slabAbutmentPct: isSlab ? 100 : undefined,
-      slabDeckPct: isSlab ? 100 : undefined,
-      slabWingwallsPct: isSlab ? 100 : undefined,
-      slabPitchingPct: isSlab ? 100 : undefined,
-      slabBackfillPct: isSlab ? 100 : undefined,
+      slabExcavationPct: isSlab ? (inheritedStages[0] ?? 0) : undefined,
+      slabAbutmentPct: isSlab ? (inheritedStages[1] ?? 0) : undefined,
+      slabDeckPct: isSlab ? (inheritedStages[2] ?? 0) : undefined,
+      slabWingwallsPct: isSlab ? (inheritedStages[3] ?? 0) : undefined,
+      slabPitchingPct: isSlab ? (inheritedStages[4] ?? 0) : undefined,
+      slabBackfillPct: isSlab ? (inheritedStages[5] ?? 0) : undefined,
       // Bridge fields
       bridgeLocation: isBridge ? loc : undefined,
       bridgeSelectedStage: isBridge ? stage : undefined,
-      bridgeFoundationPct: isBridge ? 100 : undefined,
-      bridgeAbutmentPct: isBridge ? 100 : undefined,
-      bridgePierPct: isBridge ? 100 : undefined,
-      bridgeGirderPct: isBridge ? 100 : undefined,
-      bridgeSlabPct: isBridge ? 100 : undefined,
-      bridgeApproachPct: isBridge ? 100 : undefined,
-      bridgePrevious: isBridge ? 100 : undefined,
-      bridgeDailyProgress: isBridge ? 0 : undefined,
-      bridgeToDate: isBridge ? 100 : undefined,
+      bridgeFoundationPct: isBridge ? (inheritedStages[0] ?? 0) : undefined,
+      bridgeAbutmentPct: isBridge ? (inheritedStages[1] ?? 0) : undefined,
+      bridgePierPct: isBridge ? (inheritedStages[2] ?? 0) : undefined,
+      bridgeGirderPct: isBridge ? (inheritedStages[3] ?? 0) : undefined,
+      bridgeSlabPct: isBridge ? (inheritedStages[4] ?? 0) : undefined,
+      bridgeApproachPct: isBridge ? (inheritedStages[5] ?? 0) : undefined,
+      bridgePrevious: isBridge ? (initialMetrics?.previousPct ?? 0) : undefined,
+      bridgeDailyProgress: isBridge ? (initialMetrics?.dailyProgressPct ?? 0) : undefined,
+      bridgeToDate: isBridge ? (initialMetrics?.toDatePct ?? 0) : undefined,
+      stageWeights: initialWeights,
+      structureToDateNo: initialMetrics?.toDateNo,
+      quantityExecuted: structKey ? (initialMetrics?.dailyExecutedNo ?? 0) : undefined,
+      metricKm: structKey ? (initialMetrics?.dailyExecutedNo ?? 0) : undefined,
       side: 'Full Width',
       unit: (isPipe || isBox || isSlab || isBridge) ? 'No.' : defaultUnit,
       qcStatus: 'Approved',
@@ -1550,6 +1701,38 @@ export default function DailyActivitiesView({
 
   // Cell Update with Debounced Auto-Save
   const handleCellUpdate = (id: string, field: keyof DailyActivityRecord, value: any) => {
+    const isStructLocField =
+      field === 'pipeLocation' ||
+      field === 'boxCulvertLocation' ||
+      field === 'slabCulvertLocation' ||
+      field === 'bridgeLocation';
+
+    if (isStructLocField) {
+      const cleaned = cleanLocationLabel(String(value ?? ''));
+      const target = activities.find(a => a.id === id);
+      if (target) {
+        const sType: SubTableKey =
+          field === 'pipeLocation' ? 'pipe' :
+          field === 'boxCulvertLocation' ? 'box' :
+          field === 'slabCulvertLocation' ? 'slab' : 'bridge';
+        if (cleaned && findDuplicateStructureLocation(activities, sType, cleaned, target.date, id)) {
+          setFeedbackNotice({
+            type: 'warning',
+            text: `Duplicate location blocked: "${cleaned}" already exists on ${target.date}. Every location must be unique.`
+          });
+          setTimeout(() => setFeedbackNotice(null), 4000);
+          return;
+        }
+        const updated = activities.map(a =>
+          a.id === id
+            ? { ...a, [field]: cleaned, startStationKm: cleaned, updatedAt: new Date().toISOString() }
+            : a
+        );
+        triggerDebouncedSave(updated, `Updated ${field}`);
+        return;
+      }
+    }
+
     const updated = activities.map(a => {
       if (a.id === id) {
         const newAct = { ...a, [field]: value, updatedAt: new Date().toISOString() };
@@ -1758,6 +1941,132 @@ export default function DailyActivitiesView({
     }, 250);
   };
 
+  // Handler to Download Official A4 Landscape Daily Progress Report (PDF)
+  const handleDownloadDprPdf = (targetDate: string = selectedDate) => {
+    const isCurrent = targetDate === selectedDate;
+    const dayActs = activities.filter(a => a.date === targetDate);
+
+    if (isCurrent) {
+      downloadDailyProgressReportPdf({
+        project,
+        dateStr: targetDate,
+        activities: dayActs,
+        sections,
+        weather,
+        shift,
+        dailyKmAccomplishment,
+        dailyNotes,
+        isNoWorkDay,
+        noWorkReason,
+        noWorkNotes,
+        laborSummary,
+        equipmentFleet,
+        idleEquipmentList,
+        materialsList,
+        productionList,
+        siteChallenges,
+        tomorrowPlans,
+        safetyIncidents,
+        toolboxTalkConducted,
+        toolboxTalkTopic,
+        toolboxAttendees,
+        safetyChecklistNote,
+        currentUser: currentUserObj
+      });
+    } else {
+      const hydrated = hydrateDayFieldsFromProject(project, targetDate);
+      downloadDailyProgressReportPdf({
+        project,
+        dateStr: targetDate,
+        activities: dayActs,
+        sections,
+        weather: hydrated.weather,
+        shift: hydrated.shift,
+        dailyKmAccomplishment: hydrated.dailyKmAccomplishment,
+        dailyNotes: hydrated.dailyNotes,
+        isNoWorkDay: hydrated.isNoWorkDay,
+        noWorkReason: hydrated.noWorkReason,
+        noWorkNotes: hydrated.noWorkNotes,
+        laborSummary: hydrated.laborSummary,
+        equipmentFleet: hydrated.equipmentFleet,
+        idleEquipmentList: hydrated.idleEquipmentList,
+        materialsList: hydrated.materialsList,
+        productionList: hydrated.productionList,
+        siteChallenges: hydrated.siteChallenges,
+        tomorrowPlans: hydrated.tomorrowPlans,
+        safetyIncidents: hydrated.safetyIncidents,
+        toolboxTalkConducted: hydrated.toolboxTalkConducted,
+        toolboxTalkTopic: hydrated.toolboxTalkTopic,
+        toolboxAttendees: hydrated.toolboxAttendees,
+        safetyChecklistNote: hydrated.safetyChecklistNote,
+        currentUser: currentUserObj
+      });
+    }
+
+    setFeedbackNotice({
+      type: 'success',
+      text: `Downloaded Daily Progress Report (PDF) for ${targetDate}.`
+    });
+    setTimeout(() => setFeedbackNotice(null), 3500);
+  };
+
+  // Sync non-working equipment counts (Standby / Breakdown / Maintenance) from Fleet table into Idle Register
+  const handleSyncIdleFromFleet = () => {
+    if (isReadonly) return;
+    const additions: DailyIdleEquipmentRecord[] = [];
+    const existingKeys = new Set(
+      idleEquipmentList.map(item => `${item.equipmentName.trim().toLowerCase()}::${item.idleCategory}`)
+    );
+
+    const pushIfNew = (
+      eq: DailyEquipmentFleetItem,
+      qty: number,
+      idleCategory: DailyIdleEquipmentRecord['idleCategory'],
+      causeSuffix: string
+    ) => {
+      if (qty <= 0) return;
+      const equipmentName = eq.name.trim() || 'Equipment Unit';
+      const key = `${equipmentName.toLowerCase()}::${idleCategory}`;
+      if (existingKeys.has(key)) return;
+      existingKeys.add(key);
+      additions.push({
+        id: `idle_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        equipmentName,
+        plateOrSerialNo: '',
+        capacityOrType: eq.typeCapacity || '',
+        quantity: qty,
+        idleCategory,
+        idleHours: Math.max(0, 8 - (Number(eq.workingHours) || 0)) || 8,
+        stationLocation: eq.remarks || '',
+        reasonAndAction: eq.remarks ? `${causeSuffix} (${eq.remarks})` : causeSuffix
+      });
+    };
+
+    equipmentFleet.forEach(eq => {
+      pushIfNew(eq, Number(eq.standbyCount) || 0, 'Standby (No Front / Waiting)', 'On standby awaiting work front');
+      pushIfNew(eq, Number(eq.breakdownCount) || 0, 'Mechanical Breakdown', 'Mechanical fault / repair required');
+      pushIfNew(eq, Number(eq.maintenanceCount) || 0, 'Preventive Maintenance', 'Scheduled workshop servicing');
+    });
+
+    if (additions.length === 0) {
+      setFeedbackNotice({
+        type: 'warning',
+        text: 'All standby, breakdown, or maintenance fleet units are already listed in the Idle Equipment Register.'
+      });
+      setTimeout(() => setFeedbackNotice(null), 3500);
+      return;
+    }
+
+    const next = [...idleEquipmentList, ...additions];
+    setIdleEquipmentList(next);
+    scheduleResourceSync({ idleEquipmentList: next }, `Synced ${additions.length} idle equipment entries from Fleet`);
+    setFeedbackNotice({
+      type: 'success',
+      text: `Added ${additions.length} idle equipment record(s) from Fleet Deployment.`
+    });
+    setTimeout(() => setFeedbackNotice(null), 3500);
+  };
+
   const handleExportCSV = () => {
     const headers = ['Section ID', 'Activity Name', 'Description', 'From Station', 'To Station', 'Side', 'Unit', 'Daily Qty', 'Previous Total', 'Daily Executed', 'To Date Progress (%)', 'Remarks & Observations', 'Completion Status', 'QC Status'];
     const rows = currentActivities.map(a => {
@@ -1815,7 +2124,47 @@ export default function DailyActivitiesView({
       ].join(',');
     });
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows].join('\n');
+    const csvLines = [headers.join(','), ...rows];
+
+    if (idleEquipmentList.length > 0) {
+      csvLines.push('');
+      csvLines.push('IDLE & NON-WORKING EQUIPMENT REGISTER');
+      csvLines.push(['Machine Name', 'Plate / Serial No.', 'Type / Capacity', 'Qty', 'Idle Category', 'Idle Hours', 'Location / Station', 'Reason & Recovery Action'].join(','));
+      idleEquipmentList.forEach(eq => {
+        csvLines.push([
+          `"${(eq.equipmentName || '').replace(/"/g, '""')}"`,
+          `"${(eq.plateOrSerialNo || '').replace(/"/g, '""')}"`,
+          `"${(eq.capacityOrType || '').replace(/"/g, '""')}"`,
+          eq.quantity || 1,
+          `"${(eq.idleCategory || '').replace(/"/g, '""')}"`,
+          eq.idleHours || 0,
+          `"${(eq.stationLocation || '').replace(/"/g, '""')}"`,
+          `"${(eq.reasonAndAction || '').replace(/"/g, '""')}"`
+        ].join(','));
+      });
+    }
+
+    csvLines.push('');
+    csvLines.push('DAILY HSE COMPLIANCE & SAFETY INCIDENTS');
+    csvLines.push(`"Toolbox Talk Conducted: ${toolboxTalkConducted ? 'Yes' : 'No'}","Topic: ${(toolboxTalkTopic || '').replace(/"/g, '""')}","Attendees: ${toolboxAttendees || 0}","PPE / Traffic Checklist: ${(safetyChecklistNote || '').replace(/"/g, '""')}"`);
+    if (safetyIncidents.length > 0) {
+      csvLines.push(['Time', 'Station / Location', 'Incident Type', 'Severity', 'Persons Involved', 'Description', 'Immediate Corrective Action', 'Reported To', 'Status'].join(','));
+      safetyIncidents.forEach(inc => {
+        csvLines.push([
+          `"${(inc.time || '').replace(/"/g, '""')}"`,
+          `"${(inc.locationStation || '').replace(/"/g, '""')}"`,
+          `"${(inc.incidentType || '').replace(/"/g, '""')}"`,
+          `"${(inc.severity || '').replace(/"/g, '""')}"`,
+          `"${(inc.personsInvolved || '').replace(/"/g, '""')}"`,
+          `"${(inc.description || '').replace(/"/g, '""')}"`,
+          `"${(inc.immediateAction || '').replace(/"/g, '""')}"`,
+          `"${(inc.reportedTo || '').replace(/"/g, '""')}"`,
+          `"${(inc.status || '').replace(/"/g, '""')}"`
+        ].join(','));
+      });
+    }
+
+    const csvContent = 'data:text/csv;charset=utf-8,' + csvLines.join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
@@ -2026,6 +2375,15 @@ export default function DailyActivitiesView({
               >
                 <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                 <span>Templates ({templates.length})</span>
+              </button>
+
+              <button
+                onClick={() => handleDownloadDprPdf(selectedDate)}
+                className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                title="Download Official Daily Progress Report (A4 PDF Format)"
+              >
+                <FileDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                <span>Export DPR PDF</span>
               </button>
 
               <button
@@ -2313,8 +2671,8 @@ export default function DailyActivitiesView({
           </div>
         )}
 
-        {/* TODAY'S SNAPSHOT STRIP (3 SPACIOUS SUMMARY CARDS) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 print:grid-cols-3">
+        {/* TODAY'S SNAPSHOT STRIP (4 SPACIOUS SUMMARY CARDS) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:grid-cols-4">
           {/* Card 1: Daily Km Accomplishment */}
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -2386,7 +2744,7 @@ export default function DailyActivitiesView({
             </div>
           </button>
 
-          {/* Card 3: Crew, Fleet & Plant */}
+          {/* Card 3: Crew, Fleet & Idle Equipment */}
           <button
             type="button"
             onClick={() => setActiveTab('resources')}
@@ -2394,14 +2752,44 @@ export default function DailyActivitiesView({
           >
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              Crew, Fleet &amp; Plant
+              Crew, Fleet &amp; Idle
             </span>
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline justify-between gap-2 flex-wrap">
               <span className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">
                 {summaryStats.totalLaborCount} crew
               </span>
               <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {summaryStats.totalFleet} fleet · {summaryStats.totalProductionUnits} plants
+                {summaryStats.activeEquipment} active ·{' '}
+                <span className={summaryStats.registeredIdleUnits > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
+                  {summaryStats.registeredIdleUnits} idle
+                </span>
+                {' · '}{summaryStats.totalProductionUnits} plants
+              </span>
+            </div>
+          </button>
+
+          {/* Card 4: Safety & HSE Compliance */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('safety')}
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-4 transition flex flex-col justify-between gap-2 cursor-pointer ${
+              summaryStats.safetyIncidentCount > 0
+                ? 'border-rose-300 dark:border-rose-800 hover:border-rose-400'
+                : 'border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
+            }`}
+          >
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+              <ShieldAlert className={`w-3.5 h-3.5 ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
+              Safety &amp; HSE Status
+            </span>
+            <div className="flex items-baseline justify-between gap-2 flex-wrap">
+              <span className={`text-lg font-bold tabular-nums ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                {summaryStats.safetyIncidentCount === 0
+                  ? 'Zero Incidents'
+                  : `${summaryStats.safetyIncidentCount} Incident${summaryStats.safetyIncidentCount > 1 ? 's' : ''}`}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                Toolbox: {toolboxTalkConducted ? `Yes (${toolboxAttendees})` : 'Pending'}
               </span>
             </div>
           </button>
@@ -2428,7 +2816,31 @@ export default function DailyActivitiesView({
               }`}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>Crew, Fleet &amp; Plant</span>
+              <span>Crew, Fleet &amp; Idle</span>
+              {summaryStats.registeredIdleUnits > 0 && (
+                <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
+                  activeTab === 'resources' ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                }`}>
+                  {summaryStats.registeredIdleUnits} idle
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('safety')}
+              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                activeTab === 'safety' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ShieldAlert className={`w-3.5 h-3.5 ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-400' : ''}`} />
+              <span>Safety &amp; Incidents</span>
+              {summaryStats.safetyIncidentCount > 0 && (
+                <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
+                  activeTab === 'safety' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                }`}>
+                  {summaryStats.safetyIncidentCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -3358,6 +3770,7 @@ export default function DailyActivitiesView({
           {/* SEPARATE STRUCTURE SUB-REGISTER TABLES (14. RCP Pipe, 15. Box Culvert, 16. Slab Culvert, 17. Bridge) */}
           <SpecialStructuresStandaloneTables
             project={project}
+            onUpdateProject={onUpdateProject}
             selectedDate={selectedDate}
             activities={activities}
             currentActivities={currentActivities}
@@ -3546,6 +3959,16 @@ export default function DailyActivitiesView({
               </div>
               {!isReadonly && (
                 <div className="flex items-center gap-2 print:hidden">
+                  {(summaryStats.standbyEquipment + summaryStats.breakdownEquipment) > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSyncIdleFromFleet}
+                      className="text-xs text-amber-700 dark:text-amber-300 hover:text-amber-900 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 transition cursor-pointer"
+                      title="Copy standby, down, and maintenance counts into Idle Equipment Register"
+                    >
+                      <Wrench className="w-3.5 h-3.5" /> Sync Idle ({summaryStats.standbyEquipment + summaryStats.breakdownEquipment})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -3746,18 +4169,55 @@ export default function DailyActivitiesView({
                       </td>
                       {!isReadonly && (
                         <td className="p-1 text-center print:hidden">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = equipmentFleet.filter((_, i) => i !== idx);
-                              setEquipmentFleet(next);
-                              scheduleResourceSync({ equipmentFleet: next }, 'Removed equipment unit');
-                            }}
-                            className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 rounded cursor-pointer"
-                            title="Remove equipment"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center justify-center gap-1">
+                            {((Number(eq.standbyCount) || 0) + (Number(eq.breakdownCount) || 0) + (Number(eq.maintenanceCount) || 0)) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const st = Number(eq.standbyCount) || 0;
+                                  const br = Number(eq.breakdownCount) || 0;
+                                  const mn = Number(eq.maintenanceCount) || 0;
+                                  const idleCat: DailyIdleEquipmentRecord['idleCategory'] =
+                                    br > 0 ? 'Mechanical Breakdown'
+                                      : mn > 0 ? 'Preventive Maintenance'
+                                        : 'Standby (No Front / Waiting)';
+                                  const qty = br > 0 ? br : mn > 0 ? mn : st;
+                                  const next: DailyIdleEquipmentRecord[] = [
+                                    ...idleEquipmentList,
+                                    {
+                                      id: `idle_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                                      equipmentName: eq.name || 'Equipment Unit',
+                                      plateOrSerialNo: '',
+                                      capacityOrType: eq.typeCapacity || '',
+                                      quantity: Math.max(1, qty),
+                                      idleCategory: idleCat,
+                                      idleHours: Math.max(0, 8 - (Number(eq.workingHours) || 0)) || 8,
+                                      stationLocation: eq.remarks || '',
+                                      reasonAndAction: ''
+                                    }
+                                  ];
+                                  setIdleEquipmentList(next);
+                                  scheduleResourceSync({ idleEquipmentList: next }, `Logged idle equipment from ${eq.name}`);
+                                }}
+                                className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-1.5 py-0.5 rounded hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                                title="Register non-working units into Idle Equipment Register"
+                              >
+                                + Idle
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = equipmentFleet.filter((_, i) => i !== idx);
+                                setEquipmentFleet(next);
+                                scheduleResourceSync({ equipmentFleet: next }, 'Removed equipment unit');
+                              }}
+                              className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 rounded cursor-pointer"
+                              title="Remove equipment"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -3787,6 +4247,272 @@ export default function DailyActivitiesView({
                       </td>
                       <td colSpan={isReadonly ? 2 : 3} className="p-2 text-center text-slate-500">
                         Combined Fleet: {equipmentFleet.reduce((acc, eq) => acc + (Number(eq.operatingCount) || 0) + (Number(eq.standbyCount) || 0) + (Number(eq.breakdownCount) || 0) + (Number(eq.maintenanceCount) || 0), 0)} units
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </div>
+
+          {/* 2.2b Idle & Non-Working Equipment Register */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+            <div className="p-3 bg-amber-50/70 dark:bg-amber-950/30 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Wrench className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
+                  Idle &amp; Non-Working Equipment Register
+                </h3>
+                <span className={`text-[11px] font-mono font-semibold px-2 py-0.5 rounded border tabular-nums ${
+                  summaryStats.registeredIdleUnits > 0
+                    ? 'text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800'
+                    : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800'
+                }`}>
+                  {summaryStats.registeredIdleUnits} Idle Units · {summaryStats.totalIdleHours.toFixed(1)} Total Idle Hrs
+                </span>
+              </div>
+              {!isReadonly && (
+                <div className="flex items-center gap-2 print:hidden flex-wrap">
+                  {(summaryStats.standbyEquipment + summaryStats.breakdownEquipment) > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSyncIdleFromFleet}
+                      className="text-xs text-slate-700 dark:text-slate-200 hover:text-slate-900 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 transition cursor-pointer"
+                      title="Pull standby, breakdown, and maintenance rows from Fleet Deployment above"
+                    >
+                      <RefreshCw className="w-3 h-3 text-amber-600" /> Sync from Fleet
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: DailyIdleEquipmentRecord[] = [
+                        ...idleEquipmentList,
+                        {
+                          id: `idle_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                          equipmentName: '',
+                          plateOrSerialNo: '',
+                          capacityOrType: '',
+                          quantity: 1,
+                          idleCategory: 'Mechanical Breakdown',
+                          idleHours: 8,
+                          stationLocation: '',
+                          reasonAndAction: ''
+                        }
+                      ];
+                      setIdleEquipmentList(next);
+                      scheduleResourceSync({ idleEquipmentList: next }, 'Registered idle equipment unit');
+                    }}
+                    className="text-xs text-amber-800 dark:text-amber-200 hover:text-amber-950 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Register Idle Equipment
+                  </button>
+                  {idleEquipmentList.length > 0 && (
+                    confirmActionKey === 'clr_idle_equip' ? (
+                      <div className="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded px-2 py-0.5">
+                        <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">Clear idle log?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIdleEquipmentList([]);
+                            scheduleResourceSync({ idleEquipmentList: [] }, 'Cleared idle equipment register');
+                            setConfirmActionKey(null);
+                          }}
+                          className="text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 px-1.5 py-0.5 rounded cursor-pointer"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmActionKey(null)}
+                          className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 px-1.5 py-0.5 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmActionKey('clr_idle_equip')}
+                        className="text-xs text-rose-600 dark:text-rose-400 hover:text-rose-800 font-medium px-2 py-1 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
+                    <th className="p-2 border-r border-slate-200 dark:border-slate-700 min-w-[150px]">Machine / Equipment Name</th>
+                    <th className="p-2 w-28 border-r border-slate-200 dark:border-slate-700">Plate / Serial #</th>
+                    <th className="p-2 w-28 border-r border-slate-200 dark:border-slate-700">Capacity / Type</th>
+                    <th className="p-2 w-14 text-center border-r border-slate-200 dark:border-slate-700">Qty</th>
+                    <th className="p-2 w-48 border-r border-slate-200 dark:border-slate-700">Idle Reason Category</th>
+                    <th className="p-2 w-20 text-center border-r border-slate-200 dark:border-slate-700">Idle Hrs</th>
+                    <th className="p-2 w-32 border-r border-slate-200 dark:border-slate-700">Station / Yard</th>
+                    <th className="p-2 min-w-[180px] border-r border-slate-200 dark:border-slate-700">Root Cause &amp; Recovery Plan</th>
+                    {!isReadonly && <th className="p-2 w-10 text-center print:hidden"></th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {idleEquipmentList.length > 0 ? idleEquipmentList.map((eq, idx) => (
+                    <tr key={eq.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition text-slate-800 dark:text-slate-100">
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 font-medium">
+                        <input
+                          value={eq.equipmentName}
+                          disabled={isReadonly}
+                          onChange={e => {
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, equipmentName: e.target.value } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle machine name');
+                          }}
+                          placeholder="e.g. Dump Truck Sino 20T"
+                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-medium"
+                        />
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                        <input
+                          value={eq.plateOrSerialNo || ''}
+                          disabled={isReadonly}
+                          onChange={e => {
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, plateOrSerialNo: e.target.value } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle machine plate/ID');
+                          }}
+                          placeholder="ET-3-44210"
+                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono text-[11px] text-slate-600 dark:text-slate-300"
+                        />
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                        <input
+                          value={eq.capacityOrType || ''}
+                          disabled={isReadonly}
+                          onChange={e => {
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, capacityOrType: e.target.value } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle machine capacity');
+                          }}
+                          placeholder="16 m³ / 140HP"
+                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-600 dark:text-slate-300"
+                        />
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center">
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          disabled={isReadonly}
+                          value={eq.quantity ?? 1}
+                          onChange={e => {
+                            const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, quantity: val } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle equipment quantity');
+                          }}
+                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-amber-700 dark:text-amber-300"
+                        />
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                        <select
+                          disabled={isReadonly}
+                          value={eq.idleCategory}
+                          onChange={e => {
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, idleCategory: e.target.value as DailyIdleEquipmentRecord['idleCategory'] } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle equipment reason category');
+                          }}
+                          className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-100 outline-none"
+                        >
+                          {IDLE_EQUIPMENT_CATEGORIES.map(cat => (
+                            <option key={cat} value={cat}>{cat}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center">
+                        <input
+                          type="number"
+                          min={0}
+                          max={24}
+                          step={0.5}
+                          disabled={isReadonly}
+                          value={eq.idleHours ?? 0}
+                          onChange={e => {
+                            const val = Math.max(0, parseFloat(e.target.value) || 0);
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, idleHours: val } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle equipment hours');
+                          }}
+                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-rose-700 dark:text-rose-400"
+                        />
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                        <input
+                          value={eq.stationLocation || ''}
+                          disabled={isReadonly}
+                          onChange={e => {
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, stationLocation: e.target.value } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle machine location');
+                          }}
+                          placeholder="Camp Workshop / Km"
+                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-600 dark:text-slate-300"
+                        />
+                      </td>
+                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                        <input
+                          value={eq.reasonAndAction || ''}
+                          disabled={isReadonly}
+                          onChange={e => {
+                            const next = idleEquipmentList.map((item, i) => i === idx ? { ...item, reasonAndAction: e.target.value } : item);
+                            setIdleEquipmentList(next);
+                            scheduleResourceSync({ idleEquipmentList: next }, 'Updated idle equipment cause & recovery plan');
+                          }}
+                          placeholder="Hydraulic hose burst; spares dispatched..."
+                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-600 dark:text-slate-300"
+                        />
+                      </td>
+                      {!isReadonly && (
+                        <td className="p-1 text-center print:hidden">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = idleEquipmentList.filter((_, i) => i !== idx);
+                              setIdleEquipmentList(next);
+                              scheduleResourceSync({ idleEquipmentList: next }, 'Removed idle equipment entry');
+                            }}
+                            className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 rounded cursor-pointer"
+                            title="Remove idle equipment entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  )) : (
+                    <tr>
+                      <td colSpan={isReadonly ? 8 : 9} className="p-3 text-center text-slate-400 dark:text-slate-500 italic">
+                        No idle or broken-down equipment registered for {selectedDate}. Click &quot;+ Register Idle Equipment&quot; above to document standby/down machinery.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+                {idleEquipmentList.length > 0 && (
+                  <tfoot>
+                    <tr className="bg-amber-50/60 dark:bg-amber-950/20 font-bold text-slate-800 dark:text-slate-200 border-t border-slate-200 dark:border-slate-700">
+                      <td colSpan={3} className="p-2 text-right">Total Registered Idle Equipment:</td>
+                      <td className="p-2 text-center font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                        {summaryStats.registeredIdleUnits}
+                      </td>
+                      <td className="p-2 text-right text-slate-500 dark:text-slate-400">Total Machine-Hours Lost:</td>
+                      <td className="p-2 text-center font-mono tabular-nums text-rose-700 dark:text-rose-300">
+                        {summaryStats.totalIdleHours.toFixed(1)}h
+                      </td>
+                      <td colSpan={isReadonly ? 2 : 3} className="p-2 text-slate-500 dark:text-slate-400 text-[11px]">
+                        Included in Daily Progress Report (DPR) &amp; Monthly Audit
                       </td>
                     </tr>
                   </tfoot>
@@ -4407,7 +5133,377 @@ export default function DailyActivitiesView({
           </div>
         </div>
 
-        {/* 3. NOTES, FIELD CHALLENGES & WORK PLAN FOR TOMORROW */}
+        {/* 3. ROAD CONSTRUCTION SAFETY, TOOLBOX TALK & INCIDENT REPORTING FORMAT */}
+        <div className={(activeTab === 'all' || activeTab === 'safety') ? 'space-y-5' : 'hidden print:block space-y-5'}>
+          {/* 3.1 Daily HSE Compliance & Pre-Shift Toolbox Talk */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+            <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <ShieldAlert className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
+                  Daily Road Construction HSE &amp; Pre-Shift Toolbox Talk Compliance
+                </h3>
+              </div>
+              <span className={`text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded border ${
+                toolboxTalkConducted
+                  ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800'
+                  : 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800'
+              }`}>
+                {toolboxTalkConducted ? `Conducted (${toolboxAttendees} Personnel)` : 'Toolbox Talk Not Yet Logged'}
+              </span>
+            </div>
+
+            <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 text-xs">
+              <div className="md:col-span-3 flex items-center gap-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2">
+                <input
+                  id="toolbox-conducted-toggle"
+                  type="checkbox"
+                  disabled={isReadonly}
+                  checked={toolboxTalkConducted}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setToolboxTalkConducted(checked);
+                    scheduleResourceSync({ toolboxTalkConducted: checked }, 'Updated toolbox talk compliance');
+                  }}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                />
+                <label htmlFor="toolbox-conducted-toggle" className="font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                  Toolbox Talk Conducted
+                </label>
+              </div>
+
+              <div className="md:col-span-6">
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Safety Briefing Topic
+                </label>
+                <input
+                  type="text"
+                  disabled={isReadonly}
+                  value={toolboxTalkTopic}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setToolboxTalkTopic(val);
+                    scheduleResourceSync({ toolboxTalkTopic: val }, 'Updated toolbox talk topic');
+                  }}
+                  placeholder="e.g. Traffic flagging, PPE enforcement, trench shoring & equipment blind-spot safety"
+                  className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="md:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Crew Attendees
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={isReadonly}
+                  value={toolboxAttendees}
+                  onChange={e => {
+                    const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                    setToolboxAttendees(val);
+                    scheduleResourceSync({ toolboxAttendees: val }, 'Updated toolbox talk attendee count');
+                  }}
+                  className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="md:col-span-12">
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Work-Zone Safety, Traffic Control, Signage &amp; PPE Inspection Note
+                </label>
+                <input
+                  type="text"
+                  disabled={isReadonly}
+                  value={safetyChecklistNote}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setSafetyChecklistNote(val);
+                    scheduleResourceSync({ safetyChecklistNote: val }, 'Updated work-zone HSE inspection note');
+                  }}
+                  placeholder="Confirm detour barricades, flagmen stations, reflective vests/helmets, fire extinguishers & first-aid kits verified..."
+                  className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 3.2 Safety Incident & Near-Miss Reporting Format */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+            <div className="p-3 bg-rose-50/70 dark:bg-rose-950/30 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
+                  Safety Incident &amp; Near-Miss Reporting Register
+                </h3>
+                <span className={`text-[11px] font-mono font-semibold px-2 py-0.5 rounded border tabular-nums ${
+                  safetyIncidents.length > 0
+                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800'
+                    : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800'
+                }`}>
+                  {safetyIncidents.length > 0
+                    ? `${safetyIncidents.length} Incident${safetyIncidents.length > 1 ? 's' : ''} Reported`
+                    : 'Zero Incidents (Safe Operations)'}
+                </span>
+              </div>
+              {!isReadonly && (
+                <div className="flex items-center gap-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                      const next: DailySafetyIncidentRecord[] = [
+                        ...safetyIncidents,
+                        {
+                          id: `saf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                          time: hhmm,
+                          locationStation: '',
+                          incidentType: 'Near Miss',
+                          severity: 'Low',
+                          personsInvolved: '',
+                          description: '',
+                          immediateAction: '',
+                          reportedTo: 'Resident Engineer / HSE Officer',
+                          status: 'Open'
+                        }
+                      ];
+                      setSafetyIncidents(next);
+                      scheduleResourceSync({ safetyIncidents: next }, 'Added daily safety incident report');
+                    }}
+                    className="text-xs text-rose-700 dark:text-rose-200 hover:text-rose-950 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-rose-100 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Report Safety Incident
+                  </button>
+                  {safetyIncidents.length > 0 && (
+                    confirmActionKey === 'clr_safety' ? (
+                      <div className="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded px-2 py-0.5">
+                        <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">Clear incidents?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSafetyIncidents([]);
+                            scheduleResourceSync({ safetyIncidents: [] }, 'Cleared daily safety incidents');
+                            setConfirmActionKey(null);
+                          }}
+                          className="text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 px-1.5 py-0.5 rounded cursor-pointer"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmActionKey(null)}
+                          className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 px-1.5 py-0.5 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmActionKey('clr_safety')}
+                        className="text-xs text-rose-600 dark:text-rose-400 hover:text-rose-800 font-medium px-2 py-1 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+
+            {safetyIncidents.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
+                      <th className="p-2 w-20 border-r border-slate-200 dark:border-slate-700">Time</th>
+                      <th className="p-2 w-28 border-r border-slate-200 dark:border-slate-700">Station / Area</th>
+                      <th className="p-2 w-44 border-r border-slate-200 dark:border-slate-700">Incident Type</th>
+                      <th className="p-2 w-24 border-r border-slate-200 dark:border-slate-700">Severity</th>
+                      <th className="p-2 w-32 border-r border-slate-200 dark:border-slate-700">Persons / Unit</th>
+                      <th className="p-2 min-w-[180px] border-r border-slate-200 dark:border-slate-700">Description of Incident</th>
+                      <th className="p-2 min-w-[180px] border-r border-slate-200 dark:border-slate-700">Immediate Corrective Action</th>
+                      <th className="p-2 w-32 border-r border-slate-200 dark:border-slate-700">Reported To</th>
+                      <th className="p-2 w-32 border-r border-slate-200 dark:border-slate-700">Status</th>
+                      {!isReadonly && <th className="p-2 w-10 text-center print:hidden"></th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {safetyIncidents.map((inc, idx) => (
+                      <tr key={inc.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition text-slate-800 dark:text-slate-100">
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <input
+                            type="time"
+                            value={inc.time || ''}
+                            disabled={isReadonly}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, time: e.target.value } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident time');
+                            }}
+                            className="w-full bg-transparent px-1 py-0.5 outline-none font-mono text-[11px]"
+                          />
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <input
+                            value={inc.locationStation}
+                            disabled={isReadonly}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, locationStation: e.target.value } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident location');
+                            }}
+                            placeholder="Km 205+400"
+                            className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-medium"
+                          />
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <select
+                            disabled={isReadonly}
+                            value={inc.incidentType}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, incidentType: e.target.value as DailySafetyIncidentRecord['incidentType'] } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident type');
+                            }}
+                            className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-1 text-[11px] font-medium outline-none"
+                          >
+                            {SAFETY_INCIDENT_TYPES.map(t => (
+                              <option key={t} value={t}>{t}</option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <select
+                            disabled={isReadonly}
+                            value={inc.severity}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, severity: e.target.value as DailySafetyIncidentRecord['severity'] } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident severity');
+                            }}
+                            className={`w-full border rounded px-1.5 py-1 text-[11px] font-bold outline-none ${
+                              inc.severity === 'Critical' || inc.severity === 'High'
+                                ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                : inc.severity === 'Moderate'
+                                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {SAFETY_INCIDENT_SEVERITIES.map(sev => (
+                              <option key={sev} value={sev}>{sev}</option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <input
+                            value={inc.personsInvolved || ''}
+                            disabled={isReadonly}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, personsInvolved: e.target.value } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated persons involved in incident');
+                            }}
+                            placeholder="Operator / Flagman"
+                            className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-700 dark:text-slate-200"
+                          />
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <input
+                            value={inc.description}
+                            disabled={isReadonly}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, description: e.target.value } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident description');
+                            }}
+                            placeholder="What happened & root cause..."
+                            className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded"
+                          />
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <input
+                            value={inc.immediateAction}
+                            disabled={isReadonly}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, immediateAction: e.target.value } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident immediate action');
+                            }}
+                            placeholder="First aid / detour / halt..."
+                            className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded"
+                          />
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <input
+                            value={inc.reportedTo || ''}
+                            disabled={isReadonly}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, reportedTo: e.target.value } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident recipient');
+                            }}
+                            placeholder="RE / HSE Officer"
+                            className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-600 dark:text-slate-300"
+                          />
+                        </td>
+                        <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
+                          <select
+                            disabled={isReadonly}
+                            value={inc.status}
+                            onChange={e => {
+                              const next = safetyIncidents.map((item, i) => i === idx ? { ...item, status: e.target.value as DailySafetyIncidentRecord['status'] } : item);
+                              setSafetyIncidents(next);
+                              scheduleResourceSync({ safetyIncidents: next }, 'Updated safety incident status');
+                            }}
+                            className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-1 text-[11px] font-semibold outline-none"
+                          >
+                            <option value="Open">Open</option>
+                            <option value="Under Investigation">Under Investigation</option>
+                            <option value="Closed / Mitigated">Closed / Mitigated</option>
+                          </select>
+                        </td>
+                        {!isReadonly && (
+                          <td className="p-1 text-center print:hidden">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = safetyIncidents.filter((_, i) => i !== idx);
+                                setSafetyIncidents(next);
+                                scheduleResourceSync({ safetyIncidents: next }, 'Removed safety incident entry');
+                              }}
+                              className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 rounded cursor-pointer"
+                              title="Remove safety incident"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-4 flex items-center justify-between gap-3 bg-emerald-50/40 dark:bg-emerald-950/10 text-xs">
+                <div className="flex items-center gap-2.5 text-emerald-800 dark:text-emerald-300">
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>
+                    <strong>Zero Safety Incidents Reported</strong> for {formatDisplayDate(selectedDate)}. All active road construction zones maintained safe operations.
+                  </span>
+                </div>
+                {!isReadonly && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 print:hidden">
+                    Use &quot;+ Report Safety Incident&quot; above if an incident or near-miss occurs.
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 4. NOTES, FIELD CHALLENGES & WORK PLAN FOR TOMORROW */}
         <div className={(activeTab === 'all' || activeTab === 'challenges') ? 'space-y-5' : 'hidden print:block space-y-5'}>
           {/* Daily Notes — Construction Manager Field Context */}
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
@@ -4791,20 +5887,34 @@ export default function DailyActivitiesView({
               </div>
 
               {/* Target Date Snapshot */}
-              <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3 space-y-1.5 text-[11px]">
-                <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
-                  <span>Report Snapshot for {formatDisplayDate(printTargetDate)}:</span>
-                  <span className="text-blue-600 dark:text-blue-400 font-mono tabular-nums">
-                    {activities.filter(a => a.date === printTargetDate).length} Activities
-                  </span>
-                </div>
-                <p className="text-slate-500 dark:text-slate-400">
-                  This generates the Daily Progress Report for {printTargetDate} with all recorded tasks, cumulative totals, plant production, crew/fleet deployment, and signature blocks.
-                </p>
-              </div>
+              {(() => {
+                const targetActCount = activities.filter(a => a.date === printTargetDate).length;
+                const targetHydrated = printTargetDate === selectedDate
+                  ? { safetyIncidents, idleEquipmentList }
+                  : hydrateDayFieldsFromProject(project, printTargetDate);
+                const targetIdleUnits = (targetHydrated.idleEquipmentList || []).reduce(
+                  (sum, eq) => sum + Math.max(1, Number(eq.quantity) || 1),
+                  0
+                );
+                const targetSafetyCount = (targetHydrated.safetyIncidents || []).length;
+
+                return (
+                  <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3 space-y-2 text-[11px]">
+                    <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between flex-wrap gap-1">
+                      <span>Report Snapshot for {formatDisplayDate(printTargetDate)}:</span>
+                      <span className="text-blue-600 dark:text-blue-400 font-mono tabular-nums">
+                        {targetActCount} Activities · {targetIdleUnits} Idle Units · {targetSafetyCount} Incidents
+                      </span>
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      Generates the official ERA Daily Progress Report for {printTargetDate} including road construction quantities, HSE &amp; safety incident register, deployed &amp; idle equipment, crew/materials/plant logs, and signature blocks.
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
 
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex justify-end gap-2 text-xs">
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex flex-wrap justify-end gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setIsPrintSpecificDayOpen(false)}
@@ -4814,11 +5924,22 @@ export default function DailyActivitiesView({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  handleDownloadDprPdf(printTargetDate);
+                  setIsPrintSpecificDayOpen(false);
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-md transition cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>Download DPR PDF</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleExecutePrintForDate(printTargetDate)}
-                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-md transition cursor-pointer"
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-md transition cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Report for {printTargetDate}</span>
+                <span>Print Screen View</span>
               </button>
             </div>
           </div>
