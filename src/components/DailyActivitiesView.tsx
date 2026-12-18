@@ -1547,7 +1547,10 @@ export default function DailyActivitiesView({
       }
     }
 
-    const priorRecord = structKey ? getPreviousRecordForLocation(activities, structKey, loc, selectedDate) : undefined;
+    const isExplicitPreset = Boolean(cleanLocationLabel(locationPreset));
+    const priorRecord = structKey && isExplicitPreset
+      ? getPreviousRecordForLocation(activities, structKey, loc, selectedDate)
+      : undefined;
     const initialWeights = structKey
       ? resolveStructureWeightsPct(structKey, priorRecord?.stageWeights, project.structureStageWeights?.[structKey])
       : undefined;

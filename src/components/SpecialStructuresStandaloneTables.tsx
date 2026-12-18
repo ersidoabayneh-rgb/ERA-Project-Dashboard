@@ -434,7 +434,7 @@ export function generateUniqueStructureLocation(
     'Bridge';
 
   const trimmedPreset = cleanLocationLabel(basePreset);
-  if (trimmedPreset && !existingKeys.has(normalizeLocationKey(trimmedPreset))) {
+  if (trimmedPreset && !existingKeys.has(normalizeLocationKey(trimmedPreset)) && !allExistingKeys.has(normalizeLocationKey(trimmedPreset))) {
     return trimmedPreset;
   }
 
@@ -970,9 +970,9 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
   const [selectedPipeLocation, setSelectedPipeLocation] = useState<string>('200+313');
   const [customPipeLocation, setCustomPipeLocation] = useState<string>('');
   const [selectedPipeStage, setSelectedPipeStage] = useState<PipeConstructionStage>('Excavation');
-  const [selectedPipeStagePct, setSelectedPipeStagePct] = useState<number>(100);
-  const [selectedPipeStageKm, setSelectedPipeStageKm] = useState<number>(0.20);
-  const [selectedPipePreview, setSelectedPipePreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 20, toDateNo: 0.2, dailyNo: 0.2 });
+  const [selectedPipeStagePct, setSelectedPipeStagePct] = useState<number>(0);
+  const [selectedPipeStageKm, setSelectedPipeStageKm] = useState<number>(0);
+  const [selectedPipePreview, setSelectedPipePreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 20, toDateNo: 0, dailyNo: 0 });
   const [isPipeScrollEnabled, setIsPipeScrollEnabled] = useState<boolean>(true);
   const pipeTableScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -981,27 +981,27 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
   const [selectedBoxLocation, setSelectedBoxLocation] = useState<string>('Box Culvert @ Km 195+600 (2x2m)');
   const [customBoxLocation, setCustomBoxLocation] = useState<string>('');
   const [selectedBoxStage, setSelectedBoxStage] = useState<BoxCulvertStage>('Excavation & Blinding');
-  const [selectedBoxStagePct, setSelectedBoxStagePct] = useState<number>(100);
-  const [selectedBoxStageKm, setSelectedBoxStageKm] = useState<number>(0.1667);
-  const [selectedBoxPreview, setSelectedBoxPreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0.1667, dailyNo: 0.1667 });
+  const [selectedBoxStagePct, setSelectedBoxStagePct] = useState<number>(0);
+  const [selectedBoxStageKm, setSelectedBoxStageKm] = useState<number>(0);
+  const [selectedBoxPreview, setSelectedBoxPreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0, dailyNo: 0 });
 
   // Section 16 Slab Culvert States
   const [slabFilterStage, setSlabFilterStage] = useState<string>('ALL');
   const [selectedSlabLocation, setSelectedSlabLocation] = useState<string>('Slab Culvert @ Km 197+200 (Span 4m)');
   const [customSlabLocation, setCustomSlabLocation] = useState<string>('');
   const [selectedSlabStage, setSelectedSlabStage] = useState<SlabCulvertStage>('Excavation & Footing');
-  const [selectedSlabStagePct, setSelectedSlabStagePct] = useState<number>(100);
-  const [selectedSlabStageKm, setSelectedSlabStageKm] = useState<number>(0.1667);
-  const [selectedSlabPreview, setSelectedSlabPreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0.1667, dailyNo: 0.1667 });
+  const [selectedSlabStagePct, setSelectedSlabStagePct] = useState<number>(0);
+  const [selectedSlabStageKm, setSelectedSlabStageKm] = useState<number>(0);
+  const [selectedSlabPreview, setSelectedSlabPreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0, dailyNo: 0 });
 
   // Section 17 Bridge States
   const [bridgeFilterStage, setBridgeFilterStage] = useState<string>('ALL');
   const [selectedBridgeLocation, setSelectedBridgeLocation] = useState<string>('Dermi River Bridge (Km 196+400, 3-Span)');
   const [customBridgeLocation, setCustomBridgeLocation] = useState<string>('');
   const [selectedBridgeStage, setSelectedBridgeStage] = useState<BridgeConstructionStage>('Foundation');
-  const [selectedBridgeStagePct, setSelectedBridgeStagePct] = useState<number>(100);
-  const [selectedBridgeStageKm, setSelectedBridgeStageKm] = useState<number>(0.1667);
-  const [selectedBridgePreview, setSelectedBridgePreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0.1667, dailyNo: 0.1667 });
+  const [selectedBridgeStagePct, setSelectedBridgeStagePct] = useState<number>(0);
+  const [selectedBridgeStageKm, setSelectedBridgeStageKm] = useState<number>(0);
+  const [selectedBridgePreview, setSelectedBridgePreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0, dailyNo: 0 });
 
   // Reactive weighted calculations for Quick-Update toolbars
   useEffect(() => {
@@ -1293,32 +1293,32 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
       .filter(loc => !existingKeys.has(normalizeLocationKey(loc)))
       .map((loc, idx) => {
         const prior = getPreviousRecordForLocation(activities, 'pipe', loc, selectedDate);
-        const m = computeStructureStageMetrics('pipe', [100, 100, 100, 100, 100], 0, prior, weights);
+        const m = computeStructureStageMetrics('pipe', [0, 0, 0, 0, 0], 0, prior, weights);
         return {
           id: 'act_pipe_era_' + Date.now() + '_' + idx,
           date: selectedDate,
           activityType: '14',
           activityName: 'RCP Pipe Construction',
-          description: `RCP Culvert at Stn ${loc} - Full Pipeline`,
+          description: `RCP Culvert at Stn ${loc} - Excavation`,
           startStationKm: loc,
           pipeLocation: loc,
-          pipeSelectedStage: 'Pipe Installation',
-          pipeExcavationPct: 100,
-          pipeMasonryPct: 100,
-          pipePavedWaterwayPct: 100,
-          pipeInstallationPct: 100,
-          pipeBackfillPct: 100,
+          pipeSelectedStage: 'Excavation',
+          pipeExcavationPct: 0,
+          pipeMasonryPct: 0,
+          pipePavedWaterwayPct: 0,
+          pipeInstallationPct: 0,
+          pipeBackfillPct: 0,
           pipePreviousPct: m.previousPct,
           pipeDailyProgressPct: m.dailyProgressPct,
-          pipeToDatePct: 100,
+          pipeToDatePct: m.toDatePct,
           stageWeights: weights,
-          structureToDateNo: 1,
+          structureToDateNo: m.toDateNo,
           metricKm: m.dailyExecutedNo,
           quantityExecuted: m.dailyExecutedNo,
           side: 'BHS',
           unit: 'No.',
           qcStatus: 'Approved',
-          status: 'Approved',
+          status: m.isComplete ? 'Completed' : 'Draft',
           weatherCondition: 'Sunny',
           workingHours: 8.0,
           createdAt: new Date().toISOString()
@@ -1541,33 +1541,33 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
       .filter(loc => !existingKeys.has(normalizeLocationKey(loc)))
       .map((loc, idx) => {
         const prior = getPreviousRecordForLocation(activities, 'box', loc, selectedDate);
-        const m = computeStructureStageMetrics('box', [100, 100, 100, 100, 100, 100], 0, prior, weights);
+        const m = computeStructureStageMetrics('box', [0, 0, 0, 0, 0, 0], 0, prior, weights);
         return {
           id: 'act_box_era_' + Date.now() + '_' + idx,
           date: selectedDate,
           activityType: '15',
           activityName: 'Box Culvert Construction',
-          description: `${loc} - Full Structure`,
+          description: `${loc} - Excavation & Blinding`,
           startStationKm: loc,
           boxCulvertLocation: loc,
-          boxCulvertSelectedStage: 'Top Slab',
-          boxExcavationPct: 100,
-          boxBottomSlabPct: 100,
-          boxWallsPct: 100,
-          boxTopSlabPct: 100,
-          boxWingwallsPct: 100,
-          boxBackfillPct: 100,
+          boxCulvertSelectedStage: 'Excavation & Blinding',
+          boxExcavationPct: 0,
+          boxBottomSlabPct: 0,
+          boxWallsPct: 0,
+          boxTopSlabPct: 0,
+          boxWingwallsPct: 0,
+          boxBackfillPct: 0,
           pipePreviousPct: m.previousPct,
           pipeDailyProgressPct: m.dailyProgressPct,
-          pipeToDatePct: 100,
+          pipeToDatePct: m.toDatePct,
           stageWeights: weights,
-          structureToDateNo: 1,
+          structureToDateNo: m.toDateNo,
           metricKm: m.dailyExecutedNo,
           quantityExecuted: m.dailyExecutedNo,
           side: 'BHS',
           unit: 'No.',
           qcStatus: 'Approved',
-          status: 'Approved',
+          status: m.isComplete ? 'Completed' : 'Draft',
           weatherCondition: 'Sunny',
           workingHours: 8.0,
           createdAt: new Date().toISOString()
@@ -1790,33 +1790,33 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
       .filter(loc => !existingKeys.has(normalizeLocationKey(loc)))
       .map((loc, idx) => {
         const prior = getPreviousRecordForLocation(activities, 'slab', loc, selectedDate);
-        const m = computeStructureStageMetrics('slab', [100, 100, 100, 100, 100, 100], 0, prior, weights);
+        const m = computeStructureStageMetrics('slab', [0, 0, 0, 0, 0, 0], 0, prior, weights);
         return {
           id: 'act_slab_era_' + Date.now() + '_' + idx,
           date: selectedDate,
           activityType: '16',
           activityName: 'Slab Culvert Construction',
-          description: `${loc} - Full Slab Structure`,
+          description: `${loc} - Excavation & Footing`,
           startStationKm: loc,
           slabCulvertLocation: loc,
-          slabCulvertSelectedStage: 'RC Deck Slab',
-          slabExcavationPct: 100,
-          slabAbutmentPct: 100,
-          slabDeckPct: 100,
-          slabWingwallsPct: 100,
-          slabPitchingPct: 100,
-          slabBackfillPct: 100,
+          slabCulvertSelectedStage: 'Excavation & Footing',
+          slabExcavationPct: 0,
+          slabAbutmentPct: 0,
+          slabDeckPct: 0,
+          slabWingwallsPct: 0,
+          slabPitchingPct: 0,
+          slabBackfillPct: 0,
           pipePreviousPct: m.previousPct,
           pipeDailyProgressPct: m.dailyProgressPct,
-          pipeToDatePct: 100,
+          pipeToDatePct: m.toDatePct,
           stageWeights: weights,
-          structureToDateNo: 1,
+          structureToDateNo: m.toDateNo,
           metricKm: m.dailyExecutedNo,
           quantityExecuted: m.dailyExecutedNo,
           side: 'BHS',
           unit: 'No.',
           qcStatus: 'Approved',
-          status: 'Approved',
+          status: m.isComplete ? 'Completed' : 'Draft',
           weatherCondition: 'Sunny',
           workingHours: 8.0,
           createdAt: new Date().toISOString()
@@ -2039,33 +2039,33 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
       .filter(loc => !existingKeys.has(normalizeLocationKey(loc)))
       .map((loc, idx) => {
         const prior = getPreviousRecordForLocation(activities, 'bridge', loc, selectedDate);
-        const m = computeStructureStageMetrics('bridge', [100, 100, 100, 100, 100, 100], 0, prior, weights);
+        const m = computeStructureStageMetrics('bridge', [0, 0, 0, 0, 0, 0], 0, prior, weights);
         return {
           id: 'act_bridge_era_' + Date.now() + '_' + idx,
           date: selectedDate,
           activityType: '17',
           activityName: 'Bridge Construction',
-          description: `${loc} - Full Bridge Structure`,
+          description: `${loc} - Foundation`,
           startStationKm: loc,
           bridgeLocation: loc,
-          bridgeSelectedStage: 'Slab',
-          bridgeFoundationPct: 100,
-          bridgeAbutmentPct: 100,
-          bridgePierPct: 100,
-          bridgeGirderPct: 100,
-          bridgeSlabPct: 100,
-          bridgeApproachPct: 100,
+          bridgeSelectedStage: 'Foundation',
+          bridgeFoundationPct: 0,
+          bridgeAbutmentPct: 0,
+          bridgePierPct: 0,
+          bridgeGirderPct: 0,
+          bridgeSlabPct: 0,
+          bridgeApproachPct: 0,
           bridgePrevious: m.previousPct,
           bridgeDailyProgress: m.dailyProgressPct,
-          bridgeToDate: 100,
+          bridgeToDate: m.toDatePct,
           stageWeights: weights,
-          structureToDateNo: 1,
+          structureToDateNo: m.toDateNo,
           metricKm: m.dailyExecutedNo,
           quantityExecuted: m.dailyExecutedNo,
           side: 'BHS',
           unit: 'No.',
           qcStatus: 'Approved',
-          status: 'Approved',
+          status: m.isComplete ? 'Completed' : 'Draft',
           weatherCondition: 'Sunny',
           workingHours: 8.0,
           createdAt: new Date().toISOString()
@@ -2967,7 +2967,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                         <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5">
                           <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">Progress:</span>
                           <div className="flex items-center gap-1">
-                            {[50, 70, 85, 95, 100].map(val => (
+                            {[0, 50, 70, 85, 95, 100].map(val => (
                               <button
                                 key={val}
                                 type="button"
@@ -3679,7 +3679,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                         <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5">
                           <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">Progress:</span>
                           <div className="flex items-center gap-1">
-                            {[50, 70, 85, 95, 100].map(val => (
+                            {[0, 50, 70, 85, 95, 100].map(val => (
                               <button
                                 key={val}
                                 type="button"
@@ -4292,7 +4292,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                         <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5">
                           <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">Progress:</span>
                           <div className="flex items-center gap-1">
-                            {[50, 70, 85, 95, 100].map(val => (
+                            {[0, 50, 70, 85, 95, 100].map(val => (
                               <button
                                 key={val}
                                 type="button"
@@ -4905,7 +4905,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                         <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5">
                           <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">Progress:</span>
                           <div className="flex items-center gap-1">
-                            {[25, 50, 75, 90, 100].map(val => (
+                            {[0, 25, 50, 75, 90, 100].map(val => (
                               <button
                                 key={val}
                                 type="button"
