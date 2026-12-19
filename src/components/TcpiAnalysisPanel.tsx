@@ -1,11 +1,13 @@
 import React, { useMemo } from 'react';
-import { TrendingUp, AlertTriangle, CheckCircle2, Target } from 'lucide-react';
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Project } from '../types';
 import { EacScenarioId, EvmMetrics } from '../lib/evmCalculations';
+import { EvmProfessionalEvaluation } from '../lib/evmEvaluation';
 
 interface TcpiAnalysisPanelProps {
   project: Project;
   evm: EvmMetrics;
+  evaluation?: EvmProfessionalEvaluation;
   activeScenario: EacScenarioId;
   onSelectScenario: (scenario: EacScenarioId) => void;
   formatBr: (v: number) => string;
@@ -19,9 +21,7 @@ interface TcpiEvaluation {
   thresholdText: string;
   judgmentLabel: string;
   judgmentTone: 'favorable' | 'realistic' | 'caution' | 'critical';
-  judgmentDetail: string;
   efficiencyGap: number | null;
-  efficiencyChangePct: number | null;
 }
 
 function evaluateTcpiTarget(
@@ -43,153 +43,112 @@ function evaluateTcpiTarget(
   const fmt = options?.formatBr ?? ((v: number) => v.toLocaleString());
 
   if (remainingWork <= 1) {
-    if (isThresholdMode) {
-      return {
-        value: 0,
-        remainingWork: 0,
-        remainingFunds,
-        thresholdRule: 'complete',
-        thresholdText:
-          remainingFunds >= 0
-            ? 'Baseline physical scope is earned, while Original BAC is exhausted. Maintain strict closeout cost control within 120% Budget Threshold.'
-            : 'Baseline physical scope is earned, but 120% Budget Threshold is already breached. Freeze final account extras.',
-        judgmentLabel: remainingFunds >= 0 ? 'Scope Earned · Closeout Cost Control' : 'Scope Earned · 120% Cap Breached',
-        judgmentTone: remainingFunds >= 0 ? 'caution' : 'critical',
-        judgmentDetail:
-          remainingFunds >= 0
-            ? `Original BAC is exhausted, leaving ${fmt(remainingFunds)} under the 120% Budget Threshold (${fmt(budgetThreshold)}). Enforce strict cost monitoring over final IPCs, variations, retention, and price adjustments so final settlement never breaches the 120% cap.`
-            : `Actual Cost (${fmt(AC)}) already exceeds the 120% Budget Threshold (${fmt(budgetThreshold)}) by ${fmt(Math.abs(remainingFunds))}. Enforce strict final-account auditing and reject non-contractual claims.`,
-        efficiencyGap: null,
-        efficiencyChangePct: null,
-      };
-    }
-
     return {
       value: 0,
       remainingWork: 0,
       remainingFunds,
       thresholdRule: 'complete',
-      thresholdText: 'All planned baseline value (BAC) has been earned; no remaining work efficiency constraint applies.',
-      judgmentLabel: 'Scope Earned (Complete)',
-      judgmentTone: 'favorable',
-      judgmentDetail: `Earned Value (${EV >= BAC ? '100%' : 'full BAC'}) matches Budget at Completion. Cost efficiency on remaining baseline work is no longer at risk.`,
+      thresholdText: isThresholdMode
+        ? remainingFunds >= 0
+          ? `Baseline scope is complete with ${fmt(remainingFunds)} left under the 120% ceiling for closeout.`
+          : `Baseline scope is complete, but spend exceeds the 120% ceiling by ${fmt(Math.abs(remainingFunds))}.`
+        : 'All planned baseline value has been earned. Focus on final account closeout.',
+      judgmentLabel: isThresholdMode
+        ? remainingFunds >= 0
+          ? 'Closeout Control'
+          : '120% Cap Breached'
+        : 'Scope Complete',
+      judgmentTone: isThresholdMode ? (remainingFunds >= 0 ? 'caution' : 'critical') : 'favorable',
       efficiencyGap: null,
-      efficiencyChangePct: null,
     };
   }
 
   if (remainingFunds <= 0) {
-    if (isThresholdMode) {
-      return {
-        value: null,
-        remainingWork,
-        remainingFunds,
-        thresholdRule: 'exhausted',
-        thresholdText: `120% Budget Threshold (${fmt(budgetThreshold)}) is exhausted; immediate strict cost freeze and containment required.`,
-        judgmentLabel: '120% Cap Breached · Freeze Spend',
-        judgmentTone: 'critical',
-        judgmentDetail: `Actual Cost (${fmt(AC)}) has reached or exceeded the 120% Budget Threshold (${fmt(budgetThreshold)}). Enforce an immediate freeze on unapproved variations and discretionary spending, audit all IPC measurements, and apply maximum cost control to curb further overrun.`,
-        efficiencyGap: null,
-        efficiencyChangePct: null,
-      };
-    }
-
     return {
       value: null,
       remainingWork,
       remainingFunds,
       thresholdRule: 'exhausted',
-      thresholdText: `Remaining funds (${targetName} − AC) are zero or negative; budget ceiling is already exhausted.`,
-      judgmentLabel: 'Unattainable (Budget Exhausted)',
+      thresholdText: isThresholdMode
+        ? `The 120% ceiling (${fmt(budgetThreshold)}) is exhausted. Freeze unapproved spend and audit all IPCs.`
+        : `${targetName} is already exhausted. Monitor remaining work against the 120% ceiling (${fmt(budgetThreshold)}).`,
+      judgmentLabel: isThresholdMode ? 'Cap Breached' : 'Budget Exhausted',
       judgmentTone: 'critical',
-      judgmentDetail: `Actual Cost (AC) already equals or exceeds ${targetName}. Enforce strict cost monitoring and govern remaining execution within the 120% Budget Threshold (Original Contract + 20% = ${fmt(budgetThreshold)}).`,
       efficiencyGap: null,
-      efficiencyChangePct: null,
     };
   }
 
   const tcpi = remainingWork / remainingFunds;
-  const isApproxOne = Math.abs(tcpi - 1.0) <= 0.005;
-
-  let thresholdRule: TcpiEvaluation['thresholdRule'];
-  let thresholdText: string;
-  if (isApproxOne) {
-    thresholdRule = 'equal';
-    thresholdText = isThresholdMode
-      ? 'TCPI (120%) = 1.0: Strict cost monitoring must hold planned efficiency to finish inside the 120% Budget Threshold.'
-      : 'TCPI = 1.0: Remaining work must be done at the exact planned cost efficiency.';
-  } else if (tcpi > 1.0) {
-    thresholdRule = 'greater';
-    thresholdText = isThresholdMode
-      ? 'TCPI (120%) > 1.0: Higher cost efficiency and strict spending discipline are mandatory to avoid breaching the 120% cap.'
-      : 'TCPI > 1.0: Higher cost efficiency is required than planned to hit the target.';
-  } else {
-    thresholdRule = 'less';
-    thresholdText = isThresholdMode
-      ? 'TCPI (120%) < 1.0: Remaining 120% threshold headroom is manageable only with strict cost monitoring and zero unapproved variations.'
-      : 'TCPI < 1.0: Lower cost efficiency is needed; there is budget breathing room.';
-  }
-
   const efficiencyGap = tcpi - 1.0;
-  const efficiencyChangePct = (tcpi - 1.0) * 100;
-  const pctGapStr = `${Math.abs(efficiencyChangePct).toFixed(1)}%`;
 
-  let judgmentLabel: string;
-  let judgmentTone: TcpiEvaluation['judgmentTone'];
-  let judgmentDetail: string;
-
-  if (isThresholdMode) {
-    if (tcpi < 0.995) {
-      judgmentLabel = 'Controllable · Strict Monitoring Required';
-      judgmentTone = 'realistic';
-      judgmentDetail = `Original budget is exhausted, and finishing inside the 120% Budget Threshold (${fmt(budgetThreshold)}) requires ${tcpi.toFixed(3)} efficiency. Protect the remaining ${fmt(remainingFunds)} headroom with strict IPC audits, variation freezes, and tight site cost control.`;
-    } else if (tcpi <= 1.03) {
-      judgmentLabel = 'Tight Margin · Enforce Cost Discipline';
-      judgmentTone = 'caution';
-      judgmentDetail = `Holding the 120% Budget Threshold (${fmt(budgetThreshold)}) requires ${tcpi.toFixed(3)} cost efficiency on all remaining work. Enforce strict BOQ quantity verification, eliminate waste, and block discretionary variations immediately.`;
-    } else if (tcpi <= 1.15) {
-      judgmentLabel = 'High Risk · Aggressive Cost Containment';
-      judgmentTone = 'caution';
-      judgmentDetail = `Staying under the 120% Budget Threshold demands ${tcpi.toFixed(3)} cost efficiency (+${pctGapStr} above planned baseline). Implement strict cost monitoring, value engineering, resource optimization, and rigorous IPC scrutiny immediately.`;
-    } else {
-      judgmentLabel = 'Critical Risk · Emergency Cost Control';
-      judgmentTone = 'critical';
-      judgmentDetail = `Requires ${tcpi.toFixed(3)} efficiency (+${pctGapStr} above planned baseline) to stay within the 120% Budget Threshold (${fmt(budgetThreshold)}). Without immediate cost reduction, strict variation rejection, and tight resource control, the 120% ceiling will be breached.`;
-    }
-  } else if (tcpi < 0.995) {
-    judgmentLabel = 'Achievable · Budget Breathing Room';
-    judgmentTone = 'favorable';
-    judgmentDetail = `Required future efficiency (${tcpi.toFixed(3)}) is below the 1.000 planned baseline. The project carries budget breathing room and can realistically hit ${targetName} at or slightly below planned cost efficiency.`;
-  } else if (tcpi <= 1.03) {
-    judgmentLabel = 'Realistic · Maintain Planned Pace';
-    judgmentTone = 'realistic';
-    judgmentDetail = `Required efficiency (${tcpi.toFixed(3)}) aligns closely with the 1.000 planned baseline. Hitting ${targetName} is realistic provided existing cost controls and certification discipline are sustained.`;
-  } else if (tcpi <= 1.15) {
-    judgmentLabel = 'Challenging · Recovery Needed';
-    judgmentTone = 'caution';
-    judgmentDetail = `To hit ${targetName}, remaining work requires ${tcpi.toFixed(3)} efficiency—${pctGapStr} higher than the 1.000 planned baseline. Recoverable only with active cost containment, strict variation control, and tighter IPC scrutiny.`;
-  } else {
-    judgmentLabel = 'Unrealistic · High Overrun Risk';
-    judgmentTone = 'critical';
-    judgmentDetail = `Requires ${tcpi.toFixed(3)} efficiency on remaining work—a ${pctGapStr} jump above the 1.000 planned baseline. Per PMI EVM guidance, sustaining such a sharp reversal late in delivery is typically unrealistic without scope adjustment or formal EAC re-baselining.`;
+  if (Math.abs(tcpi - 1.0) <= 0.005) {
+    return {
+      value: tcpi,
+      remainingWork,
+      remainingFunds,
+      thresholdRule: 'equal',
+      thresholdText: 'Remaining work must proceed at the exact planned cost efficiency (1.000).',
+      judgmentLabel: isThresholdMode ? 'Tight Margin' : 'Realistic',
+      judgmentTone: isThresholdMode ? 'caution' : 'realistic',
+      efficiencyGap,
+    };
   }
 
+  if (tcpi < 1.0) {
+    return {
+      value: tcpi,
+      remainingWork,
+      remainingFunds,
+      thresholdRule: 'less',
+      thresholdText: isThresholdMode
+        ? 'Manageable inside the 120% ceiling if strict spending and variation controls stay active.'
+        : 'There is budget headroom; remaining work can finish comfortably inside this target.',
+      judgmentLabel: isThresholdMode ? 'Controllable' : 'Achievable',
+      judgmentTone: isThresholdMode ? 'realistic' : 'favorable',
+      efficiencyGap,
+    };
+  }
+
+  const pctGap = `${(efficiencyGap * 100).toFixed(1)}%`;
+  if (tcpi <= 1.03) {
+    return {
+      value: tcpi,
+      remainingWork,
+      remainingFunds,
+      thresholdRule: 'greater',
+      thresholdText: `Needs slightly higher efficiency (+${pctGap}) than planned to stay inside this target.`,
+      judgmentLabel: isThresholdMode ? 'Tight Margin' : 'Realistic',
+      judgmentTone: isThresholdMode ? 'caution' : 'realistic',
+      efficiencyGap,
+    };
+  }
+  if (tcpi <= 1.15) {
+    return {
+      value: tcpi,
+      remainingWork,
+      remainingFunds,
+      thresholdRule: 'greater',
+      thresholdText: `Requires ${pctGap} better cost efficiency on remaining work. Active cost cuts are needed.`,
+      judgmentLabel: 'Challenging',
+      judgmentTone: 'caution',
+      efficiencyGap,
+    };
+  }
   return {
     value: tcpi,
     remainingWork,
     remainingFunds,
-    thresholdRule,
-    thresholdText,
-    judgmentLabel,
-    judgmentTone,
-    judgmentDetail,
+    thresholdRule: 'greater',
+    thresholdText: `Requires a ${pctGap} efficiency jump above plan, which is unlikely without scope changes or formal re-baselining.`,
+    judgmentLabel: 'High Risk',
+    judgmentTone: 'critical',
     efficiencyGap,
-    efficiencyChangePct,
   };
 }
 
 export default function TcpiAnalysisPanel({
   evm,
+  evaluation,
   activeScenario,
   onSelectScenario,
   formatBr,
@@ -205,19 +164,19 @@ export default function TcpiAnalysisPanel({
     isBudgetThresholdExceeded,
     remainingFundsThreshold,
   } = evm;
+
   const activeScenarioObj = eacScenarios.find(s => s.id === activeScenario) || eacScenarios[0];
-  const activeEac = EAC;
-  const activeEacExceedsThreshold = isOriginalBudgetExhausted && activeEac > budgetThreshold;
+  const activeEacExceedsThreshold = isOriginalBudgetExhausted && EAC > budgetThreshold;
 
   const primaryEval = useMemo(
     () =>
       isOriginalBudgetExhausted
-        ? evaluateTcpiTarget('120% Budget Threshold (Original + 20%)', budgetThreshold, EV, AC, BAC, {
+        ? evaluateTcpiTarget('120% Budget Ceiling', budgetThreshold, EV, AC, BAC, {
             isThresholdMode: true,
             budgetThreshold,
             formatBr,
           })
-        : evaluateTcpiTarget('BAC (Original Budget)', BAC, EV, AC, BAC, {
+        : evaluateTcpiTarget('Original Budget (BAC)', BAC, EV, AC, BAC, {
             budgetThreshold,
             formatBr,
           }),
@@ -225,477 +184,357 @@ export default function TcpiAnalysisPanel({
   );
 
   const eacEval = useMemo(() => {
-    const base = evaluateTcpiTarget('EAC (Revised Forecast)', activeEac, EV, AC, BAC, {
+    const base = evaluateTcpiTarget('Selected Forecast (EAC)', EAC, EV, AC, BAC, {
       budgetThreshold,
       formatBr,
     });
-    if (!isOriginalBudgetExhausted) return base;
-
-    if (activeEacExceedsThreshold) {
-      const overage = activeEac - budgetThreshold;
-      return {
-        ...base,
-        judgmentLabel: 'Exceeds 120% Cap · Reduce Forecast',
-        judgmentTone: 'critical' as const,
-        thresholdText: `Forecast EAC exceeds the 120% Budget Threshold (${formatBr(budgetThreshold)}) by +${formatBr(overage)}.`,
-        judgmentDetail: `Selected EAC (${formatBr(activeEac)}) breaches the 120% Budget Threshold (Original Contract + 20% = ${formatBr(budgetThreshold)}). Do not accept this overrun passively: enforce strict cost monitoring, cut discretionary ETC by at least ${formatBr(overage)}, block unapproved variations, and control site expenditure back within the 120% ceiling.`,
-      };
-    }
-
+    if (!isOriginalBudgetExhausted || !activeEacExceedsThreshold) return base;
     return {
       ...base,
-      judgmentTone: base.judgmentTone === 'favorable' ? ('realistic' as const) : base.judgmentTone,
-      judgmentDetail: `${base.judgmentDetail} Because Original BAC is exhausted, enforce strict IPC verification and site cost control so this EAC remains safely within the 120% Budget Threshold (${formatBr(budgetThreshold)}).`,
+      judgmentLabel: 'Exceeds 120% Cap',
+      judgmentTone: 'critical' as const,
+      thresholdText: `Selected forecast exceeds the 120% ceiling by ${formatBr(EAC - budgetThreshold)}. Trim remaining costs to stay within the cap.`,
     };
-  }, [activeEac, EV, AC, BAC, budgetThreshold, formatBr, isOriginalBudgetExhausted, activeEacExceedsThreshold]);
+  }, [EAC, EV, AC, BAC, budgetThreshold, formatBr, isOriginalBudgetExhausted, activeEacExceedsThreshold]);
 
-  // Executive consolidated judgment
-  const executiveSummary = useMemo(() => {
+  const summary = useMemo(() => {
     if (isOriginalBudgetExhausted) {
       if (isBudgetThresholdExceeded) {
         return {
-          headline: '120% Budget Threshold Breached — Freeze Spend',
+          headline: 'Freeze spending — 120% ceiling breached',
           tone: 'critical' as const,
-          narrative: `Actual Cost exceeds the 120% Budget Threshold (${formatBr(budgetThreshold)}) by ${formatBr(AC - budgetThreshold)}. Freeze unapproved variations and audit all IPCs.`,
-        };
-      }
-      if (primaryEval.thresholdRule === 'complete') {
-        return {
-          headline: 'Scope Earned — Closeout Cost Control Within 120% Cap',
-          tone: 'caution' as const,
-          narrative: `${formatBr(Math.max(0, remainingFundsThreshold))} headroom remains under the 120% Budget Threshold (${formatBr(budgetThreshold)}) for closeout settlements.`,
+          text: `Actual cost exceeds the 120% ceiling (${formatBr(budgetThreshold)}) by ${formatBr(AC - budgetThreshold)}.`,
         };
       }
       if (activeEacExceedsThreshold) {
         return {
-          headline: 'Strict Cost Control Required to Hold 120% Threshold',
+          headline: 'Cost cuts required to stay within 120% ceiling',
           tone: 'critical' as const,
-          narrative: `Active EAC (${formatBr(activeEac)}) breaches the 120% cap (${formatBr(budgetThreshold)}). Target TCPI (120%) = ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'} to stay within ${formatBr(Math.max(0, remainingFundsThreshold))} headroom.`,
+          text: `Selected EAC (${formatBr(EAC)}) exceeds the 120% cap. Remaining headroom is ${formatBr(Math.max(0, remainingFundsThreshold))}.`,
         };
       }
       return {
-        headline: 'Strict Cost Monitoring Active Within 120% Threshold',
+        headline: 'Monitor remaining headroom inside 120% ceiling',
         tone: primaryEval.judgmentTone,
-        narrative: `${formatBr(Math.max(0, remainingFundsThreshold))} remains under the 120% Budget Threshold (${formatBr(budgetThreshold)}); required efficiency TCPI (120%) = ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}.`,
+        text: `${formatBr(Math.max(0, remainingFundsThreshold))} remains under the 120% cap (${formatBr(budgetThreshold)}). Required TCPI: ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}.`,
       };
     }
 
-    if (primaryEval.thresholdRule === 'complete') {
+    if (primaryEval.value !== null && primaryEval.value <= 1.0) {
       return {
-        headline: 'Baseline Scope Achieved',
+        headline: 'On track to finish within original budget',
         tone: 'favorable' as const,
-        narrative: 'Earned Value matches BAC; focus shifts to final closeout reconciliation.',
+        text: `Remaining work needs ${primaryEval.value.toFixed(3)} efficiency (at or below the 1.000 planned baseline).`,
       };
     }
-    if (primaryEval.value === null) {
+    if (primaryEval.judgmentTone === 'realistic' || primaryEval.judgmentTone === 'caution') {
       return {
-        headline: 'Original BAC Exhausted — Govern Within 120% Threshold',
-        tone: 'critical' as const,
-        narrative: `Actual Cost exceeds BAC (${formatBr(BAC)}). Enforce strict cost control within ${formatBr(budgetThreshold)} (120% cap).`,
-      };
-    }
-    if (primaryEval.value <= 1.0) {
-      return {
-        headline: 'On Track — Supports Original Budget (BAC)',
-        tone: 'favorable' as const,
-        narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) ≤ 1.000; remaining work fits within approved BAC.`,
-      };
-    }
-    if (primaryEval.judgmentTone === 'realistic') {
-      return {
-        headline: 'Realistic Target — Sustain Cost Discipline',
-        tone: 'realistic' as const,
-        narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) tracks near 1.000; maintain current cost controls.`,
-      };
-    }
-    if (primaryEval.judgmentTone === 'caution') {
-      return {
-        headline: 'Efficiency Recovery Required',
-        tone: 'caution' as const,
-        narrative: `BAC requires ${primaryEval.value.toFixed(3)} efficiency; revised EAC is ${formatBr(activeEac)} (TCPI ${eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}).`,
+        headline: 'Tighter cost discipline needed to hold original budget',
+        tone: primaryEval.judgmentTone,
+        text: `Original budget needs ${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'} efficiency. Under Scenario ${activeScenarioObj.number}, EAC is ${formatBr(EAC)}.`,
       };
     }
     return {
-      headline: 'Critical Alert — BAC Unlikely Without Re-Baselining',
+      headline: 'Original budget unlikely without formal re-baselining',
       tone: 'critical' as const,
-      narrative: `TCPI to BAC (${primaryEval.value.toFixed(3)}) exceeds baseline; govern around revised EAC (${formatBr(activeEac)}, TCPI ${eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}).`,
+      text: `TCPI to BAC (${primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'Exhausted'}) is too high. Track delivery against revised EAC (${formatBr(EAC)}).`,
     };
   }, [
     isOriginalBudgetExhausted,
     isBudgetThresholdExceeded,
+    activeEacExceedsThreshold,
     primaryEval,
-    eacEval,
     AC,
-    BAC,
+    EAC,
     budgetThreshold,
     remainingFundsThreshold,
-    activeEac,
-    activeEacExceedsThreshold,
+    activeScenarioObj.number,
     formatBr,
   ]);
 
-  const toneStyles = (tone: TcpiEvaluation['judgmentTone']) => {
-    if (tone === 'favorable') {
-      return {
-        text: 'text-emerald-700 dark:text-emerald-300',
-        surface: 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60',
-        val: 'text-emerald-600 dark:text-emerald-400',
-      };
-    }
-    if (tone === 'realistic') {
-      return {
-        text: 'text-blue-700 dark:text-blue-300',
-        surface: 'bg-blue-50/70 dark:bg-blue-950/25 border-blue-200 dark:border-blue-800/60',
-        val: 'text-blue-600 dark:text-blue-400',
-      };
-    }
-    if (tone === 'caution') {
-      return {
-        text: 'text-amber-700 dark:text-amber-300',
-        surface: 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/60',
-        val: 'text-amber-600 dark:text-amber-400',
-      };
-    }
-    return {
-      text: 'text-rose-700 dark:text-rose-300',
-      surface: 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-800/60',
-      val: 'text-rose-600 dark:text-rose-400',
-    };
-  };
+  const toneText = (tone: TcpiEvaluation['judgmentTone']) =>
+    tone === 'favorable'
+      ? 'text-emerald-700 dark:text-emerald-400'
+      : tone === 'realistic'
+      ? 'text-blue-700 dark:text-blue-400'
+      : tone === 'caution'
+      ? 'text-amber-700 dark:text-amber-400'
+      : 'text-rose-700 dark:text-rose-400';
 
-  const primaryStyle = toneStyles(primaryEval.judgmentTone);
-  const eacStyle = toneStyles(eacEval.judgmentTone);
-  const execStyle = toneStyles(executiveSummary.tone);
+  const toneBar = (tone: TcpiEvaluation['judgmentTone']) =>
+    tone === 'favorable'
+      ? 'bg-emerald-600 dark:bg-emerald-500'
+      : tone === 'realistic'
+      ? 'bg-blue-600 dark:bg-blue-500'
+      : tone === 'caution'
+      ? 'bg-amber-500 dark:bg-amber-400'
+      : 'bg-rose-600 dark:bg-rose-500';
 
-  const maxBarScale = Math.max(
-    1.5,
-    primaryEval.value ?? 0,
-    eacEval.value ?? 0
-  );
-
-  const pctWidth = (v: number | null) => {
-    if (v === null || v <= 0) return '0%';
-    return `${Math.min(100, Math.max(4, (v / maxBarScale) * 100))}%`;
-  };
+  const maxBar = Math.max(1.5, primaryEval.value ?? 0, eacEval.value ?? 0);
+  const barWidth = (v: number | null) =>
+    v === null ? '100%' : v <= 0 ? '0%' : `${Math.min(100, Math.max(4, (v / maxBar) * 100))}%`;
 
   return (
-    <section className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-2xl shadow-sm p-4 sm:p-5 space-y-5 text-slate-800 dark:text-slate-100">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/60 pb-3.5">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/50 shrink-0">
-            <Target className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight">
-              {isOriginalBudgetExhausted
-                ? 'To-Complete Performance Index (TCPI) — 120% Threshold'
-                : 'To-Complete Performance Index (TCPI)'}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isOriginalBudgetExhausted
-                ? `Required efficiency on remaining work to hold spend ≤ ${formatBr(budgetThreshold)} (120% cap).`
-                : 'Required efficiency on remaining work (BAC − EV) vs. available funds.'}
-            </p>
-          </div>
-        </div>
-
-        {/* Quick Scenario Switcher synced with EAC Scenarios */}
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/70 rounded-lg border border-slate-200 dark:border-slate-700/60 self-start lg:self-auto">
-          {eacScenarios.map(sc => (
-            <button
-              key={sc.id}
-              type="button"
-              onClick={() => onSelectScenario(sc.id)}
-              title={sc.title}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeScenario === sc.id
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              S{sc.number}: {sc.id === 'cpi_continues' ? 'BAC/CPI' : sc.id === 'original_plan_resumes' ? 'Orig. Plan' : sc.id === 'cost_and_schedule' ? 'CPI×SPI' : 'Bottom-up'}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Key EVM Inputs Reference Strip */}
-      <div className={`grid grid-cols-2 ${isOriginalBudgetExhausted ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            {isOriginalBudgetExhausted ? 'BAC · Original (Exhausted)' : 'BAC · Budget at Completion'}
-          </div>
-          <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {formatBr(BAC)}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            {isOriginalBudgetExhausted ? `Exceeded by ${formatBr(AC - BAC)}` : 'Total approved project budget'}
-          </div>
-        </div>
-
-        {isOriginalBudgetExhausted && (
-          <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60">
-            <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-              Budget Threshold (120%)
-            </div>
-            <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-amber-900 dark:text-amber-200">
-              {formatBr(budgetThreshold)}
-            </div>
-            <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
-              Original Contract + 20% Cap
+    <div className="space-y-5 text-slate-800 dark:text-slate-100">
+      {/* Summary Header & Scenario Switcher */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            {summary.tone === 'favorable' || summary.tone === 'realistic' ? (
+              <CheckCircle2 className={`w-5 h-5 shrink-0 mt-0.5 ${toneText(summary.tone)}`} />
+            ) : (
+              <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${toneText(summary.tone)}`} />
+            )}
+            <div>
+              <h3 className={`text-sm font-bold ${toneText(summary.tone)}`}>{summary.headline}</h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                {summary.text}
+              </p>
             </div>
           </div>
-        )}
 
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            EV · Earned Value
-          </div>
-          <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
-            {formatBr(EV)}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Value of work completed to date
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 self-start lg:self-auto">
+            {eacScenarios.map(sc => (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => onSelectScenario(sc.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeScenario === sc.id
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                S{sc.number}:{' '}
+                {sc.id === 'cpi_continues'
+                  ? 'Trend'
+                  : sc.id === 'original_plan_resumes'
+                  ? 'Orig. Plan'
+                  : sc.id === 'cost_and_schedule'
+                  ? 'CPI×SPI'
+                  : 'Manual'}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            AC · Actual Cost
-          </div>
-          <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {formatBr(AC)}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Money certified / spent to date
-          </div>
-        </div>
-
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            EAC · Scenario {activeScenarioObj.number}
-          </div>
-          <div className={`mt-1 text-sm sm:text-base font-bold font-mono tabular-nums ${activeEacExceedsThreshold ? 'text-rose-600 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400'}`}>
-            {formatBr(activeEac)}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate" title={activeScenarioObj.title}>
-            {isOriginalBudgetExhausted
-              ? activeEacExceedsThreshold
-                ? 'Breaches 120% Threshold'
-                : 'Within 120% Threshold'
-              : activeScenarioObj.title}
-          </div>
-        </div>
-      </div>
-
-      {/* Dual TCPI Formula & Target Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-        {/* Card 1: TCPI to meet Original Budget (BAC) OR 120% Budget Threshold when Original Budget Exhausted */}
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/35 flex flex-col justify-between space-y-3.5">
+        {/* Comparison Bars */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  {isOriginalBudgetExhausted
-                    ? '1. To Meet 120% Budget Threshold (Original + 20%)'
-                    : '1. To Meet Original Budget (BAC)'}
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                  {isOriginalBudgetExhausted
-                    ? 'TCPI (120%) = (BAC − EV) / (1.20×BAC − AC)'
-                    : 'TCPI = (BAC − EV) / (BAC − AC)'}
-                </div>
-              </div>
-              <div className="text-right">
-                <div className={`text-2xl font-bold font-mono tabular-nums ${primaryStyle.val}`}>
-                  {primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}
-                </div>
-                <div className={`text-[11px] font-semibold ${primaryStyle.text}`}>
-                  {primaryEval.judgmentLabel}
-                </div>
-              </div>
-            </div>
-
-            {/* Numerator & Denominator Breakdown */}
-            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/60 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
-              <div>
-                <span className="text-slate-500 dark:text-slate-400 block font-sans">Remaining Work (BAC &minus; EV)</span>
-                <span className="font-bold text-slate-800 dark:text-slate-100">{formatBr(primaryEval.remainingWork)}</span>
-              </div>
-              <div className="text-right">
-                <span className="text-slate-500 dark:text-slate-400 block font-sans">
-                  {isOriginalBudgetExhausted ? 'Threshold Funds (120% Cap − AC)' : 'Remaining Funds (BAC − AC)'}
-                </span>
-                <span className={`font-bold ${primaryEval.remainingFunds <= 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-800 dark:text-slate-100'}`}>
-                  {formatBr(primaryEval.remainingFunds)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className={`p-2.5 rounded-lg border text-xs ${primaryStyle.surface}`}>
-            <div className={`font-semibold ${primaryStyle.text}`}>
-              {primaryEval.thresholdText}
-            </div>
-          </div>
-        </div>
-
-        {/* Card 2: TCPI to meet Revised Forecast (EAC) */}
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/35 flex flex-col justify-between space-y-3.5">
-          <div className="space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  {isOriginalBudgetExhausted
-                    ? '2. To Control Selected Forecast (EAC vs. 120% Cap)'
-                    : '2. To Meet Revised Forecast (EAC)'}
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                  TCPI = (BAC &minus; EV) / (EAC &minus; AC)
-                </div>
-              </div>
-              <div className="text-right">
-                <div className={`text-2xl font-bold font-mono tabular-nums ${eacStyle.val}`}>
-                  {eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}
-                </div>
-                <div className={`text-[11px] font-semibold ${eacStyle.text}`}>
-                  {eacEval.judgmentLabel}
-                </div>
-              </div>
-            </div>
-
-            {/* Numerator & Denominator Breakdown */}
-            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/60 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
-              <div>
-                <span className="text-slate-500 dark:text-slate-400 block font-sans">Remaining Work (BAC &minus; EV)</span>
-                <span className="font-bold text-slate-800 dark:text-slate-100">{formatBr(eacEval.remainingWork)}</span>
-              </div>
-              <div className="text-right">
-                <span className="text-slate-500 dark:text-slate-400 block font-sans">Remaining Funds (EAC &minus; AC)</span>
-                <span className={`font-bold ${eacEval.remainingFunds <= 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-800 dark:text-slate-100'}`}>
-                  {formatBr(eacEval.remainingFunds)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className={`p-2.5 rounded-lg border text-xs ${eacStyle.surface}`}>
-            <div className={`font-semibold ${eacStyle.text}`}>
-              {eacEval.thresholdText}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* TCPI Target Comparison & Executive Judgment */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Visual Comparison Bars */}
-        <div className="lg:col-span-5 p-4 rounded-xl border border-slate-200 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/35 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <TrendingUp className="w-4 h-4 text-indigo-500" />
-              TCPI Target Comparison
-            </span>
-            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              Baseline = 1.000
-            </span>
-          </div>
-
-          <div className="space-y-3 pt-1">
-            {/* Bar 1: TCPI (BAC or 120% Budget Threshold) */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                <span className="font-sans font-medium text-slate-700 dark:text-slate-300">
-                  {isOriginalBudgetExhausted ? 'TCPI to 120% Budget Threshold' : 'TCPI to BAC (Original Budget)'}
-                </span>
-                <span className={`font-bold ${primaryStyle.val}`}>
-                  {primaryEval.value !== null
-                    ? primaryEval.value.toFixed(3)
-                    : isOriginalBudgetExhausted
-                    ? '120% Cap Breached'
-                    : 'Budget Exhausted'}
-                </span>
-              </div>
-              <div className="h-2.5 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    primaryEval.value === null
-                      ? 'bg-rose-600'
-                      : primaryEval.judgmentTone === 'favorable'
-                      ? 'bg-emerald-500'
-                      : primaryEval.judgmentTone === 'realistic'
-                      ? 'bg-blue-500'
-                      : primaryEval.judgmentTone === 'caution'
-                      ? 'bg-amber-500'
-                      : 'bg-rose-500'
-                  }`}
-                  style={{ width: primaryEval.value !== null ? pctWidth(primaryEval.value) : '100%' }}
-                />
-              </div>
-            </div>
-
-            {/* Bar 2: TCPI (EAC) */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                <span className="font-sans font-medium text-slate-700 dark:text-slate-300">TCPI to EAC (Revised Forecast)</span>
-                <span className={`font-bold ${eacStyle.val}`}>
-                  {eacEval.value !== null ? eacEval.value.toFixed(3) : 'Budget Exhausted'}
-                </span>
-              </div>
-              <div className="h-2.5 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    eacEval.value === null
-                      ? 'bg-rose-600'
-                      : eacEval.judgmentTone === 'favorable'
-                      ? 'bg-emerald-500'
-                      : eacEval.judgmentTone === 'realistic'
-                      ? 'bg-indigo-500'
-                      : eacEval.judgmentTone === 'caution'
-                      ? 'bg-amber-500'
-                      : 'bg-rose-500'
-                  }`}
-                  style={{ width: eacEval.value !== null ? pctWidth(eacEval.value) : '100%' }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Efficiency Delta Summary */}
-          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/60 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-            <span>
-              {isOriginalBudgetExhausted
-                ? 'Variance vs. Baseline (TCPI_120% − 1.000):'
-                : 'Variance vs. Baseline (TCPI_BAC − 1.000):'}
-            </span>
-            <span className="font-bold">
-              {primaryEval.efficiencyGap !== null
-                ? `${primaryEval.efficiencyGap >= 0 ? '+' : ''}${primaryEval.efficiencyGap.toFixed(3)}`
-                : 'N/A'}
-            </span>
-          </div>
-        </div>
-
-        {/* Executive Judgment */}
-        <div className="lg:col-span-7 p-4 rounded-xl border border-slate-200 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/35 flex flex-col justify-center">
-          <div className={`p-3.5 rounded-xl border space-y-1.5 ${execStyle.surface}`}>
-            <div className="flex items-center gap-2">
-              {executiveSummary.tone === 'favorable' || executiveSummary.tone === 'realistic' ? (
-                <CheckCircle2 className={`w-4 h-4 shrink-0 ${execStyle.val}`} />
-              ) : (
-                <AlertTriangle className={`w-4 h-4 shrink-0 ${execStyle.val}`} />
-              )}
-              <span className={`text-xs font-bold ${execStyle.text}`}>
-                {executiveSummary.headline}
+            <div className="flex items-baseline justify-between text-xs tabular-nums">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {isOriginalBudgetExhausted ? 'To Meet 120% Ceiling' : 'To Meet Original Budget (BAC)'}
+              </span>
+              <span className={`font-mono font-bold ${toneText(primaryEval.judgmentTone)}`}>
+                {primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'Exhausted'}
               </span>
             </div>
-            <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
-              {executiveSummary.narrative}
-            </p>
+            <div className="relative h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full ${toneBar(primaryEval.judgmentTone)}`}
+                style={{ width: barWidth(primaryEval.value) }}
+              />
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
+                style={{ left: `${(1.0 / maxBar) * 100}%` }}
+                title="Planned baseline = 1.000"
+              />
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Baseline line marks 1.000 planned efficiency
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between text-xs tabular-nums">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                To Meet Selected Forecast (EAC · S{activeScenarioObj.number})
+              </span>
+              <span className={`font-mono font-bold ${toneText(eacEval.judgmentTone)}`}>
+                {eacEval.value !== null ? eacEval.value.toFixed(3) : 'Exhausted'}
+              </span>
+            </div>
+            <div className="relative h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full ${toneBar(eacEval.judgmentTone)}`}
+                style={{ width: barWidth(eacEval.value) }}
+              />
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
+                style={{ left: `${(1.0 / maxBar) * 100}%` }}
+                title="Planned baseline = 1.000"
+              />
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Target EAC: {formatBr(EAC)}
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      {/* Side-by-Side Target Details (Single Surface, Clean Hairline Divider) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden">
+        <div className="p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                {isOriginalBudgetExhausted ? 'Target 1: 120% Budget Ceiling' : 'Target 1: Original Budget (BAC)'}
+              </h4>
+              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                {isOriginalBudgetExhausted
+                  ? '(BAC − EV) / (1.20×BAC − AC)'
+                  : '(BAC − EV) / (BAC − AC)'}
+              </div>
+            </div>
+            <div className="text-right shrink-0">
+              <div className={`text-2xl font-bold font-mono tabular-nums ${toneText(primaryEval.judgmentTone)}`}>
+                {primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}
+              </div>
+              <div className={`text-xs font-semibold ${toneText(primaryEval.judgmentTone)}`}>
+                {primaryEval.judgmentLabel}
+              </div>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            {primaryEval.thresholdText}
+          </p>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-3 text-xs tabular-nums">
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">Work Remaining (BAC − EV)</div>
+              <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                {formatBr(primaryEval.remainingWork)}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-slate-500 dark:text-slate-400">
+                {isOriginalBudgetExhausted ? 'Ceiling Funds Left' : 'Budget Funds Left'}
+              </div>
+              <div
+                className={`font-mono font-bold mt-0.5 ${
+                  primaryEval.remainingFunds <= 0
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {formatBr(primaryEval.remainingFunds)}
+              </div>
+            </div>
+            {evaluation && (
+              <>
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="text-slate-500 dark:text-slate-400">Gap vs. Current CPI</div>
+                  <div
+                    className={`font-mono font-bold mt-0.5 ${
+                      (isOriginalBudgetExhausted
+                        ? evaluation.tcpiRealism.isThresholdRealistic
+                        : evaluation.tcpiRealism.isBacRealistic)
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {(() => {
+                      const gap = isOriginalBudgetExhausted
+                        ? evaluation.tcpiRealism.thresholdGap
+                        : evaluation.tcpiRealism.bacGap;
+                      return gap !== null ? `${gap >= 0 ? '+' : ''}${gap.toFixed(3)}` : 'N/A';
+                    })()}
+                  </div>
+                </div>
+                <div className="text-right pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="text-slate-500 dark:text-slate-400">PMI Realism Check</div>
+                  <div className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {(isOriginalBudgetExhausted
+                      ? evaluation.tcpiRealism.isThresholdRealistic
+                      : evaluation.tcpiRealism.isBacRealistic)
+                      ? 'Realistic (≤ +0.10)'
+                      : 'Exceeds +0.10 Band'}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                Target 2: Selected Forecast (EAC)
+              </h4>
+              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                (BAC − EV) / (EAC − AC)
+              </div>
+            </div>
+            <div className="text-right shrink-0">
+              <div className={`text-2xl font-bold font-mono tabular-nums ${toneText(eacEval.judgmentTone)}`}>
+                {eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}
+              </div>
+              <div className={`text-xs font-semibold ${toneText(eacEval.judgmentTone)}`}>
+                {eacEval.judgmentLabel}
+              </div>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            {eacEval.thresholdText}
+          </p>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-3 text-xs tabular-nums">
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">Work Remaining (BAC − EV)</div>
+              <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                {formatBr(eacEval.remainingWork)}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-slate-500 dark:text-slate-400">Forecast Funds Left (EAC − AC)</div>
+              <div
+                className={`font-mono font-bold mt-0.5 ${
+                  eacEval.remainingFunds <= 0
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {formatBr(eacEval.remainingFunds)}
+              </div>
+            </div>
+            {evaluation?.es.available && (
+              <>
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="text-slate-500 dark:text-slate-400">Schedule Pace TSPI (Orig.)</div>
+                  <div
+                    className={`font-mono font-bold mt-0.5 ${
+                      evaluation.es.tspiOriginal === null
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : evaluation.es.tspiOriginal <= 1.0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {evaluation.es.tspiOriginal !== null ? evaluation.es.tspiOriginal.toFixed(3) : 'Past Due'}
+                  </div>
+                </div>
+                <div className="text-right pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="text-slate-500 dark:text-slate-400">TSPI (incl. Approved EOT)</div>
+                  <div
+                    className={`font-mono font-bold mt-0.5 ${
+                      evaluation.es.tspiRevised === null
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : evaluation.es.tspiRevised <= 1.0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {evaluation.es.tspiRevised !== null ? evaluation.es.tspiRevised.toFixed(3) : 'Past Due'}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

@@ -1,0 +1,901 @@
+import { Project, isProjectClosed } from '../types';
+import { EvmMetrics } from './evmCalculations';
+
+export type EvalTone = 'good' | 'watch' | 'risk' | 'critical';
+
+export interface EarnedScheduleMetrics {
+  available: boolean;
+  reason?: string;
+  atMonths: number;          // Actual Time (AT) in months elapsed on curve
+  esMonths: number;          // Earned Schedule (ES) in months interpolated on PV curve
+  pdMonths: number;          // Original Planned Duration (PD) in months
+  revisedDurationMonths: number; // PD + approved EOT in months
+  svtMonths: number;         // SV(t) = ES - AT (negative = behind schedule in months)
+  spit: number | null;       // SPI(t) = ES / AT (time-based schedule efficiency)
+  ieacTimeMonths: number | null; // IEAC(t) = PD / SPI(t) (total forecast duration)
+  tvacMonths: number | null; // TVAC = PD - IEAC(t) (negative = late finish vs original)
+  revisedTvacMonths: number | null; // Revised Duration - IEAC(t)
+  tspiOriginal: number | null; // (PD - ES) / (PD - AT)
+  tspiRevised: number | null;  // (PD_rev - ES) / (PD_rev - AT)
+  originalFinishDate: string | null;
+  revisedFinishDate: string | null;
+  forecastFinishDate: string | null;
+  atLabel: string;           // Reporting month label
+  esLabel: string;           // Equivalent baseline month label
+  isSpiConverging: boolean;  // True when plannedPct >= 90% (classical SPI converges toward 1.0)
+}
+
+export interface PeriodPerformanceRow {
+  month: string;
+  monthIndex: number;
+  pvPct: number | null;
+  evPct: number | null;
+  periodPvPct: number | null;
+  periodEvPct: number | null;
+  pvEtb: number | null;
+  evEtb: number | null;
+  periodSpi: number | null;
+  cumSpi: number | null;
+}
+
+export interface AuditDiagnostic {
+  id: string;
+  code: string;
+  title: string;
+  severity: 'ok' | 'warn' | 'critical';
+  finding: string;
+  basis: string;
+}
+
+export interface CorrectiveAction {
+  id: string;
+  priority: 'Immediate' | 'High' | 'Monitor';
+  area: 'Cost' | 'Schedule' | 'Forecast' | 'Governance' | 'Data';
+  action: string;
+  trigger: string;
+  owner: string;
+}
+
+export interface EvaluationDimension {
+  key: 'cost' | 'schedule' | 'forecast' | 'governance';
+  label: string;
+  rating: string;
+  tone: EvalTone;
+  primaryMetric: string;
+  benchmark: string;
+  summary: string;
+}
+
+export interface EvmProfessionalEvaluation {
+  // Standard PMI % metrics
+  pctComplete: number;       // EV / BAC * 100
+  pctScheduled: number;      // PV / BAC * 100
+  pctSpent: number;          // AC / BAC * 100
+  burnGapPct: number;        // pctSpent - pctComplete (+ = spending faster than work earned)
+  cvPctEv: number;           // (EV - AC) / EV * 100 (standard PMI CV%)
+  svPctPv: number;           // (EV - PV) / PV * 100 (standard PMI SV%)
+  vacPctBac: number;         // (BAC - EAC) / BAC * 100
+
+  // Composite indexes & independent forecasts
+  csi: number;               // Critical Ratio / Cost-Schedule Index = CPI * SPI
+  csiTone: EvalTone;
+  csiLabel: string;
+  weightedIndex: number;     // 0.8 * CPI + 0.2 * SPI (DoD / PMI composite)
+  ieacWeighted: number;      // AC + (BAC - EV) / (0.8*CPI + 0.2*SPI)
+  eacRange: {
+    low: number;
+    lowLabel: string;
+    mostLikely: number;
+    high: number;
+    highLabel: string;
+    spread: number;
+    spreadPctOfBac: number;
+  };
+
+  // Earned Schedule (time-based)
+  es: EarnedScheduleMetrics;
+
+  // Christensen CPI stability rule
+  cpiStability: {
+    stage: 'early' | 'stabilizing' | 'stabilized';
+    label: string;
+    detail: string;
+    expectedDriftBand: string;
+  };
+
+  // TCPI realism test
+  tcpiRealism: {
+    bacGap: number | null;       // TCPI(BAC) - CPI
+    thresholdGap: number | null; // TCPI(120%) - CPI
+    isBacRealistic: boolean;
+    isThresholdRealistic: boolean;
+    bacVerdict: string;
+    thresholdVerdict: string;
+  };
+
+  // Period velocity & monthly breakdown
+  periodRows: PeriodPerformanceRow[];
+  avgRecentMonthlyEarnedPct: number | null;
+  requiredMonthlyEarnedPct: number | null;
+  recentMonthsCounted: number;
+
+  // Contract baseline drift
+  baselineDrift: {
+    variationEtb: number;
+    variationPct: number;
+    eotDays: number;
+    interimEotDays: number;
+    revisedContractEtb: number;
+    hasSignificantCostDrift: boolean;
+    hasTimeExtension: boolean;
+  };
+
+  // Executive synthesis
+  verdict: {
+    rating: string;
+    tone: EvalTone;
+    headline: string;
+    narrative: string;
+    isClosed: boolean;
+  };
+  dimensions: EvaluationDimension[];
+  diagnostics: AuditDiagnostic[];
+  actions: CorrectiveAction[];
+}
+
+const DAYS_PER_MONTH = 30.4375;
+
+function parseNum(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function addDaysIso(startIso: string | undefined, days: number): string | null {
+  if (!startIso) return null;
+  const parsed = new Date(startIso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const target = new Date(parsed.getTime() + Math.round(days) * 86_400_000);
+  return target.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatMonthCoord(m: number): string {
+  return `M${m.toFixed(1)}`;
+}
+
+/**
+ * Computes a complete, deterministic PMI / ANSI-EIA-748 / Earned Schedule
+ * evaluation on top of the canonical EvmMetrics output.
+ */
+export function evaluateProjectEvm(
+  project: Project,
+  evm: EvmMetrics,
+  options?: { tcpiAlertThreshold?: number }
+): EvmProfessionalEvaluation {
+  const tcpiAlertThreshold = options?.tcpiAlertThreshold ?? 1.05;
+  const {
+    BAC,
+    AC,
+    EV,
+    PV,
+    CPI,
+    SPI,
+    CV,
+    SV,
+    VAC,
+    EAC,
+    plannedPct,
+    actualPct,
+    tcpiBac,
+    tcpiThreshold,
+    budgetThreshold,
+    isOriginalBudgetExhausted,
+    isBudgetThresholdExceeded,
+    remainingFundsThreshold,
+    eacScenarios,
+  } = evm;
+
+  const isClosed = isProjectClosed(project.status);
+
+  // 1. Standard PMI percentages
+  const pctComplete = BAC > 0 ? (EV / BAC) * 100 : 0;
+  const pctScheduled = BAC > 0 ? (PV / BAC) * 100 : 0;
+  const pctSpent = BAC > 0 ? (AC / BAC) * 100 : 0;
+  const burnGapPct = pctSpent - pctComplete;
+  const cvPctEv = EV > 0 ? (CV / EV) * 100 : 0;
+  const svPctPv = PV > 0 ? (SV / PV) * 100 : 0;
+  const vacPctBac = BAC > 0 ? (VAC / BAC) * 100 : 0;
+
+  // 2. Composite indexes & Weighted IEAC (0.8 CPI + 0.2 SPI)
+  const csi = CPI * SPI;
+  const csiTone: EvalTone =
+    csi >= 1.0 ? 'good' : csi >= 0.9 ? 'watch' : csi >= 0.8 ? 'risk' : 'critical';
+  const csiLabel =
+    csi >= 1.0
+      ? 'Healthy'
+      : csi >= 0.9
+      ? 'Watch'
+      : csi >= 0.8
+      ? 'At Risk'
+      : 'Critical';
+
+  const weightedIndex = 0.8 * CPI + 0.2 * SPI;
+  const remainingWork = Math.max(0, BAC - EV);
+  const ieacWeighted = weightedIndex > 0 ? AC + remainingWork / weightedIndex : BAC;
+
+  // EAC Forecast Range (excluding manual unless it sets an extreme, keep 3 formulaic + weighted)
+  const formulaCandidates = eacScenarios
+    .filter(s => s.id !== 'bottom_up_etc')
+    .map(s => ({ label: `S${s.number}`, val: s.eac }));
+  const allCandidates = [...formulaCandidates, { label: 'IEAC (0.8/0.2)', val: ieacWeighted }];
+  const sortedCandidates = [...allCandidates].sort((a, b) => a.val - b.val);
+  const lowItem = sortedCandidates[0];
+  const highItem = sortedCandidates[sortedCandidates.length - 1];
+  const s1Eac = eacScenarios.find(s => s.id === 'cpi_continues')?.eac ?? EAC;
+  const spread = Math.max(0, highItem.val - lowItem.val);
+
+  const eacRange = {
+    low: lowItem.val,
+    lowLabel: lowItem.label,
+    mostLikely: s1Eac,
+    high: highItem.val,
+    highLabel: highItem.label,
+    spread,
+    spreadPctOfBac: BAC > 0 ? (spread / BAC) * 100 : 0,
+  };
+
+  // 3. Build period-by-period rows from project.monthly
+  const monthlyList = project.monthly || [];
+  let origReached100 = false;
+  let prevPvPct: number | null = null;
+  let prevEvPct: number | null = null;
+
+  const periodRows: PeriodPerformanceRow[] = monthlyList
+    .map((m, idx) => {
+      const rawOrig = parseNum(m.originalPlan);
+      const rawAct = parseNum(m.actual);
+
+      let pvPct: number | null = null;
+      if (origReached100) {
+        pvPct = 100;
+      } else if (rawOrig !== null) {
+        pvPct = Math.min(100, Math.max(0, rawOrig));
+        if (pvPct >= 100) origReached100 = true;
+      }
+
+      const evPct = rawAct !== null && rawAct > 0 ? Math.max(0, rawAct) : null;
+
+      const periodPvPct =
+        pvPct !== null ? Math.max(0, prevPvPct !== null ? pvPct - prevPvPct : pvPct) : null;
+      const periodEvPct =
+        evPct !== null ? Math.max(0, prevEvPct !== null ? evPct - prevEvPct : evPct) : null;
+
+      if (pvPct !== null) prevPvPct = pvPct;
+      if (evPct !== null) prevEvPct = evPct;
+
+      const periodSpi =
+        periodPvPct !== null && periodPvPct > 0.05 && periodEvPct !== null
+          ? periodEvPct / periodPvPct
+          : null;
+      const cumSpi = pvPct !== null && pvPct > 0 && evPct !== null ? evPct / pvPct : null;
+
+      return {
+        month: (m.month || '').trim(),
+        monthIndex: idx + 1,
+        pvPct,
+        evPct,
+        periodPvPct,
+        periodEvPct,
+        pvEtb: pvPct !== null ? BAC * (pvPct / 100) : null,
+        evEtb: evPct !== null ? BAC * (evPct / 100) : null,
+        periodSpi,
+        cumSpi,
+      };
+    })
+    .filter(r => r.month);
+
+  // 4. Earned Schedule (Walt Lipke Method)
+  const origDays = parseNum(project.origDays) ?? 0;
+  const eotDays = parseNum(project.eotDays) ?? 0;
+  const interimEotDays = parseNum(project.interimEotDays) ?? 0;
+
+  // Determine reporting index (AT) consistent with evmCalculations.ts
+  let activeIdx = -1;
+  if (project.kpiActiveMonth) {
+    activeIdx = periodRows.findIndex(
+      r => r.month.toLowerCase().trim() === project.kpiActiveMonth?.toLowerCase().trim()
+    );
+  }
+  if (activeIdx === -1) {
+    const withActual = periodRows.filter(r => r.evPct !== null && r.evPct > 0);
+    if (withActual.length > 0) {
+      activeIdx = periodRows.indexOf(withActual[withActual.length - 1]);
+    }
+  }
+
+  // Determine planned duration PD in months from origDays or curve reaching 100%
+  const curveReach100Idx = periodRows.findIndex(r => r.pvPct !== null && r.pvPct >= 100);
+  const pdMonthsFromDays = origDays > 0 ? origDays / DAYS_PER_MONTH : 0;
+  const pdMonthsFromCurve = curveReach100Idx !== -1 ? curveReach100Idx + 1 : periodRows.length;
+  const pdMonths = pdMonthsFromDays > 0 ? pdMonthsFromDays : Math.max(0, pdMonthsFromCurve);
+  const revisedDurationMonths =
+    origDays > 0 ? (origDays + Math.max(0, eotDays)) / DAYS_PER_MONTH : pdMonths;
+
+  const isSpiConverging = plannedPct >= 90 && !isClosed;
+
+  let es: EarnedScheduleMetrics;
+  const pvPoints = periodRows
+    .map((r, i) => ({ t: i + 1, pvPct: r.pvPct, month: r.month }))
+    .filter((p): p is { t: number; pvPct: number; month: string } => p.pvPct !== null);
+
+  if (pvPoints.length < 2 || activeIdx < 0 || pdMonths <= 0) {
+    es = {
+      available: false,
+      reason: 'Requires at least 2 monthly baseline plan entries and an active reporting month.',
+      atMonths: Math.max(0, activeIdx + 1),
+      esMonths: 0,
+      pdMonths,
+      revisedDurationMonths,
+      svtMonths: 0,
+      spit: null,
+      ieacTimeMonths: null,
+      tvacMonths: null,
+      revisedTvacMonths: null,
+      tspiOriginal: null,
+      tspiRevised: null,
+      originalFinishDate: addDaysIso(project.startDate, origDays),
+      revisedFinishDate: eotDays > 0 ? addDaysIso(project.startDate, origDays + eotDays) : null,
+      forecastFinishDate: null,
+      atLabel: activeIdx >= 0 ? periodRows[activeIdx]?.month ?? '—' : '—',
+      esLabel: '—',
+      isSpiConverging,
+    };
+  } else {
+    const atMonths = periodRows[activeIdx].monthIndex;
+    const atLabel = periodRows[activeIdx].month;
+    const evPctClamped = Math.min(100, Math.max(0, actualPct));
+
+    // Interpolate ES along the cumulative PV% curve (anchored at t=0, pv=0)
+    const anchored: Array<{ t: number; pvPct: number; month: string }> = [
+      { t: 0, pvPct: 0, month: 'Start' },
+      ...pvPoints,
+    ];
+
+    let esMonths = 0;
+    let esLabel = 'Start';
+    if (evPctClamped <= 0) {
+      esMonths = 0;
+      esLabel = 'Start';
+    } else if (evPctClamped >= anchored[anchored.length - 1].pvPct) {
+      esMonths = anchored[anchored.length - 1].t;
+      esLabel = anchored[anchored.length - 1].month;
+    } else {
+      for (let i = 0; i < anchored.length - 1; i++) {
+        const curr = anchored[i];
+        const next = anchored[i + 1];
+        if (evPctClamped >= curr.pvPct && evPctClamped <= next.pvPct) {
+          const span = next.pvPct - curr.pvPct;
+          const frac = span > 0 ? (evPctClamped - curr.pvPct) / span : 0;
+          esMonths = curr.t + frac * (next.t - curr.t);
+          esLabel = frac < 0.5 ? curr.month : next.month;
+          break;
+        }
+      }
+    }
+
+    const svtMonths = esMonths - atMonths;
+    const spit = atMonths > 0 ? esMonths / atMonths : null;
+    const ieacTimeMonths =
+      spit !== null && spit > 0.05 ? pdMonths / spit : null;
+    const tvacMonths = ieacTimeMonths !== null ? pdMonths - ieacTimeMonths : null;
+    const revisedTvacMonths =
+      ieacTimeMonths !== null ? revisedDurationMonths - ieacTimeMonths : null;
+
+    const remPdOrig = pdMonths - atMonths;
+    const remPdRev = revisedDurationMonths - atMonths;
+    const remWorkTime = Math.max(0, pdMonths - esMonths);
+    const tspiOriginal =
+      remWorkTime <= 0.05 ? 0 : remPdOrig > 0 ? remWorkTime / remPdOrig : null;
+    const tspiRevised =
+      remWorkTime <= 0.05 ? 0 : remPdRev > 0 ? remWorkTime / remPdRev : null;
+
+    es = {
+      available: true,
+      atMonths,
+      esMonths,
+      pdMonths,
+      revisedDurationMonths,
+      svtMonths,
+      spit,
+      ieacTimeMonths,
+      tvacMonths,
+      revisedTvacMonths,
+      tspiOriginal,
+      tspiRevised,
+      originalFinishDate: origDays > 0 ? addDaysIso(project.startDate, origDays) : null,
+      revisedFinishDate:
+        origDays > 0 && eotDays > 0 ? addDaysIso(project.startDate, origDays + eotDays) : null,
+      forecastFinishDate:
+        ieacTimeMonths !== null && project.startDate
+          ? addDaysIso(project.startDate, ieacTimeMonths * DAYS_PER_MONTH)
+          : null,
+      atLabel,
+      esLabel: `${esLabel} (${formatMonthCoord(esMonths)})`,
+      isSpiConverging,
+    };
+  }
+
+  // 5. Recent Monthly Velocity vs Required Monthly Velocity
+  const activePeriodsWithDelta = periodRows
+    .slice(0, activeIdx >= 0 ? activeIdx + 1 : periodRows.length)
+    .filter(r => r.periodEvPct !== null && r.periodEvPct > 0);
+  const recentSlice = activePeriodsWithDelta.slice(-6);
+  const avgRecentMonthlyEarnedPct =
+    recentSlice.length > 0
+      ? recentSlice.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / recentSlice.length
+      : null;
+  const remPct = Math.max(0, 100 - actualPct);
+  const remMonthsForVelocity = es.available
+    ? Math.max(0, es.revisedDurationMonths - es.atMonths)
+    : 0;
+  const requiredMonthlyEarnedPct =
+    remPct > 0 && remMonthsForVelocity > 0 ? remPct / remMonthsForVelocity : null;
+
+  // 6. Christensen (1993) CPI Stability Rule
+  const cpiStability =
+    pctComplete < 15
+      ? {
+          stage: 'early' as const,
+          label: 'Early Stage (< 15% complete)',
+          detail:
+            'Per Christensen’s EVM stability rule, cumulative CPI typically fluctuates widely before 15%–20% physical completion. Pair CPI with bottom-up site estimates.',
+          expectedDriftBand: 'High volatility (±0.15+)',
+        }
+      : pctComplete < 20
+      ? {
+          stage: 'stabilizing' as const,
+          label: 'Stabilizing (15%–20% complete)',
+          detail:
+            'Cumulative CPI is entering its stabilization window. Monitor the next 2–3 certified IPCs before locking long-range budget revisions.',
+          expectedDriftBand: 'Moderate (±0.10–0.15)',
+        }
+      : {
+          stage: 'stabilized' as const,
+          label: 'Stabilized (≥ 20% complete)',
+          detail:
+            'Empirically, cumulative CPI rarely improves by more than 0.10 after 20% completion without major scope, rate, or productivity changes.',
+          expectedDriftBand: 'Stable (±0.10 max typical gain)',
+        };
+
+  // 7. TCPI vs CPI Realism Check (PMI 0.10 gap benchmark)
+  const bacGap = tcpiBac !== null ? tcpiBac - CPI : null;
+  const thresholdGap = tcpiThreshold !== null ? tcpiThreshold - CPI : null;
+  const isBacRealistic = tcpiBac !== null && bacGap !== null && bacGap <= 0.10;
+  const isThresholdRealistic =
+    tcpiThreshold !== null && thresholdGap !== null && thresholdGap <= 0.10;
+
+  const bacVerdict =
+    tcpiBac === null
+      ? 'Original BAC is exhausted; recovery to BAC is mathematically impossible.'
+      : bacGap !== null && bacGap <= 0.0
+      ? 'Current CPI already meets or exceeds the efficiency needed for BAC.'
+      : bacGap !== null && bacGap <= 0.10
+      ? `Requires +${(bacGap * 100).toFixed(1)} pts above current CPI — challenging but achievable.`
+      : `Gap of +${((bacGap ?? 0) * 100).toFixed(1)} pts above current CPI exceeds the 0.10 historical realism limit.`;
+
+  const thresholdVerdict =
+    tcpiThreshold === null
+      ? '120% budget ceiling is breached; immediate cost freeze and contract review required.'
+      : thresholdGap !== null && thresholdGap <= 0.0
+      ? 'Current CPI is sufficient to remain inside the 120% budget ceiling.'
+      : thresholdGap !== null && thresholdGap <= 0.10
+      ? `Needs +${(thresholdGap * 100).toFixed(1)} pts above current CPI to hold the 120% cap.`
+      : `Gap of +${((thresholdGap ?? 0) * 100).toFixed(1)} pts above current CPI — high risk of breaching the 120% ceiling.`;
+
+  // 8. Baseline Drift (Variations & EOT)
+  const variationEtb = parseNum(project.variation) ?? 0;
+  const variationPct = BAC > 0 ? (variationEtb / BAC) * 100 : 0;
+  const revisedContractEtb =
+    parseNum(project.revisedContractAmountEtb) && (project.revisedContractAmountEtb ?? 0) > 0
+      ? (project.revisedContractAmountEtb as number)
+      : BAC + variationEtb;
+
+  const baselineDrift = {
+    variationEtb,
+    variationPct,
+    eotDays,
+    interimEotDays,
+    revisedContractEtb,
+    hasSignificantCostDrift: Math.abs(variationPct) >= 10,
+    hasTimeExtension: eotDays > 0 || interimEotDays > 0,
+  };
+
+  // 9. Audit Diagnostics (Rule-based checks)
+  const diagnostics: AuditDiagnostic[] = [];
+
+  diagnostics.push({
+    id: 'christensen',
+    code: 'CPI-STAB',
+    title: 'CPI Stability (Christensen Rule)',
+    severity:
+      cpiStability.stage === 'stabilized'
+        ? 'ok'
+        : cpiStability.stage === 'stabilizing'
+        ? 'warn'
+        : 'warn',
+    finding: `${pctComplete.toFixed(1)}% earned — ${cpiStability.label}.`,
+    basis: 'Christensen (1993) DoD EVM empirical study (≥20% completion threshold).',
+  });
+
+  if (Math.abs(burnGapPct) > 10) {
+    diagnostics.push({
+      id: 'billing-gap',
+      code: 'AC-EV-GAP',
+      title: burnGapPct > 0 ? 'Spending Ahead of Progress' : 'Possible IPC Certification Lag',
+      severity: burnGapPct > 15 ? 'critical' : 'warn',
+      finding:
+        burnGapPct > 0
+          ? `Actual spend (${pctSpent.toFixed(1)}% of BAC) exceeds physical completion (${pctComplete.toFixed(1)}%) by ${burnGapPct.toFixed(1)} pts. Verify advance payments, material-on-site, price escalation, or unmeasured variations.`
+          : `Physical completion (${pctComplete.toFixed(1)}%) exceeds certified spend (${pctSpent.toFixed(1)}%) by ${Math.abs(burnGapPct).toFixed(1)} pts. Uncertified work may make CPI look artificially favorable.`,
+      basis: 'Standard EVM reconciliation between Work Performed (EV) and Cost Incurred (AC).',
+    });
+  } else {
+    diagnostics.push({
+      id: 'billing-gap',
+      code: 'AC-EV-GAP',
+      title: 'Billing-to-Progress Alignment',
+      severity: 'ok',
+      finding: `Certified spend (${pctSpent.toFixed(1)}% of BAC) tracks physical completion (${pctComplete.toFixed(1)}%) within ${Math.abs(burnGapPct).toFixed(1)} pts.`,
+      basis: 'Healthy AC/EV synchronization (≤10 pt variance band).',
+    });
+  }
+
+  if (isSpiConverging) {
+    diagnostics.push({
+      id: 'spi-convergence',
+      code: 'SPI-CONV',
+      title: 'Classic SPI Late-Stage Convergence',
+      severity: 'warn',
+      finding: `Planned completion is ${plannedPct.toFixed(1)}%. As PV approaches 100%, classic SPI (${SPI.toFixed(3)}) loses diagnostic accuracy. Rely on time-based Earned Schedule SPI(t)${es.spit !== null ? ` (${es.spit.toFixed(3)})` : ''}.`,
+      basis: 'Lipke (2003) Earned Schedule principle (classic SPI converges to 1.00 near completion).',
+    });
+  }
+
+  diagnostics.push({
+    id: 'tcpi-realism',
+    code: 'TCPI-GAP',
+    title: isOriginalBudgetExhausted ? '120% Ceiling Recovery Realism' : 'BAC Recovery Realism',
+    severity: isOriginalBudgetExhausted
+      ? isBudgetThresholdExceeded
+        ? 'critical'
+        : isThresholdRealistic
+        ? 'ok'
+        : 'critical'
+      : tcpiBac === null
+      ? 'critical'
+      : isBacRealistic
+      ? 'ok'
+      : 'warn',
+    finding: isOriginalBudgetExhausted ? thresholdVerdict : bacVerdict,
+    basis: 'PMI Practice Standard for EVM (|TCPI − CPI| ≤ 0.10 historical feasibility band).',
+  });
+
+  if (baselineDrift.hasSignificantCostDrift || baselineDrift.hasTimeExtension) {
+    diagnostics.push({
+      id: 'baseline-drift',
+      code: 'BASE-DRIFT',
+      title: 'Contract Baseline Modifications',
+      severity: Math.abs(variationPct) >= 20 ? 'critical' : 'warn',
+      finding: `Approved variations total ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% of original BAC${eotDays > 0 ? ` and approved EOT adds ${eotDays} days` : ''}${interimEotDays > 0 ? ` (${interimEotDays} interim EOT days)` : ''}. Compare EVM against original contract baseline separately from revised entitlements.`,
+      basis: 'ANSI/EIA-748 Guideline 28/29 (formal baseline change control).',
+    });
+  }
+
+  // 10. Effective Schedule Index for Evaluation Dimensions
+  const effectiveSpi = es.available && es.isSpiConverging && es.spit !== null ? es.spit : SPI;
+  const costTone: EvalTone =
+    isBudgetThresholdExceeded
+      ? 'critical'
+      : CPI >= 1.0
+      ? 'good'
+      : CPI >= 0.9
+      ? 'watch'
+      : 'risk';
+  const scheduleTone: EvalTone = isClosed
+    ? 'good'
+    : effectiveSpi >= 1.0
+    ? 'good'
+    : effectiveSpi >= 0.9
+    ? 'watch'
+    : effectiveSpi >= 0.8
+    ? 'risk'
+    : 'critical';
+  const forecastTone: EvalTone = isOriginalBudgetExhausted
+    ? EAC > budgetThreshold
+      ? 'critical'
+      : 'watch'
+    : VAC >= 0
+    ? 'good'
+    : vacPctBac >= -10
+    ? 'watch'
+    : vacPctBac >= -20
+    ? 'risk'
+    : 'critical';
+  const govTone: EvalTone = isBudgetThresholdExceeded
+    ? 'critical'
+    : isOriginalBudgetExhausted
+    ? remainingFundsThreshold > 0 && EAC <= budgetThreshold
+      ? 'watch'
+      : 'critical'
+    : tcpiBac === null || tcpiBac > tcpiAlertThreshold + 0.1
+    ? 'risk'
+    : tcpiBac > 1.0
+    ? 'watch'
+    : 'good';
+
+  const dimensions: EvaluationDimension[] = [
+    {
+      key: 'cost',
+      label: 'Cost Performance',
+      tone: costTone,
+      rating:
+        costTone === 'good'
+          ? 'Favorable'
+          : costTone === 'watch'
+          ? 'Minor Overrun'
+          : costTone === 'risk'
+          ? 'Over Budget'
+          : 'Critical Overrun',
+      primaryMetric: `CPI ${CPI.toFixed(3)}`,
+      benchmark: 'Target ≥ 1.000',
+      summary:
+        CPI >= 1.0
+          ? `Earning Br. ${CPI.toFixed(2)} per Br. 1.00 spent (CV% ${cvPctEv >= 0 ? '+' : ''}${cvPctEv.toFixed(1)}%).`
+          : `Spending exceeds value earned by ${Math.abs(cvPctEv).toFixed(1)}% of earned work.`,
+    },
+    {
+      key: 'schedule',
+      label: es.available && es.isSpiConverging ? 'Schedule (Earned Schedule)' : 'Schedule Performance',
+      tone: scheduleTone,
+      rating: isClosed
+        ? 'Closed'
+        : scheduleTone === 'good'
+        ? 'On Track'
+        : scheduleTone === 'watch'
+        ? 'Minor Lag'
+        : scheduleTone === 'risk'
+        ? 'Behind Schedule'
+        : 'Severe Delay',
+      primaryMetric:
+        es.available && es.spit !== null
+          ? `SPI(t) ${es.spit.toFixed(3)}`
+          : `SPI ${SPI.toFixed(3)}`,
+      benchmark: es.available ? `SV(t) ${es.svtMonths >= 0 ? '+' : ''}${es.svtMonths.toFixed(1)} mo` : 'Target ≥ 1.000',
+      summary: isClosed
+        ? 'Project lifecycle is closed; final earned values are frozen.'
+        : es.available
+        ? `Schedule variance equals ${es.svtMonths >= 0 ? '+' : ''}${es.svtMonths.toFixed(1)} months (classic SPI ${SPI.toFixed(3)}).`
+        : `Delivering ${Math.round(SPI * 100)}% of baseline planned progress (SV% ${svPctPv >= 0 ? '+' : ''}${svPctPv.toFixed(1)}%).`,
+    },
+    {
+      key: 'forecast',
+      label: 'Forecast & Variance',
+      tone: forecastTone,
+      rating:
+        forecastTone === 'good'
+          ? 'Within Budget'
+          : forecastTone === 'watch'
+          ? 'Moderate Exposure'
+          : forecastTone === 'risk'
+          ? 'High Overrun Risk'
+          : 'Ceiling Breach Risk',
+      primaryMetric: `VAC ${vacPctBac >= 0 ? '+' : ''}${vacPctBac.toFixed(1)}%`,
+      benchmark: `CSI ${csi.toFixed(3)}`,
+      summary: `Formula range spans ${(eacRange.spreadPctOfBac).toFixed(1)}% of BAC across scenarios.`,
+    },
+    {
+      key: 'governance',
+      label: isOriginalBudgetExhausted ? '120% Cap Governance' : 'Budget Governance',
+      tone: govTone,
+      rating: isBudgetThresholdExceeded
+        ? 'Cap Breached'
+        : isOriginalBudgetExhausted
+        ? EAC <= budgetThreshold
+          ? 'Watch Ceiling'
+          : 'Over Cap Forecast'
+        : tcpiBac !== null && tcpiBac <= 1.0
+        ? 'Healthy Headroom'
+        : tcpiBac !== null && tcpiBac <= tcpiAlertThreshold
+        ? 'Tight Control'
+        : 'Escalate',
+      primaryMetric: isOriginalBudgetExhausted
+        ? `TCPI(120%) ${tcpiThreshold !== null ? tcpiThreshold.toFixed(3) : 'N/A'}`
+        : `TCPI(BAC) ${tcpiBac !== null ? tcpiBac.toFixed(3) : 'N/A'}`,
+      benchmark: `Realism ≤ +0.10 vs CPI`,
+      summary: isOriginalBudgetExhausted ? thresholdVerdict : bacVerdict,
+    },
+  ];
+
+  // 11. Overall Executive Verdict (transparent deterministic mapping)
+  let verdictRating = 'Satisfactory';
+  let verdictTone: EvalTone = 'good';
+  let verdictHeadline = 'Project delivers strong cost and schedule efficiency';
+
+  if (isBudgetThresholdExceeded) {
+    verdictRating = 'Critical — Cap Breached';
+    verdictTone = 'critical';
+    verdictHeadline = '120% contract budget ceiling has been exceeded';
+  } else if (isOriginalBudgetExhausted && EAC > budgetThreshold) {
+    verdictRating = 'Critical — Over Ceiling';
+    verdictTone = 'critical';
+    verdictHeadline = 'Forecast exceeds the 120% governance ceiling';
+  } else if (isClosed) {
+    verdictRating = CPI >= 0.95 ? 'Closed — Controlled' : 'Closed — Overrun';
+    verdictTone = CPI >= 0.95 ? 'good' : 'watch';
+    verdictHeadline = 'Final evaluation based on frozen closeout figures';
+  } else if (csi < 0.8 || CPI < 0.85 || effectiveSpi < 0.8) {
+    verdictRating = 'Unsatisfactory';
+    verdictTone = 'critical';
+    verdictHeadline = 'Compound cost and/or schedule slippage requires urgent intervention';
+  } else if (csi < 0.9 || CPI < 0.92 || effectiveSpi < 0.9 || isOriginalBudgetExhausted) {
+    verdictRating = 'Needs Corrective Action';
+    verdictTone = 'risk';
+    verdictHeadline = 'Variance trends indicate material overrun or completion delay risk';
+  } else if (csi < 1.0 || CPI < 1.0 || effectiveSpi < 1.0) {
+    verdictRating = 'Watch / Marginal';
+    verdictTone = 'watch';
+    verdictHeadline = 'Minor variance detected; maintain tight monthly controls';
+  }
+
+  const narrativeParts = [
+    `At ${pctComplete.toFixed(1)}% physical completion (vs. ${pctScheduled.toFixed(1)}% planned), cumulative Cost Performance Index is ${CPI.toFixed(3)} and classic SPI is ${SPI.toFixed(3)} (Critical Ratio CSI = ${csi.toFixed(3)}).`,
+    es.available && es.spit !== null
+      ? `Earned Schedule analysis places progress at ${es.esMonths.toFixed(1)} earned months vs. ${es.atMonths.toFixed(0)} elapsed months (SV(t) = ${es.svtMonths >= 0 ? '+' : ''}${es.svtMonths.toFixed(1)} mo, SPI(t) = ${es.spit.toFixed(3)}).`
+      : '',
+    `Based on current formula models, independent final cost forecasts span ${formatShortEtb(eacRange.low)} (${eacRange.lowLabel}) to ${formatShortEtb(eacRange.high)} (${eacRange.highLabel}).`,
+  ].filter(Boolean);
+
+  // 12. Deterministic Corrective Action Plan
+  const actions: CorrectiveAction[] = [];
+
+  if (isBudgetThresholdExceeded) {
+    actions.push({
+      id: 'freeze-cap',
+      priority: 'Immediate',
+      area: 'Governance',
+      action: 'Enforce immediate expenditure freeze on non-essential works and initiate formal contract ceiling/supplementary funding audit.',
+      trigger: `AC exceeds 120% cap (${formatShortEtb(budgetThreshold)})`,
+      owner: 'Project Director & Contract Admin',
+    });
+  } else if (isOriginalBudgetExhausted) {
+    actions.push({
+      id: 'monitor-cap',
+      priority: EAC > budgetThreshold ? 'Immediate' : 'High',
+      area: 'Governance',
+      action: 'Require pre-approval of every IPC line item and pending variation against remaining 120% ceiling headroom.',
+      trigger: `Original BAC exhausted; ${formatShortEtb(Math.max(0, remainingFundsThreshold))} cap headroom left`,
+      owner: 'Contract Admin & Engineer',
+    });
+  }
+
+  if (burnGapPct > 10) {
+    actions.push({
+      id: 'audit-billing',
+      priority: burnGapPct > 15 ? 'Immediate' : 'High',
+      area: 'Data',
+      action: 'Reconcile certified IPC payments against measured physical BOQ progress (check advance recovery, materials on site, and escalation).',
+      trigger: `Spent % leads Earned % by +${burnGapPct.toFixed(1)} pts`,
+      owner: 'Quantity Surveyor & Auditor',
+    });
+  } else if (burnGapPct < -15) {
+    actions.push({
+      id: 'ipc-lag',
+      priority: 'Monitor',
+      area: 'Data',
+      action: 'Accrue uncertified work-in-progress before next monthly EVM close so CPI is not overstated by IPC processing lag.',
+      trigger: `Earned % leads Spent % by +${Math.abs(burnGapPct).toFixed(1)} pts`,
+      owner: 'Resident Engineer & QS',
+    });
+  }
+
+  if (CPI < 0.95 && !isClosed) {
+    actions.push({
+      id: 'cost-recovery',
+      priority: CPI < 0.9 ? 'Immediate' : 'High',
+      area: 'Cost',
+      action: 'Run variance root-cause breakdown by BOQ series (materials, equipment downtime, rework, unit rates) and establish cost-cap targets for remaining work.',
+      trigger: `CPI = ${CPI.toFixed(3)} (< 0.95)`,
+      owner: 'Project Manager & Cost Engineer',
+    });
+  }
+
+  if (effectiveSpi < 0.92 && !isClosed) {
+    actions.push({
+      id: 'schedule-recovery',
+      priority: effectiveSpi < 0.85 ? 'Immediate' : 'High',
+      area: 'Schedule',
+      action:
+        avgRecentMonthlyEarnedPct !== null && requiredMonthlyEarnedPct !== null && requiredMonthlyEarnedPct > avgRecentMonthlyEarnedPct
+          ? `Close monthly velocity gap: current pace averages ${avgRecentMonthlyEarnedPct.toFixed(2)}%/mo vs. ${requiredMonthlyEarnedPct.toFixed(2)}%/mo required to meet completion.`
+          : 'Develop a critical-path recovery program (equipment mobilization, double-shifting, or concurrent work fronts) and assess legitimate EOT claims.',
+      trigger: es.available && es.spit !== null ? `SPI(t) = ${es.spit.toFixed(3)}` : `SPI = ${SPI.toFixed(3)}`,
+      owner: 'Contractor & Resident Engineer',
+    });
+  }
+
+  if (!isOriginalBudgetExhausted && bacGap !== null && bacGap > 0.10 && !isClosed) {
+    actions.push({
+      id: 'rebaseline',
+      priority: 'High',
+      area: 'Forecast',
+      action: 'Prepare a bottom-up ETC for all remaining BOQ work and evaluate formal forecast revision, since holding original BAC exceeds the 0.10 TCPI−CPI realism limit.',
+      trigger: `TCPI(BAC) − CPI = +${bacGap.toFixed(3)}`,
+      owner: 'Project Director & Planning Team',
+    });
+  }
+
+  if (actions.length === 0) {
+    actions.push({
+      id: 'maintain',
+      priority: 'Monitor',
+      area: 'Governance',
+      action: 'Maintain monthly baseline tracking, timely IPC certification, and routine risk register reviews to preserve cost and schedule margins.',
+      trigger: 'All core EVM thresholds are currently nominal',
+      owner: 'Project Management Team',
+    });
+  }
+
+  return {
+    pctComplete,
+    pctScheduled,
+    pctSpent,
+    burnGapPct,
+    cvPctEv,
+    svPctPv,
+    vacPctBac,
+    csi,
+    csiTone,
+    csiLabel,
+    weightedIndex,
+    ieacWeighted,
+    eacRange,
+    es,
+    cpiStability,
+    tcpiRealism: {
+      bacGap,
+      thresholdGap,
+      isBacRealistic,
+      isThresholdRealistic,
+      bacVerdict,
+      thresholdVerdict,
+    },
+    periodRows,
+    avgRecentMonthlyEarnedPct,
+    requiredMonthlyEarnedPct,
+    recentMonthsCounted: recentSlice.length,
+    baselineDrift,
+    verdict: {
+      rating: verdictRating,
+      tone: verdictTone,
+      headline: verdictHeadline,
+      narrative: narrativeParts.join(' '),
+      isClosed,
+    },
+    dimensions,
+    diagnostics,
+    actions,
+  };
+}
+
+function formatShortEtb(value: number): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) return `${sign}Br. ${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}Br. ${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${sign}Br. ${(abs / 1_000).toFixed(0)}K`;
+  return `${sign}Br. ${abs.toFixed(0)}`;
+}
