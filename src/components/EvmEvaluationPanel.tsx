@@ -470,11 +470,12 @@ export default function EvmEvaluationPanel({
 
           <div className="space-y-3 text-xs tabular-nums">
             {[
-              { label: 'Original Contract (BAC)', val: formatBr(BAC), sub: '100.0% baseline' },
+              { label: 'Budget (Revised Contract)', val: formatBr(baselineDrift.revisedContractEtb), sub: 'Current approved contract total' },
+              { label: 'Planned Value (Original Budget)', val: formatBr(BAC), sub: '100.0% original contract baseline' },
               {
-                label: 'Planned Value (PV)',
+                label: 'Scheduled PV to Date',
                 val: formatBr(PV),
-                sub: `${pctScheduled.toFixed(1)}% scheduled`,
+                sub: `${pctScheduled.toFixed(1)}% scheduled milestone`,
               },
               {
                 label: 'Earned Value (EV)',

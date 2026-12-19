@@ -138,6 +138,7 @@ export default function EvmView({
 
   const activeScenarioDetail =
     evm.eacScenarios.find(s => s.id === selectedEacScenario) || evm.eacScenarios[0];
+  const revisedBudget = evaluation.baselineDrift.revisedContractEtb;
   const thresholdUsedPct = budgetThreshold > 0 ? (AC / budgetThreshold) * 100 : 0;
   const formatBr = (v: number) => formatAccounting(v, 'Br.');
 
@@ -199,35 +200,36 @@ export default function EvmView({
       ? 'Slightly tighter cost control needed'
       : 'Hard to achieve without cost cuts';
 
-  // Chart 1 data: Key EVM Values in ETB Millions
+  // Chart 1 data: Planned Value = Original Budget (BAC), Budget = Revised Contract Amount
   const comparisonChartData = useMemo(() => {
     const items = [
-      { name: 'Planned', fullLabel: 'Planned Value (PV)', value: PV, fill: '#64748b' },
+      { name: 'Planned', fullLabel: 'Planned Value (Original Budget)', value: BAC, fill: '#64748b' },
       { name: 'Earned', fullLabel: 'Earned Value (EV)', value: EV, fill: '#2563eb' },
       { name: 'Spent', fullLabel: 'Actual Cost (AC)', value: AC, fill: AC > EV ? '#e11d48' : '#059669' },
-      { name: 'Budget', fullLabel: 'Original Budget (BAC)', value: BAC, fill: '#334155' },
+      { name: 'Budget', fullLabel: 'Budget (Revised Contract Amount)', value: revisedBudget, fill: '#334155' },
       {
         name: 'Forecast',
         fullLabel: `Forecast Total (EAC · S${activeScenarioDetail.number})`,
         value: EAC,
-        fill: EAC > (isOriginalBudgetExhausted ? budgetThreshold : BAC) ? '#dc2626' : '#4f46e5',
+        fill: EAC > (isOriginalBudgetExhausted ? budgetThreshold : revisedBudget) ? '#dc2626' : '#4f46e5',
       },
     ];
     return items;
-  }, [PV, EV, AC, BAC, EAC, activeScenarioDetail.number, isOriginalBudgetExhausted, budgetThreshold]);
+  }, [EV, AC, BAC, revisedBudget, EAC, activeScenarioDetail.number, isOriginalBudgetExhausted, budgetThreshold]);
 
   const handleExportCsv = () => {
     const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows: Array<[string, string, string]> = [
       ['Metric', 'Acronym', 'Value'],
-      ['Budget At Completion (Original Contract)', 'BAC', formatBr(BAC)],
+      ['Budget (Revised Contract Amount)', 'REV-BAC', formatBr(revisedBudget)],
+      ['Planned Value (Original Budget)', 'BAC', formatBr(BAC)],
       ...(isOriginalBudgetExhausted
         ? ([
             ['Budget Threshold (Original + 20%)', 'CAP (120%)', formatBr(budgetThreshold)],
             ['Remaining Threshold Funds', 'REM (120%)', formatBr(remainingFundsThreshold)],
           ] as Array<[string, string, string]>)
         : []),
-      ['Planned Value', 'PV', formatBr(PV)],
+      ['Planned Value to Date', 'PV (to date)', formatBr(PV)],
       ['Earned Value', 'EV', formatBr(EV)],
       ['Actual Cost (IPC + 15% VAT)', 'AC', formatBr(AC)],
       ['Cost Variance (EV - AC)', 'CV', formatBr(CV)],
@@ -299,7 +301,9 @@ export default function EvmView({
               Earned Value Management
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-              <span>Original Budget: {formatBr(BAC)}</span>
+              <span>Budget (Revised Contract): {formatBr(revisedBudget)}</span>
+              <span aria-hidden="true">·</span>
+              <span>Planned Value (Original Budget): {formatBr(BAC)}</span>
               <span aria-hidden="true">·</span>
               <span>
                 Progress: {actualPct.toFixed(1)}% actual vs {plannedPct.toFixed(1)}% planned
@@ -507,7 +511,7 @@ export default function EvmView({
                     Budget vs. Earned vs. Spent
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Values in Ethiopian Birr (compare bars at a glance)
+                    Planned = Original Budget · Budget = Revised Contract Amount (ETB)
                   </p>
                 </div>
                 <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
@@ -887,9 +891,16 @@ export default function EvmView({
                   </>
                 )}
                 <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                  <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-white">Planned Value</td>
+                  <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-white">Budget (Revised Contract Amount)</td>
+                  <td className="py-2.5 px-3 text-center font-mono font-bold">BUDGET</td>
+                  <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">Current revised contract amount (incl. approved variations)</td>
+                  <td className="py-2.5 px-4 font-mono text-slate-500 dark:text-slate-400">Revised Contract</td>
+                  <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900 dark:text-white">{formatBr(revisedBudget)}</td>
+                </tr>
+                <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                  <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-white">Planned Value to Date</td>
                   <td className="py-2.5 px-3 text-center font-mono font-bold">PV</td>
-                  <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">Value of work planned by now ({plannedPct.toFixed(1)}%)</td>
+                  <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">Cumulative scheduled value earned to date ({plannedPct.toFixed(1)}% of Original Budget)</td>
                   <td className="py-2.5 px-4 font-mono text-slate-500 dark:text-slate-400">BAC &times; Plan %</td>
                   <td className="py-2.5 px-4 text-right font-mono">{formatBr(PV)}</td>
                 </tr>
