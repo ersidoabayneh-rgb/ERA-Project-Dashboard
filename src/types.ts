@@ -805,6 +805,7 @@ export interface Project {
   issues?: IssueLogItem[];
   dailyActivities?: DailyActivityRecord[];
   dailySiteLogs?: Record<string, DailySiteLogEntry>;
+  equipmentRegistry?: SiteEquipmentRegistryItem[];
   structureStageWeights?: Partial<Record<'pipe' | 'box' | 'slab' | 'bridge', number[]>>;
   dlpDefects?: DlpDefect[];
   aiChatHistory?: AiChatMessage[];
@@ -862,6 +863,8 @@ export interface DailyActivityEquipmentItem {
   name: string;
   count: number;
   status: 'Operating' | 'Standby' | 'Breakdown' | 'Maintenance';
+  plateNumber?: string;
+  subActivity?: string;
   operatingCount?: number;
   standbyCount?: number;
   breakdownCount?: number;
@@ -899,6 +902,23 @@ export interface DailyActivityLaborItem {
   count: number;
 }
 
+export type SiteEquipmentStatus = 'Operating' | 'Standby' | 'Breakdown' | 'Maintenance';
+
+export interface SiteEquipmentRegistryItem {
+  plateNumber: string; // UNIQUE ID (normalized uppercase, trimmed)
+  name: string;
+  equipmentType?: string;
+  typeCapacity: string;
+  excavatorType?: 'Chain' | 'Wheel' | 'With Jackhammer';
+  rollerDrumType?: 'Single Drum' | 'Double Drum';
+  rollerTonnage?: number;
+  defaultResources?: string;
+  registeredDate: string; // YYYY-MM-DD mobilized to site
+  removedDate?: string;   // YYYY-MM-DD demobilized from site
+  removalReason?: string;
+  active: boolean;
+}
+
 export interface DailyEquipmentFleetItem {
   id: string;
   name: string;
@@ -911,6 +931,14 @@ export interface DailyEquipmentFleetItem {
   remarks: string;
   count?: number;
   status?: string;
+  plateNumber?: string;
+  dailyStatus?: SiteEquipmentStatus;
+  activityId?: string;
+  activitySectionId?: string;
+  activityName?: string;
+  subActivity?: string;
+  locationStation?: string;
+  deployedResources?: string;
 }
 
 export interface DailyMaterialItem {

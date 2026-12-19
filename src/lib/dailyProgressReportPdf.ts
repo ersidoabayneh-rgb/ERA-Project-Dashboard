@@ -428,16 +428,25 @@ export function generateDailyProgressReportPdf(options: DailyProgressReportPdfOp
   drawSectionHeading(`3. EQUIPMENT FLEET DEPLOYMENT & IDLE EQUIPMENT REGISTER (${registeredIdleUnits} IDLE UNIT${registeredIdleUnits === 1 ? '' : 'S'})`, [217, 119, 6]);
 
   if (equipmentFleet.length > 0) {
-    const fleetRows = equipmentFleet.map(eq => ({
-      name: sanitizePdfText(eq.name, 'Machine'),
-      capacity: sanitizePdfText(eq.typeCapacity, '-'),
-      op: String(eq.operatingCount ?? 0),
-      st: String(eq.standbyCount ?? 0),
-      brk: String(eq.breakdownCount ?? 0),
-      maint: String(eq.maintenanceCount ?? 0),
-      hrs: `${Number(eq.workingHours || 0).toFixed(1)} h`,
-      remarks: sanitizePdfText(eq.remarks, '-')
-    }));
+    const fleetRows = equipmentFleet.map(eq => {
+      const actLabel = [
+        eq.activitySectionId ? `Sec ${eq.activitySectionId}` : '',
+        eq.activityName || ''
+      ].filter(Boolean).join(' · ') || 'General Site';
+      const locLabel = eq.locationStation ? `@ ${eq.locationStation}` : '';
+      const statusLabel = eq.dailyStatus || ((eq.breakdownCount || 0) > 0 ? 'Breakdown' : (eq.maintenanceCount || 0) > 0 ? 'Maint.' : (eq.standbyCount || 0) > 0 ? 'Standby' : 'Operating');
+      return {
+        plate: sanitizePdfText(eq.plateNumber, '-'),
+        name: sanitizePdfText(eq.name, 'Machine'),
+        status: statusLabel,
+        activityLoc: sanitizePdfText([actLabel, locLabel].filter(Boolean).join(' '), 'General Site'),
+        resources: sanitizePdfText(eq.deployedResources || eq.remarks, '-'),
+        op: String(eq.operatingCount ?? 0),
+        st: String(eq.standbyCount ?? 0),
+        brk: String(eq.breakdownCount ?? 0),
+        hrs: `${Number(eq.workingHours || 0).toFixed(1)} h`
+      };
+    });
 
     curY = drawSafeTable(doc, {
       startY: curY,
@@ -445,18 +454,19 @@ export function generateDailyProgressReportPdf(options: DailyProgressReportPdfOp
       maxWidth: contentWidth,
       headerBgColor: [30, 41, 59],
       headerTextColor: [255, 255, 255],
-      headerFontSize: 6.8,
-      fontSize: 6.5,
-      rowPadding: 2.8,
+      headerFontSize: 6.3,
+      fontSize: 6.1,
+      rowPadding: 2.5,
       columns: [
-        { header: 'Machine / Equipment', dataKey: 'name', widthPercent: 24, align: 'left' },
-        { header: 'Type / Capacity', dataKey: 'capacity', widthPercent: 18, align: 'left' },
-        { header: 'Operating', dataKey: 'op', widthPercent: 8, align: 'center' },
-        { header: 'Standby', dataKey: 'st', widthPercent: 8, align: 'center' },
-        { header: 'Down (Brk)', dataKey: 'brk', widthPercent: 8, align: 'center' },
-        { header: 'Maint.', dataKey: 'maint', widthPercent: 8, align: 'center' },
-        { header: 'Work Hrs', dataKey: 'hrs', widthPercent: 8, align: 'center' },
-        { header: 'Location / Remarks', dataKey: 'remarks', widthPercent: 18, align: 'left' }
+        { header: 'Plate No.', dataKey: 'plate', widthPercent: 12, align: 'center' },
+        { header: 'Equipment', dataKey: 'name', widthPercent: 17, align: 'left' },
+        { header: 'Status', dataKey: 'status', widthPercent: 9, align: 'center' },
+        { header: 'Activity & Location', dataKey: 'activityLoc', widthPercent: 22, align: 'left' },
+        { header: 'Resources / Notes', dataKey: 'resources', widthPercent: 18, align: 'left' },
+        { header: 'Op.', dataKey: 'op', widthPercent: 5, align: 'center' },
+        { header: 'Stb.', dataKey: 'st', widthPercent: 5, align: 'center' },
+        { header: 'Brk.', dataKey: 'brk', widthPercent: 5, align: 'center' },
+        { header: 'Hrs', dataKey: 'hrs', widthPercent: 7, align: 'center' }
       ],
       rows: fleetRows,
       onPageBreak: () => {

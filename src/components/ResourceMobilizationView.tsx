@@ -1,5 +1,15 @@
 import React, { useState, useMemo } from 'react';
-import { Project, ResourceMobilizationItem, MaterialProductionItem, MonthlyResourceRecord, User } from '../types';
+import { Project, ResourceMobilizationItem, MaterialProductionItem, MonthlyResourceRecord, User, SiteEquipmentRegistryItem } from '../types';
+import { EquipmentRegistrySubPage } from './EquipmentRegistrySubPage';
+import {
+  checkEquipmentSpelling,
+  countRegisteredEquipmentByName,
+  getActivePlatesByEquipmentName,
+  inferStandardEquipmentType,
+  isPersonnelResourceItem,
+  normalizeEquipmentNameKey,
+  STANDARD_EQUIPMENT_TYPES
+} from '../lib/equipmentFleetRegistry';
 import { 
   Plus, 
   Trash2, 
@@ -20,7 +30,9 @@ import {
   Link2,
   Lock,
   Unlock,
-  ShieldCheck
+  ShieldCheck,
+  Wand2,
+  AlertTriangle
 } from 'lucide-react';
 import {
   linkAndRecalculateMonthlyResourceRecords as linkAndRecalculateMonthlyRecords,
@@ -236,6 +248,7 @@ const SUPPLY_CATEGORIES = [
 
 interface ResourceMobilizationViewProps {
   project: Project;
+  allProjects?: Project[];
   currentUser?: User | null;
   onUpdateProject: (fields: Partial<Project>, section: string) => void;
   isReadonly?: boolean;
@@ -243,6 +256,7 @@ interface ResourceMobilizationViewProps {
 
 export default function ResourceMobilizationView({ 
   project, 
+  allProjects = [],
   currentUser = null,
   onUpdateProject, 
   isReadonly = false 
@@ -318,7 +332,7 @@ export default function ResourceMobilizationView({
   const isEffectiveReadonly = Boolean(isReadonly || isActiveMonthLocked);
 
   // Tab State
-  const [activeTab, setActiveTab] = useState<'supplies' | 'production' | 'equipment' | 'personnel' | 'history'>('supplies');
+  const [activeTab, setActiveTab] = useState<'supplies' | 'production' | 'equipment' | 'plateRegistry' | 'personnel' | 'history'>('supplies');
 
   // Search States
   const [supplySearch, setSupplySearch] = useState('');
@@ -326,6 +340,14 @@ export default function ResourceMobilizationView({
   const [equipmentSearch, setEquipmentSearch] = useState('');
   const [personnelSearch, setPersonnelSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
+
+  // Add New Equipment Form State (with Equipment Type + Spellcheck)
+  const [showAddEquipPanel, setShowAddEquipPanel] = useState(false);
+  const [newEquipType, setNewEquipType] = useState<string>('');
+  const [newEquipName, setNewEquipName] = useState<string>('');
+  const [newEquipOrigPlan, setNewEquipOrigPlan] = useState<string>('0');
+  const [newEquipRevPlan, setNewEquipRevPlan] = useState<string>('0');
+  const [newEquipFormMsg, setNewEquipFormMsg] = useState<string>('');
 
   // Modal States
   const [isRecordModalOpen, setIsRecordModalOpen] = useState(false);
@@ -367,6 +389,25 @@ export default function ResourceMobilizationView({
   const currentMobList = activeRecord.resourceMobilization || [];
   const currentMatList = activeRecord.materialProduction || [];
 
+  // Shared Equipment Registry (single source of truth for Equipment Mobilization Available On Site)
+  const siteEquipmentRegistry: SiteEquipmentRegistryItem[] = useMemo(() => {
+    if (Array.isArray(project.equipmentRegistry)) return project.equipmentRegistry;
+    try {
+      const raw = localStorage.getItem(`era_equip_registry_${project.id}`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }, [project.id, project.equipmentRegistry]);
+
+  const getRegistryAvailability = (desc: string) => {
+    const plates = getActivePlatesByEquipmentName(siteEquipmentRegistry, desc);
+    return {
+      count: plates.length,
+      plates
+    };
+  };
+
   // Partition Equipment vs Personnel
   const equipmentItems = currentMobList.filter(item => {
     if (item.category === 'personnel') return false;
@@ -407,9 +448,23 @@ export default function ResourceMobilizationView({
   // ----------------------------------------------------------------
   const handleResourceChange = (id: string, field: keyof ResourceMobilizationItem, value: any) => {
     if (isEffectiveReadonly) return;
+    const prevTarget = currentMobList.find(i => i.id === id);
     const updated = currentMobList.map(item => {
       if (item.id === id) {
         const draft = { ...item, [field]: value };
+        const isEquip = !isPersonnelResourceItem(draft);
+        if (isEquip) {
+          // Equipment availability is always generated strictly from active Equipment Registry plates
+          const regName = field === 'desc' ? String(value) : draft.desc;
+          const oldKey = prevTarget ? normalizeEquipmentNameKey(prevTarget.desc) : '';
+          const matchedFromOldName =
+            field === 'desc' && oldKey && oldKey !== normalizeEquipmentNameKey(regName)
+              ? siteEquipmentRegistry.filter(r => Boolean(r.active) && normalizeEquipmentNameKey(r.name) === oldKey).length
+              : 0;
+          draft.available = matchedFromOldName > 0
+            ? matchedFromOldName
+            : countRegisteredEquipmentByName(siteEquipmentRegistry, regName);
+        }
         const plan = draft.revisedPlan > 0 ? draft.revisedPlan : draft.originalPlan;
         draft.deficiency = Math.max(0, plan - draft.available);
         return draft;
@@ -417,18 +472,57 @@ export default function ResourceMobilizationView({
       return item;
     });
 
-    updateActiveRecord(
-      { resourceMobilization: updated }, 
+    // If an equipment name in Equipment Mobilization is edited, keep linked registry rows aligned
+    let updatedRegistry: SiteEquipmentRegistryItem[] | undefined;
+    if (field === 'desc' && prevTarget && !isPersonnelResourceItem(prevTarget)) {
+      const oldKey = normalizeEquipmentNameKey(prevTarget.desc);
+      const nextName = String(value).trim();
+      const nextKey = normalizeEquipmentNameKey(nextName);
+      if (oldKey && nextKey && oldKey !== nextKey) {
+        let changed = false;
+        const nextReg = siteEquipmentRegistry.map(r => {
+          if (normalizeEquipmentNameKey(r.name) === oldKey) {
+            changed = true;
+            return { ...r, name: nextName };
+          }
+          return r;
+        });
+        if (changed) {
+          updatedRegistry = nextReg;
+          try {
+            localStorage.setItem(`era_equip_registry_${project.id}`, JSON.stringify(nextReg));
+          } catch {}
+        }
+      }
+    }
+
+    const updatedRecords = monthlyRecords.map(r =>
+      r.id === activeRecord.id ? { ...r, resourceMobilization: updated } : r
+    );
+    const recalculated = linkAndRecalculateMonthlyRecords(updatedRecords);
+    const newLatest = recalculated[0];
+    onUpdateProject(
+      {
+        monthlyResourceRecords: recalculated,
+        resourceMobilization: newLatest ? newLatest.resourceMobilization : [],
+        materialProduction: newLatest ? newLatest.materialProduction : [],
+        ...(updatedRegistry ? { equipmentRegistry: updatedRegistry } : {})
+      },
       `Updated ${activeRecord.monthName} resource mobilization: ${field}`
     );
   };
 
   const handleAddResourceRow = (isPersonnel: boolean) => {
     if (isEffectiveReadonly) return;
+    if (!isPersonnel) {
+      setShowAddEquipPanel(true);
+      setNewEquipFormMsg('');
+      return;
+    }
     const newItem: ResourceMobilizationItem = {
       id: 'res_' + Date.now(),
-      desc: isPersonnel ? 'New Key Personnel Title' : 'New Equipment / Machinery Item',
-      category: isPersonnel ? 'personnel' : 'equipment',
+      desc: 'New Key Personnel Title',
+      category: 'personnel',
       originalPlan: 0,
       revisedPlan: 0,
       available: 0,
@@ -438,7 +532,114 @@ export default function ResourceMobilizationView({
 
     updateActiveRecord(
       { resourceMobilization: [...currentMobList, newItem] }, 
-      `Added ${isPersonnel ? 'personnel' : 'machinery'} row to ${activeRecord.monthName}`
+      `Added personnel row to ${activeRecord.monthName}`
+    );
+  };
+
+  const handleConfirmAddEquipment = () => {
+    if (isEffectiveReadonly) return;
+    const rawName = newEquipName.trim() || newEquipType.trim();
+    if (!rawName) {
+      setNewEquipFormMsg('Please select an Equipment Type or enter an Equipment Name.');
+      return;
+    }
+    const spell = checkEquipmentSpelling(rawName);
+    const finalName = spell.hasMistake ? spell.corrected : rawName;
+    const origPlan = Math.max(0, parseInt(newEquipOrigPlan, 10) || 0);
+    const revPlan = Math.max(0, parseInt(newEquipRevPlan, 10) || 0);
+    const plan = revPlan > 0 ? revPlan : origPlan;
+    const available = countRegisteredEquipmentByName(siteEquipmentRegistry, finalName);
+
+    const newItem: ResourceMobilizationItem = {
+      id: 'res_' + Date.now(),
+      desc: finalName,
+      category: 'equipment',
+      originalPlan: origPlan,
+      revisedPlan: revPlan,
+      available,
+      deficiency: Math.max(0, plan - available),
+      breakdown: 'Operational on site'
+    };
+
+    updateActiveRecord(
+      { resourceMobilization: [...currentMobList, newItem] },
+      `Added machinery row "${finalName}" to ${activeRecord.monthName}`
+    );
+
+    if (spell.hasMistake) {
+      setNewEquipFormMsg(`Spelling automatically corrected: "${rawName}" → "${finalName}".`);
+    } else {
+      setNewEquipFormMsg('');
+    }
+    setNewEquipType('');
+    setNewEquipName('');
+    setNewEquipOrigPlan('0');
+    setNewEquipRevPlan('0');
+    if (!spell.hasMistake) {
+      setShowAddEquipPanel(false);
+    }
+  };
+
+  const misspelledEquipmentRows = useMemo(() => {
+    return equipmentItems
+      .map(item => ({ item, check: checkEquipmentSpelling(item.desc) }))
+      .filter(({ check }) => check.hasMistake);
+  }, [equipmentItems]);
+
+  const handleFixAllEquipmentSpelling = () => {
+    if (isEffectiveReadonly || misspelledEquipmentRows.length === 0) return;
+    const fixMap = new Map<string, string>();
+    misspelledEquipmentRows.forEach(({ item, check }) => {
+      fixMap.set(item.id, check.corrected);
+    });
+
+    const renameMap = new Map<string, string>();
+    const updated = currentMobList.map(item => {
+      const fixed = fixMap.get(item.id);
+      if (!fixed) return item;
+      renameMap.set(normalizeEquipmentNameKey(item.desc), fixed);
+      const avail = countRegisteredEquipmentByName(siteEquipmentRegistry, item.desc) || countRegisteredEquipmentByName(siteEquipmentRegistry, fixed);
+      const plan = item.revisedPlan > 0 ? item.revisedPlan : item.originalPlan;
+      return {
+        ...item,
+        desc: fixed,
+        available: avail,
+        deficiency: Math.max(0, plan - avail)
+      };
+    });
+
+    let updatedRegistry: SiteEquipmentRegistryItem[] | undefined;
+    if (renameMap.size > 0) {
+      let changed = false;
+      const nextReg = siteEquipmentRegistry.map(r => {
+        const replacement = renameMap.get(normalizeEquipmentNameKey(r.name));
+        if (replacement) {
+          changed = true;
+          return { ...r, name: replacement };
+        }
+        return r;
+      });
+      if (changed) {
+        updatedRegistry = nextReg;
+        try {
+          localStorage.setItem(`era_equip_registry_${project.id}`, JSON.stringify(nextReg));
+        } catch {}
+      }
+    }
+
+    const updatedRecords = monthlyRecords.map(r =>
+      r.id === activeRecord.id ? { ...r, resourceMobilization: updated } : r
+    );
+    const recalculated = linkAndRecalculateMonthlyRecords(updatedRecords);
+    const newLatest = recalculated[0];
+    onUpdateProject(
+      {
+        monthlyResourceRecords: recalculated,
+        resourceMobilization: newLatest ? newLatest.resourceMobilization : [],
+        materialProduction: newLatest ? newLatest.materialProduction : [],
+        ...(updatedRegistry ? { equipmentRegistry: updatedRegistry } : {})
+      },
+      `Corrected spelling for ${misspelledEquipmentRows.length} equipment item(s) in ${activeRecord.monthName}`
     );
   };
 
@@ -758,15 +959,20 @@ export default function ResourceMobilizationView({
       }),
       [''],
       ['--- EQUIPMENT MOBILIZATION ---'],
-      ['Equipment Description', 'Original Plan', 'Revised Plan', 'Available On Site', 'Deficiency', 'Status / Breakdown'],
-      ...equipmentItems.map(item => [
-        item.desc,
-        item.originalPlan,
-        item.revisedPlan,
-        item.available,
-        item.deficiency,
-        item.breakdown
-      ]),
+      ['Equipment Description', 'Original Plan', 'Revised Plan', 'Available On Site (From Registry)', 'Deficiency', 'Status / Breakdown'],
+      ...equipmentItems.map(item => {
+        const regAvail = countRegisteredEquipmentByName(siteEquipmentRegistry, item.desc);
+        const plan = item.revisedPlan > 0 ? item.revisedPlan : item.originalPlan;
+        const def = Math.max(0, plan - regAvail);
+        return [
+          item.desc,
+          item.originalPlan,
+          item.revisedPlan,
+          regAvail,
+          def,
+          item.breakdown
+        ];
+      }),
       [''],
       ['--- KEY PERSONNEL MOBILIZATION ---'],
       ['Personnel Title', 'Original Plan', 'Revised Plan', 'Available On Site', 'Deficiency', 'Duty Details'],
@@ -1019,6 +1225,21 @@ export default function ResourceMobilizationView({
             <span>Equipment Mobilization</span>
             <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-black">
               {equipmentItems.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('plateRegistry')}
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-all ${
+              activeTab === 'plateRegistry'
+                ? 'bg-white dark:bg-slate-800 text-sky-600 dark:text-sky-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Truck className="w-4 h-4" />
+            <span>Equipment Registry (Plates)</span>
+            <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-black">
+              {(project.equipmentRegistry || []).filter(r => r.active).length}
             </span>
           </button>
 
@@ -1619,11 +1840,11 @@ export default function ResourceMobilizationView({
                   Heavy Machinery & Vehicle Fleet Mobilization — {activeRecord.monthName}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Tracking contractually planned heavy machinery, site deployment and operational breakdown status.
+                  Tracking contractually planned heavy machinery. <strong>Available On Site</strong> is automatically generated from active units in <strong>Equipment Registry (Plates)</strong>, and Equipment Registry selects names directly from this table.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
                   placeholder="Search machinery..."
@@ -1631,16 +1852,171 @@ export default function ResourceMobilizationView({
                   onChange={(e) => setEquipmentSearch(e.target.value)}
                   className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs py-1.5 px-3 rounded-xl w-48 text-slate-800 dark:text-zinc-200"
                 />
+                {!isEffectiveReadonly && misspelledEquipmentRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleFixAllEquipmentSpelling}
+                    className="bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition cursor-pointer"
+                    title="Auto-correct spelling mistakes in equipment descriptions"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" /> Fix Spelling ({misspelledEquipmentRows.length})
+                  </button>
+                )}
                 {!isEffectiveReadonly && (
                   <button
                     onClick={() => handleAddResourceRow(false)}
-                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 shadow-sm transition"
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 shadow-sm transition cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add Machinery Row
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('plateRegistry')}
+                  className="bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Truck className="w-3.5 h-3.5" /> Manage Plate Registry
+                </button>
               </div>
             </div>
+
+            {/* Inline Add New Equipment Panel with Type Selector & Auto Spellcheck */}
+            {!isEffectiveReadonly && showAddEquipPanel && (() => {
+              const liveSpell = checkEquipmentSpelling(newEquipName);
+              return (
+                <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-slate-800/80 border border-blue-200 dark:border-slate-700 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                      + Add New Equipment to {activeRecord.monthName} Mobilization
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddEquipPanel(false);
+                        setNewEquipFormMsg('');
+                      }}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
+                    <div className="lg:col-span-2">
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                        Equipment Type
+                      </label>
+                      <select
+                        value={newEquipType}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const prevType = newEquipType;
+                          setNewEquipType(val);
+                          if (!newEquipName.trim() || newEquipName.trim() === prevType) {
+                            setNewEquipName(val === 'Other' ? '' : val);
+                          }
+                          if (newEquipFormMsg) setNewEquipFormMsg('');
+                        }}
+                        className="w-full text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl px-2.5 py-2 outline-none focus:ring-2 focus:ring-blue-500/40 text-slate-900 dark:text-white"
+                      >
+                        <option value="">Select Equipment Type…</option>
+                        {STANDARD_EQUIPMENT_TYPES.map(t => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-2">
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                        Equipment Name / Description *
+                      </label>
+                      <input
+                        type="text"
+                        value={newEquipName}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewEquipName(val);
+                          const inferred = inferStandardEquipmentType(val);
+                          if (inferred && !newEquipType) setNewEquipType(inferred);
+                          if (newEquipFormMsg) setNewEquipFormMsg('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleConfirmAddEquipment();
+                          }
+                        }}
+                        placeholder="e.g. Dump Truck, Excavator, Roller…"
+                        className="w-full text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl px-2.5 py-2 outline-none focus:ring-2 focus:ring-blue-500/40 text-slate-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                        Original / Revised Plan
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          value={newEquipOrigPlan}
+                          onChange={(e) => setNewEquipOrigPlan(e.target.value)}
+                          placeholder="Orig"
+                          title="Original Plan"
+                          className="w-1/2 text-xs font-mono text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl px-1.5 py-2 outline-none"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          value={newEquipRevPlan}
+                          onChange={(e) => setNewEquipRevPlan(e.target.value)}
+                          placeholder="Rev"
+                          title="Revised Plan"
+                          className="w-1/2 text-xs font-mono text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl px-1.5 py-2 outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <button
+                        type="button"
+                        onClick={handleConfirmAddEquipment}
+                        className="w-full h-[34px] px-3 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                      >
+                        <Plus className="w-4 h-4" /> Add Equipment
+                      </button>
+                    </div>
+                  </div>
+
+                  {liveSpell.hasMistake && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 rounded-xl px-3 py-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Spelling mistake detected: did you mean <strong>&ldquo;{liveSpell.corrected}&rdquo;</strong>? (It will be auto-corrected on add.)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewEquipName(liveSpell.corrected);
+                          const inferred = inferStandardEquipmentType(liveSpell.corrected);
+                          if (inferred) setNewEquipType(inferred);
+                        }}
+                        className="px-2 py-0.5 text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Wand2 className="w-3 h-3" /> Use &ldquo;{liveSpell.corrected}&rdquo;
+                      </button>
+                    </div>
+                  )}
+
+                  {newEquipFormMsg && (
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>{newEquipFormMsg}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="overflow-x-auto min-w-full max-h-[600px] overflow-y-auto border border-slate-200 dark:border-slate-700/80 rounded-2xl scroll-smooth">
               <table className="w-full min-w-full text-xs text-left border-collapse">
@@ -1660,8 +2036,13 @@ export default function ResourceMobilizationView({
                   {equipmentItems
                     .filter(item => item.desc.toLowerCase().includes(equipmentSearch.toLowerCase()))
                     .map((item) => {
+                      const { count: liveAvailable, plates: livePlates } = getRegistryAvailability(item.desc);
                       const plan = item.revisedPlan > 0 ? item.revisedPlan : item.originalPlan;
-                      const readiness = plan > 0 ? Math.min(100, Math.round((item.available / plan) * 100)) : 100;
+                      const liveDeficiency = Math.max(0, plan - liveAvailable);
+                      const readiness = plan > 0 ? Math.min(100, Math.round((liveAvailable / plan) * 100)) : 100;
+                      const plateTooltip = livePlates.length > 0
+                        ? `Active registered plates (${livePlates.length}): ${livePlates.map(p => p.plateNumber).join(', ')}`
+                        : 'No active units registered with this equipment name in Equipment Registry (Plates)';
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition-colors">
                           <td className="px-1.5 py-1 font-medium border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
@@ -1672,6 +2053,22 @@ export default function ResourceMobilizationView({
                               focusColor="focus:ring-blue-500"
                               className="text-slate-800 dark:text-zinc-100 font-bold text-xs"
                             />
+                            {!isEffectiveReadonly && (() => {
+                              const spell = checkEquipmentSpelling(item.desc);
+                              if (!spell.hasMistake) return null;
+                              return (
+                                <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded px-1.5 py-0.5">
+                                  <span>Spelling: <strong>{spell.corrected}</strong></span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResourceChange(item.id, 'desc', spell.corrected)}
+                                    className="font-bold underline hover:text-amber-900 dark:hover:text-amber-100 cursor-pointer"
+                                  >
+                                    Fix
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="px-1.5 py-1 text-center border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <input
@@ -1691,24 +2088,28 @@ export default function ResourceMobilizationView({
                               className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-semibold text-slate-700 dark:text-slate-300 px-0.5 py-0.5 disabled:cursor-not-allowed"
                             />
                           </td>
-                          <td className="px-1.5 py-1 text-center bg-blue-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
-                            <input
-                              type="number"
-                              value={item.available}
-                              disabled={isEffectiveReadonly}
-                              onChange={(e) => handleResourceChange(item.id, 'available', parseInt(e.target.value) || 0)}
-                              className="w-12 bg-transparent text-center border-0 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-black text-blue-600 dark:text-blue-400 px-0.5 py-0.5 disabled:cursor-not-allowed"
-                            />
+                          <td
+                            title={plateTooltip}
+                            className="px-1.5 py-1 text-center bg-blue-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words"
+                          >
+                            <div className="flex flex-col items-center">
+                              <span className="font-mono font-black text-blue-600 dark:text-blue-400 text-sm leading-tight">
+                                {liveAvailable}
+                              </span>
+                              <span className="text-[9px] font-semibold text-sky-600/80 dark:text-sky-400/80">
+                                From Registry
+                              </span>
+                            </div>
                           </td>
                           <td className="px-1.5 py-1 text-center bg-rose-500/5 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
-                            <span className={`font-mono font-black ${item.deficiency > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                              {item.deficiency}
+                            <span className={`font-mono font-black ${liveDeficiency > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                              {liveDeficiency}
                             </span>
                           </td>
                           <td className="px-1.5 py-1 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
                             <div className="flex flex-col items-end text-[11px] tabular-nums">
                               <span className={`font-bold ${readiness === 100 ? 'text-emerald-600' : 'text-amber-600'}`}>{readiness}%</span>
-                              <span className="text-slate-400 font-mono text-[10px]">{item.available} / {plan}</span>
+                              <span className="text-slate-400 font-mono text-[10px]">{liveAvailable} / {plan}</span>
                             </div>
                           </td>
                           <td className="px-1.5 py-1 border-r border-slate-200 dark:border-slate-700/60 align-top whitespace-normal break-words">
@@ -1747,6 +2148,19 @@ export default function ResourceMobilizationView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ---------------------------------------------------------------- */}
+      {/* 5B. TAB CONTENT: SITE EQUIPMENT REGISTRY (UNIQUE PLATE NO.)       */}
+      {/* ---------------------------------------------------------------- */}
+      {activeTab === 'plateRegistry' && (
+        <EquipmentRegistrySubPage
+          project={project}
+          allProjects={allProjects}
+          onUpdateProject={onUpdateProject}
+          onGoToMobilization={() => setActiveTab('equipment')}
+          isReadonly={isReadonly}
+        />
       )}
 
       {/* ---------------------------------------------------------------- */}

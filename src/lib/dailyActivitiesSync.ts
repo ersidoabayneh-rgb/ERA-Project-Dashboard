@@ -233,8 +233,11 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
           if (isOp) operatingEquipment += cnt;
           else if (isSt) standbyEquipment += cnt;
           else if (isBr || isMa) breakdownEquipment += cnt;
+          const actLoc = act.pipeLocation || act.boxCulvertLocation || act.slabCulvertLocation || act.bridgeLocation || (act.startStationKm && act.endStationKm && act.startStationKm !== act.endStationKm ? `${act.startStationKm} - ${act.endStationKm}` : (act.startStationKm || act.endStationKm || ''));
           equipmentFleet.push({
             id: eq.id || `${act.id}_eq_${idx}`,
+            plateNumber: eq.plateNumber || undefined,
+            dailyStatus: eq.status,
             name: eq.name,
             typeCapacity: act.activityName || `Sec ${act.activityType}`,
             operatingCount: isOp ? cnt : 0,
@@ -242,7 +245,12 @@ export function getNormalizedDailyRecordsByDate(project: Project | undefined | n
             breakdownCount: isBr ? cnt : 0,
             maintenanceCount: isMa ? cnt : 0,
             workingHours: Number(act.workingHours) || 8,
-            remarks: act.startStationKm ? `Stn ${act.startStationKm} (${cnt} units)` : `${cnt} units`
+            remarks: actLoc ? `Stn ${actLoc} (${cnt} units)` : `${cnt} units`,
+            activityId: act.id,
+            activitySectionId: act.activityType,
+            activityName: act.activityName || `Sec ${act.activityType}`,
+            subActivity: eq.subActivity || undefined,
+            locationStation: actLoc || undefined
           });
         });
       });

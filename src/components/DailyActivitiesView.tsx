@@ -4,7 +4,7 @@ import {
   Truck, Trash2, DownloadCloud, X,
   Activity, Sun, AlertTriangle, ClipboardList,
   Calendar, Factory, CheckSquare, Square, Sliders, RefreshCw,
-  Check, Printer, RotateCcw, FileText, Search, Users, Save, MessageSquare, Link2,
+  Check, Printer, RotateCcw, FileText, Search, Users, Save, MessageSquare, Link2, Lock,
   CalendarDays, Package, Filter, ShieldAlert, Wrench, FileDown
 } from 'lucide-react';
 import {
@@ -19,7 +19,9 @@ import {
   DailyIdleEquipmentRecord,
   DailySafetyIncidentRecord,
   DailyMaterialItem,
-  DailyTomorrowPlanItem
+  DailyTomorrowPlanItem,
+  SiteEquipmentRegistryItem,
+  SiteEquipmentStatus
 } from '../types';
 import {
   createDefaultLaborSummary,
@@ -54,10 +56,21 @@ import {
 } from './SpecialStructuresStandaloneTables';
 import { MonthlyKmAccomplishmentSummary } from './MonthlyKmAccomplishmentSummary';
 import { DailyActivitiesSummaryDashboard } from './DailyActivitiesSummaryDashboard';
+import { EquipmentFleetManager } from './EquipmentFleetManager';
+import {
+  getActiveEquipmentForDate,
+  getActivePlateLocksForDate,
+  getCompletedPlatesForDate,
+  normalizePlateNumber,
+  statusToCounts,
+  STRUCTURE_SUB_ACTIVITY_OPTIONS,
+  syncResourceMobilizationAvailabilityFromRegistry
+} from '../lib/equipmentFleetRegistry';
 import DailyActivitiesCalendar from './DailyActivitiesCalendar';
 
 interface DailyActivitiesViewProps {
   project: Project;
+  allProjects?: Project[];
   onUpdateProject: (updatedProject: Partial<Project>, actionDesc: string) => void;
   isReadonly?: boolean;
   currentUserObj?: User | null;
@@ -603,6 +616,7 @@ function hydrateDayFieldsFromProject(proj: Project, dateStr: string) {
           const isSt = eq.status === 'Standby';
           const isBr = eq.status === 'Breakdown';
           const isMa = eq.status === 'Maintenance';
+          const actLoc = a.pipeLocation || a.boxCulvertLocation || a.slabCulvertLocation || a.bridgeLocation || (a.startStationKm && a.endStationKm && a.startStationKm !== a.endStationKm ? `${a.startStationKm} - ${a.endStationKm}` : (a.startStationKm || a.endStationKm || ''));
           actEq.push({
             id: eq.id || `${a.id}_eq_${idx}`,
             name: eq.name,
@@ -612,7 +626,11 @@ function hydrateDayFieldsFromProject(proj: Project, dateStr: string) {
             breakdownCount: Number(eq.breakdownCount) || (isBr ? cnt : 0),
             maintenanceCount: Number(eq.maintenanceCount) || (isMa ? cnt : 0),
             workingHours: Number(a.workingHours) || 8,
-            remarks: a.startStationKm ? `Stn ${a.startStationKm}` : 'Site assignment'
+            remarks: actLoc ? `Stn ${actLoc}` : 'Site assignment',
+            activityId: a.id,
+            activitySectionId: a.activityType,
+            activityName: a.activityName || `Sec ${a.activityType}`,
+            locationStation: actLoc || undefined
           });
         });
       });
@@ -689,6 +707,7 @@ function hydrateDayFieldsFromProject(proj: Project, dateStr: string) {
 
 export default function DailyActivitiesView({
   project,
+  allProjects = [],
   onUpdateProject,
   isReadonly = false,
   currentUserObj = null,
@@ -810,6 +829,8 @@ export default function DailyActivitiesView({
   // Modal States
   const [isResourceModalOpen, setIsResourceModalOpen] = useState(false);
   const [editingActivity, setEditingActivity] = useState<DailyActivityRecord | null>(null);
+  const [modalEquipPlate, setModalEquipPlate] = useState('');
+  const [modalEquipSubActivity, setModalEquipSubActivity] = useState('');
   const [isAddSectionOpen, setIsAddSectionOpen] = useState(false);
   const [newSectionCode, setNewSectionCode] = useState('');
   const [newSectionName, setNewSectionName] = useState('');
@@ -973,7 +994,31 @@ export default function DailyActivitiesView({
   }, [workRegColWidths, isBulkEditMode, isReadonly]);
 
 
-  // Equipment Fleet Deployment State
+  // Equipment Fleet Deployment State (unique Plate Number master registry + daily status logs)
+  const [equipmentRegistry, setEquipmentRegistry] = useState<SiteEquipmentRegistryItem[]>(() => {
+    if (Array.isArray(project.equipmentRegistry)) return project.equipmentRegistry;
+    return readLocalJson<SiteEquipmentRegistryItem[]>(`era_equip_registry_${project.id}`, []);
+  });
+  useEffect(() => {
+    if (Array.isArray(project.equipmentRegistry)) {
+      setEquipmentRegistry(project.equipmentRegistry);
+    } else {
+      setEquipmentRegistry(readLocalJson<SiteEquipmentRegistryItem[]>(`era_equip_registry_${project.id}`, []));
+    }
+  }, [project.id, project.equipmentRegistry]);
+
+  const handleUpdateEquipmentRegistry = useCallback(
+    (nextRegistry: SiteEquipmentRegistryItem[], note: string) => {
+      setEquipmentRegistry(nextRegistry);
+      try {
+        localStorage.setItem(`era_equip_registry_${project.id}`, JSON.stringify(nextRegistry));
+      } catch {}
+      const mobSync = syncResourceMobilizationAvailabilityFromRegistry(project, nextRegistry);
+      onUpdateProject({ equipmentRegistry: nextRegistry, ...mobSync }, note);
+    },
+    [project, onUpdateProject]
+  );
+
   const [equipmentFleet, setEquipmentFleet] = useState<EquipmentFleetItem[]>(initialHydration.equipmentFleet);
 
   // Idle Equipment Register State
@@ -1621,14 +1666,17 @@ export default function DailyActivitiesView({
       weatherCondition: weather,
       workingHours: 8.0,
       createdAt: new Date().toISOString(),
-      equipmentList: [
-        { id: 'eq_1', name: 'Heavy Machinery Unit', count: 1, status: 'Operating' }
-      ]
+      equipmentList: []
     };
 
     const updatedList = [...activities, newAct];
     if (isNoWorkDay) setIsNoWorkDay(false);
     triggerDebouncedSave(updatedList, `Added row to section ${sectionId}`);
+    // Prompt user to assign registered equipment by Plate Number for the new activity
+    setEditingActivity({ ...newAct });
+    setModalEquipPlate('');
+    setModalEquipSubActivity(stage || newAct.description || '');
+    setIsResourceModalOpen(true);
   };
 
   const handleDeleteRow = (id: string) => {
@@ -1806,7 +1854,7 @@ export default function DailyActivitiesView({
       weatherCondition: weather,
       workingHours: 8.0,
       createdAt: new Date().toISOString(),
-      equipmentList: [{ id: 'eq_1', name: 'Heavy Machinery Unit', count: 1, status: 'Operating' }]
+      equipmentList: []
     };
 
     const updatedList = [...activities, newAct];
@@ -2032,16 +2080,22 @@ export default function DailyActivitiesView({
       const key = `${equipmentName.toLowerCase()}::${idleCategory}`;
       if (existingKeys.has(key)) return;
       existingKeys.add(key);
+      const actLoc = eq.locationStation || eq.remarks || '';
+      const actTag = [
+        eq.activitySectionId ? `Sec ${eq.activitySectionId}` : '',
+        eq.activityName || ''
+      ].filter(Boolean).join(' ');
+      const contextParts = [actTag, actLoc].filter(Boolean).join(' @ ');
       additions.push({
         id: `idle_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         equipmentName,
-        plateOrSerialNo: '',
+        plateOrSerialNo: eq.plateNumber || '',
         capacityOrType: eq.typeCapacity || '',
         quantity: qty,
         idleCategory,
         idleHours: Math.max(0, 8 - (Number(eq.workingHours) || 0)) || 8,
-        stationLocation: eq.remarks || '',
-        reasonAndAction: eq.remarks ? `${causeSuffix} (${eq.remarks})` : causeSuffix
+        stationLocation: actLoc,
+        reasonAndAction: contextParts ? `${causeSuffix} (${contextParts})` : causeSuffix
       });
     };
 
@@ -3636,17 +3690,40 @@ export default function DailyActivitiesView({
                                     </div>
                                   ) : (
                                     <div className="flex items-center justify-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setEditingActivity({ ...act });
-                                          setIsResourceModalOpen(true);
-                                        }}
-                                        title="Manage Equipment"
-                                        className="p-1 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                      >
-                                        <Truck className="w-3.5 h-3.5" />
-                                      </button>
+                                      {(() => {
+                                        const assignedEq = act.equipmentList || [];
+                                        const eqCount = assignedEq.length;
+                                        const eqTooltip = eqCount > 0
+                                          ? `Assigned Equipment (${eqCount}): ${assignedEq.map(e => e.plateNumber || e.name).filter(Boolean).join(', ')}`
+                                          : 'Assign registered equipment (Plate No.) to this activity';
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingActivity({ ...act });
+                                              setModalEquipPlate('');
+                                              setModalEquipSubActivity(
+                                                act.pipeSelectedStage ||
+                                                act.boxCulvertSelectedStage ||
+                                                act.slabCulvertSelectedStage ||
+                                                act.bridgeSelectedStage ||
+                                                act.description ||
+                                                ''
+                                              );
+                                              setIsResourceModalOpen(true);
+                                            }}
+                                            title={eqTooltip}
+                                            className={`px-1.5 py-0.5 rounded flex items-center gap-1 text-[10px] font-semibold cursor-pointer transition ${
+                                              eqCount > 0
+                                                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+                                                : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                                            }`}
+                                          >
+                                            <Truck className="w-3 h-3 shrink-0" />
+                                            <span>{eqCount > 0 ? eqCount : 'Assign'}</span>
+                                          </button>
+                                        );
+                                      })()}
                                       <button
                                         type="button"
                                         onClick={() => setConfirmActionKey(`del_row_${act.id}`)}
@@ -3948,315 +4025,31 @@ export default function DailyActivitiesView({
             </div>
           </div>
 
-          {/* 2.2 Equipment Fleet Deployment Table */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-slate-100/70 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
-                  Equipment Fleet Deployment
-                </h3>
-                <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded tabular-nums">
-                  {summaryStats.activeEquipment} Operating · {summaryStats.standbyEquipment} Standby · {summaryStats.breakdownEquipment} Down
-                </span>
-              </div>
-              {!isReadonly && (
-                <div className="flex items-center gap-2 print:hidden">
-                  {(summaryStats.standbyEquipment + summaryStats.breakdownEquipment) > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleSyncIdleFromFleet}
-                      className="text-xs text-amber-700 dark:text-amber-300 hover:text-amber-900 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 transition cursor-pointer"
-                      title="Copy standby, down, and maintenance counts into Idle Equipment Register"
-                    >
-                      <Wrench className="w-3.5 h-3.5" /> Sync Idle ({summaryStats.standbyEquipment + summaryStats.breakdownEquipment})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next: EquipmentFleetItem[] = [
-                        ...equipmentFleet,
-                        {
-                          id: 'eq_' + Date.now(),
-                          name: 'Excavator / Loader',
-                          typeCapacity: '20 Ton / 1.2 m³',
-                          operatingCount: 1,
-                          standbyCount: 0,
-                          breakdownCount: 0,
-                          maintenanceCount: 0,
-                          workingHours: 8,
-                          remarks: ''
-                        }
-                      ];
-                      setEquipmentFleet(next);
-                      scheduleResourceSync({ equipmentFleet: next }, 'Added equipment unit to daily fleet');
-                    }}
-                    className="text-xs text-blue-700 dark:text-blue-300 hover:text-blue-900 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 transition cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add Equipment
-                  </button>
-                  {equipmentFleet.length > 0 && (
-                    confirmActionKey === 'clr_equipment' ? (
-                      <div className="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded px-2 py-0.5">
-                        <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">Clear fleet?</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEquipmentFleet([]);
-                            scheduleResourceSync({ equipmentFleet: [] }, 'Cleared daily equipment fleet table');
-                            setConfirmActionKey(null);
-                          }}
-                          className="text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 px-1.5 py-0.5 rounded cursor-pointer"
-                        >
-                          Yes
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmActionKey(null)}
-                          className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 px-1.5 py-0.5 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmActionKey('clr_equipment')}
-                        className="text-xs text-rose-600 dark:text-rose-400 hover:text-rose-800 font-medium px-2 py-1 cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    )
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
-                    <th className="p-2 border-r border-slate-200 dark:border-slate-700">Machine / Equipment</th>
-                    <th className="p-2 w-32 border-r border-slate-200 dark:border-slate-700">Type / Capacity</th>
-                    <th className="p-2 w-20 text-center border-r border-slate-200 dark:border-slate-700 bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300" title="Operational Equipment Count">Operating</th>
-                    <th className="p-2 w-20 text-center border-r border-slate-200 dark:border-slate-700 bg-amber-50/40 dark:bg-amber-950/20 text-amber-700 dark:text-amber-300" title="Standby Equipment Count">Standby</th>
-                    <th className="p-2 w-20 text-center border-r border-slate-200 dark:border-slate-700 bg-rose-50/40 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300" title="Down / Breakdown Equipment Count">Down (Brk)</th>
-                    <th className="p-2 w-20 text-center border-r border-slate-200 dark:border-slate-700 bg-purple-50/40 dark:bg-purple-950/20 text-purple-700 dark:text-purple-300" title="Maintenance Equipment Count">Maint</th>
-                    <th className="p-2 w-16 text-center border-r border-slate-200 dark:border-slate-700">Hours</th>
-                    <th className="p-2 border-r border-slate-200 dark:border-slate-700">Location / Remarks</th>
-                    {!isReadonly && <th className="p-2 w-10 text-center print:hidden"></th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {equipmentFleet.length > 0 ? equipmentFleet.map((eq, idx) => (
-                    <tr key={eq.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition text-slate-800 dark:text-slate-100">
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 font-medium">
-                        <input
-                          value={eq.name}
-                          disabled={isReadonly}
-                          onChange={e => {
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, name: e.target.value } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated equipment name');
-                          }}
-                          placeholder="e.g. CAT 320D Excavator"
-                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-medium"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
-                        <input
-                          value={eq.typeCapacity}
-                          disabled={isReadonly}
-                          onChange={e => {
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, typeCapacity: e.target.value } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated equipment capacity');
-                          }}
-                          placeholder="Capacity / Plate"
-                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-600 dark:text-slate-300"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center bg-emerald-50/20 dark:bg-emerald-950/10">
-                        <input
-                          type="number"
-                          min={0}
-                          max={99}
-                          disabled={isReadonly}
-                          value={eq.operatingCount ?? 0}
-                          onChange={e => {
-                            const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, operatingCount: val } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated operating equipment count');
-                          }}
-                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center bg-amber-50/20 dark:bg-amber-950/10">
-                        <input
-                          type="number"
-                          min={0}
-                          max={99}
-                          disabled={isReadonly}
-                          value={eq.standbyCount ?? 0}
-                          onChange={e => {
-                            const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, standbyCount: val } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated standby equipment count');
-                          }}
-                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-amber-700 dark:text-amber-400"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center bg-rose-50/20 dark:bg-rose-950/10">
-                        <input
-                          type="number"
-                          min={0}
-                          max={99}
-                          disabled={isReadonly}
-                          value={eq.breakdownCount ?? 0}
-                          onChange={e => {
-                            const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, breakdownCount: val } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated breakdown equipment count');
-                          }}
-                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-rose-700 dark:text-rose-400"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center bg-purple-50/20 dark:bg-purple-950/10">
-                        <input
-                          type="number"
-                          min={0}
-                          max={99}
-                          disabled={isReadonly}
-                          value={eq.maintenanceCount ?? 0}
-                          onChange={e => {
-                            const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, maintenanceCount: val } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated maintenance equipment count');
-                          }}
-                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-purple-700 dark:text-purple-400"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center">
-                        <input
-                          type="number"
-                          min={0}
-                          max={24}
-                          step={0.5}
-                          disabled={isReadonly}
-                          value={eq.workingHours}
-                          onChange={e => {
-                            const val = Math.max(0, parseFloat(e.target.value) || 0);
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, workingHours: val } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated equipment hours');
-                          }}
-                          className="w-full text-center bg-transparent px-1 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded font-mono font-bold tabular-nums text-blue-700 dark:text-blue-400"
-                        />
-                      </td>
-                      <td className="p-1.5 border-r border-slate-200 dark:border-slate-700">
-                        <input
-                          value={eq.remarks || ''}
-                          disabled={isReadonly}
-                          onChange={e => {
-                            const next = equipmentFleet.map((item, i) => i === idx ? { ...item, remarks: e.target.value } : item);
-                            setEquipmentFleet(next);
-                            scheduleResourceSync({ equipmentFleet: next }, 'Updated equipment remarks');
-                          }}
-                          placeholder="Station or fault note..."
-                          className="w-full bg-transparent px-1.5 py-0.5 outline-none focus:bg-white dark:focus:bg-slate-900 rounded text-slate-600 dark:text-slate-300"
-                        />
-                      </td>
-                      {!isReadonly && (
-                        <td className="p-1 text-center print:hidden">
-                          <div className="flex items-center justify-center gap-1">
-                            {((Number(eq.standbyCount) || 0) + (Number(eq.breakdownCount) || 0) + (Number(eq.maintenanceCount) || 0)) > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const st = Number(eq.standbyCount) || 0;
-                                  const br = Number(eq.breakdownCount) || 0;
-                                  const mn = Number(eq.maintenanceCount) || 0;
-                                  const idleCat: DailyIdleEquipmentRecord['idleCategory'] =
-                                    br > 0 ? 'Mechanical Breakdown'
-                                      : mn > 0 ? 'Preventive Maintenance'
-                                        : 'Standby (No Front / Waiting)';
-                                  const qty = br > 0 ? br : mn > 0 ? mn : st;
-                                  const next: DailyIdleEquipmentRecord[] = [
-                                    ...idleEquipmentList,
-                                    {
-                                      id: `idle_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                                      equipmentName: eq.name || 'Equipment Unit',
-                                      plateOrSerialNo: '',
-                                      capacityOrType: eq.typeCapacity || '',
-                                      quantity: Math.max(1, qty),
-                                      idleCategory: idleCat,
-                                      idleHours: Math.max(0, 8 - (Number(eq.workingHours) || 0)) || 8,
-                                      stationLocation: eq.remarks || '',
-                                      reasonAndAction: ''
-                                    }
-                                  ];
-                                  setIdleEquipmentList(next);
-                                  scheduleResourceSync({ idleEquipmentList: next }, `Logged idle equipment from ${eq.name}`);
-                                }}
-                                className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-1.5 py-0.5 rounded hover:bg-amber-100 cursor-pointer whitespace-nowrap"
-                                title="Register non-working units into Idle Equipment Register"
-                              >
-                                + Idle
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = equipmentFleet.filter((_, i) => i !== idx);
-                                setEquipmentFleet(next);
-                                scheduleResourceSync({ equipmentFleet: next }, 'Removed equipment unit');
-                              }}
-                              className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 rounded cursor-pointer"
-                              title="Remove equipment"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      )}
-                    </tr>
-                  )) : (
-                    <tr>
-                      <td colSpan={isReadonly ? 8 : 9} className="p-3 text-center text-slate-400 dark:text-slate-500 italic">
-                        No equipment logged for {selectedDate}. Click &quot;+ Add Equipment&quot; above to record deployed machines.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-                {equipmentFleet.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-slate-100 dark:bg-slate-800/80 font-bold text-slate-800 dark:text-slate-200 border-t border-slate-200 dark:border-slate-700">
-                      <td colSpan={2} className="p-2 text-right">Total Fleet Quantities:</td>
-                      <td className="p-2 text-center text-emerald-700 dark:text-emerald-300 font-mono">
-                        {equipmentFleet.reduce((acc, eq) => acc + (Number(eq.operatingCount) || 0), 0)}
-                      </td>
-                      <td className="p-2 text-center text-amber-700 dark:text-amber-300 font-mono">
-                        {equipmentFleet.reduce((acc, eq) => acc + (Number(eq.standbyCount) || 0), 0)}
-                      </td>
-                      <td className="p-2 text-center text-rose-700 dark:text-rose-300 font-mono">
-                        {equipmentFleet.reduce((acc, eq) => acc + (Number(eq.breakdownCount) || 0), 0)}
-                      </td>
-                      <td className="p-2 text-center text-purple-700 dark:text-purple-300 font-mono">
-                        {equipmentFleet.reduce((acc, eq) => acc + (Number(eq.maintenanceCount) || 0), 0)}
-                      </td>
-                      <td colSpan={isReadonly ? 2 : 3} className="p-2 text-center text-slate-500">
-                        Combined Fleet: {equipmentFleet.reduce((acc, eq) => acc + (Number(eq.operatingCount) || 0) + (Number(eq.standbyCount) || 0) + (Number(eq.breakdownCount) || 0) + (Number(eq.maintenanceCount) || 0), 0)} units
-                      </td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-          </div>
+          {/* 2.2 Equipment Fleet Manager (Unique Plate Number Registry + Daily Status + Monthly Aggregate) */}
+          <EquipmentFleetManager
+            project={project}
+            allProjects={allProjects}
+            selectedDate={selectedDate}
+            targetMonth={summaryTargetMonth}
+            onChangeTargetMonth={setSummaryTargetMonth}
+            equipmentRegistry={equipmentRegistry}
+            onUpdateRegistry={handleUpdateEquipmentRegistry}
+            equipmentFleet={equipmentFleet}
+            onUpdateEquipmentFleet={(nextFleet, note) => {
+              setEquipmentFleet(nextFleet);
+              scheduleResourceSync({ equipmentFleet: nextFleet }, note);
+            }}
+            idleEquipmentList={idleEquipmentList}
+            onUpdateIdleEquipment={(nextIdle, note) => {
+              setIdleEquipmentList(nextIdle);
+              scheduleResourceSync({ idleEquipmentList: nextIdle }, note);
+            }}
+            currentActivities={currentActivities}
+            sections={sections}
+            liveDailySiteLogs={liveDailySiteLogs}
+            onSyncIdleFromFleet={handleSyncIdleFromFleet}
+            isReadonly={isReadonly}
+          />
 
           {/* 2.2b Idle & Non-Working Equipment Register */}
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
@@ -6120,113 +5913,389 @@ export default function DailyActivitiesView({
         </div>
       )}
 
-      {/* MODAL 3: ROW EQUIPMENT RESOURCE MANAGER */}
-      {isResourceModalOpen && editingActivity && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm print:hidden">
-          <div className="bg-white dark:bg-slate-900 rounded-xl max-w-md w-full shadow-xl overflow-hidden border border-slate-200 dark:border-slate-700">
-            <div className="p-4 border-b border-slate-800 bg-slate-900 text-white flex justify-between items-center">
-              <div>
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <Truck className="w-4 h-4 text-blue-400" /> Row Resource Assignment
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">Section {editingActivity.activityType} · Date: {selectedDate}</p>
-              </div>
-              <button type="button" onClick={() => setIsResourceModalOpen(false)} className="p-1 hover:bg-white/10 rounded cursor-pointer"><X className="w-4 h-4" /></button>
-            </div>
+      {/* MODAL 3: ROW EQUIPMENT RESOURCE MANAGER (Strictly Linked to Equipment Registry) */}
+      {isResourceModalOpen && editingActivity && (() => {
+        const activeRegList = getActiveEquipmentForDate(equipmentRegistry, selectedDate);
+        const assignedList = editingActivity.equipmentList || [];
+        const assignedPlateSet = new Set(
+          assignedList.map(e => normalizePlateNumber(e.plateNumber)).filter(Boolean)
+        );
+        // Same-day lock: equipment assigned to an uncompleted activity on `selectedDate` cannot be
+        // assigned to any other activity on `selectedDate`, but is free once completed or on another date.
+        const lockedPlatesOnDate = getActivePlateLocksForDate(
+          selectedDate,
+          currentActivities,
+          equipmentFleet,
+          editingActivity.id
+        );
+        const releasedCompletedPlates = getCompletedPlatesForDate(
+          selectedDate,
+          currentActivities,
+          editingActivity.id
+        );
+        const lockedCount = activeRegList.filter(r =>
+          lockedPlatesOnDate.has(normalizePlateNumber(r.plateNumber))
+        ).length;
 
-            <div className="p-4 space-y-4 max-h-[60vh] overflow-y-auto text-xs text-slate-800 dark:text-slate-100">
-              <div>
-                <div className="flex justify-between items-center mb-2">
-                  <span className="font-bold text-slate-800 dark:text-slate-200">Assigned Equipment:</span>
+        const subOptions = STRUCTURE_SUB_ACTIVITY_OPTIONS[editingActivity.activityType] || [];
+        const actLocation =
+          editingActivity.pipeLocation ||
+          editingActivity.boxCulvertLocation ||
+          editingActivity.slabCulvertLocation ||
+          editingActivity.bridgeLocation ||
+          (editingActivity.startStationKm &&
+          editingActivity.endStationKm &&
+          editingActivity.startStationKm !== editingActivity.endStationKm
+            ? `${editingActivity.startStationKm} - ${editingActivity.endStationKm}`
+            : editingActivity.startStationKm || editingActivity.endStationKm || '');
+
+        const handleAddSelectedPlate = () => {
+          const norm = normalizePlateNumber(modalEquipPlate);
+          if (!norm || assignedPlateSet.has(norm)) return;
+          if (lockedPlatesOnDate.has(norm)) return;
+          const regItem = activeRegList.find(r => normalizePlateNumber(r.plateNumber) === norm);
+          if (!regItem) return;
+          const nextList = [
+            ...assignedList,
+            {
+              id: `eq_${norm}_${Date.now()}`,
+              plateNumber: norm,
+              name: regItem.name,
+              count: 1,
+              status: 'Operating' as SiteEquipmentStatus,
+              subActivity: modalEquipSubActivity.trim() || undefined
+            }
+          ];
+          setEditingActivity({ ...editingActivity, equipmentList: nextList });
+          setModalEquipPlate('');
+        };
+
+        const handleSaveRowEquipment = () => {
+          // Defensive filter: prevent saving any plate locked to another uncompleted activity on selectedDate
+          const safeAssignedList = assignedList.filter(eq => {
+            const normPlate = normalizePlateNumber(eq.plateNumber);
+            return !normPlate || !lockedPlatesOnDate.has(normPlate);
+          });
+          const keptPlateSet = new Set(
+            safeAssignedList.map(eq => normalizePlateNumber(eq.plateNumber)).filter(Boolean)
+          );
+
+          const updatedAct: DailyActivityRecord = {
+            ...editingActivity,
+            equipmentList: safeAssignedList,
+            updatedAt: new Date().toISOString()
+          };
+          const updatedList = [...activities];
+          const idx = updatedList.findIndex(a => a.id === updatedAct.id);
+          if (idx > -1) {
+            updatedList[idx] = updatedAct;
+          }
+          triggerDebouncedSave(updatedList, `Updated assigned equipment for Sec ${updatedAct.activityType}`);
+
+          // Sync assigned registered plates into daily Equipment Fleet Deployment for selectedDate
+          const nextFleet = [...equipmentFleet];
+          let fleetChanged = false;
+
+          // Clear activity link if a plate was removed from this activity row (preserve its daily status log)
+          for (let i = 0; i < nextFleet.length; i++) {
+            const flt = nextFleet[i];
+            const fltPlate = normalizePlateNumber(flt.plateNumber);
+            if (flt.activityId === updatedAct.id && fltPlate && !keptPlateSet.has(fltPlate)) {
+              nextFleet[i] = {
+                ...flt,
+                activityId: undefined,
+                activitySectionId: undefined,
+                activityName: undefined
+              };
+              fleetChanged = true;
+            }
+          }
+
+          safeAssignedList.forEach(eq => {
+            const normPlate = normalizePlateNumber(eq.plateNumber);
+            if (!normPlate) return;
+            const regMeta = activeRegList.find(r => normalizePlateNumber(r.plateNumber) === normPlate);
+            const eqStatus: SiteEquipmentStatus = eq.status || 'Operating';
+            const counts = statusToCounts(eqStatus);
+            const subAct = (eq.subActivity ?? modalEquipSubActivity).trim();
+            const existingIdx = nextFleet.findIndex(f => normalizePlateNumber(f.plateNumber) === normPlate);
+
+            if (existingIdx > -1) {
+              const existing = nextFleet[existingIdx];
+              nextFleet[existingIdx] = {
+                ...existing,
+                plateNumber: normPlate,
+                name: regMeta?.name || eq.name || existing.name,
+                typeCapacity: regMeta?.typeCapacity || existing.typeCapacity,
+                activityId: updatedAct.id,
+                activitySectionId: updatedAct.activityType,
+                activityName: updatedAct.activityName || `Sec ${updatedAct.activityType}`,
+                subActivity: subAct || existing.subActivity || undefined,
+                locationStation: actLocation || existing.locationStation || undefined,
+                dailyStatus: eqStatus,
+                ...counts,
+                workingHours: eqStatus === 'Operating' ? (existing.workingHours > 0 ? existing.workingHours : 8) : 0
+              };
+            } else {
+              nextFleet.push({
+                id: `flt_${normPlate}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                plateNumber: normPlate,
+                name: regMeta?.name || eq.name || 'Equipment',
+                typeCapacity: regMeta?.typeCapacity || '',
+                deployedResources: regMeta?.defaultResources || '',
+                activityId: updatedAct.id,
+                activitySectionId: updatedAct.activityType,
+                activityName: updatedAct.activityName || `Sec ${updatedAct.activityType}`,
+                subActivity: subAct || undefined,
+                locationStation: actLocation || undefined,
+                dailyStatus: eqStatus,
+                ...counts,
+                workingHours: eqStatus === 'Operating' ? 8 : 0,
+                remarks: ''
+              });
+            }
+            fleetChanged = true;
+          });
+
+          if (fleetChanged) {
+            setEquipmentFleet(nextFleet);
+            scheduleResourceSync({ equipmentFleet: nextFleet }, `Synced assigned equipment to daily fleet (${selectedDate})`);
+          }
+
+          setIsResourceModalOpen(false);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm print:hidden">
+            <div className="bg-white dark:bg-slate-900 rounded-xl max-w-2xl w-full shadow-xl overflow-hidden border border-slate-200 dark:border-slate-700">
+              <div className="p-4 border-b border-slate-800 bg-slate-900 text-white flex justify-between items-center">
+                <div>
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <Truck className="w-4 h-4 text-blue-400" /> Assign Registered Equipment to Activity
+                  </h3>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    Sec {editingActivity.activityType} · {editingActivity.activityName || 'Activity'}
+                    {actLocation ? ` · ${actLocation}` : ''} · {selectedDate}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsResourceModalOpen(false)}
+                  className="p-1 hover:bg-white/10 rounded cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4 max-h-[65vh] overflow-y-auto text-xs text-slate-800 dark:text-slate-100">
+                {/* Default Sub-Activity / Stage + Registered Plate Selector */}
+                <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg p-3 space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Sub-Activity / Stage
+                    </label>
+                    {subOptions.length > 0 ? (
+                      <select
+                        value={subOptions.includes(modalEquipSubActivity) ? modalEquipSubActivity : '__custom__'}
+                        onChange={e => {
+                          if (e.target.value !== '__custom__') {
+                            setModalEquipSubActivity(e.target.value);
+                          }
+                        }}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/30"
+                      >
+                        <option value="__custom__">— Select stage —</option>
+                        {subOptions.map(opt => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={modalEquipSubActivity}
+                        onChange={e => setModalEquipSubActivity(e.target.value)}
+                        placeholder="e.g. Sub-base spreading, haulage, compaction..."
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/30"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Select Equipment (Registered Plate Numbers Only)
+                    </label>
+                    {activeRegList.length === 0 ? (
+                      <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px]">
+                        No active equipment registered for {selectedDate}. Please register equipment by Plate Number in{' '}
+                        <span className="font-bold">Logistics &amp; Resources → Equipment Registry (Plates)</span>.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={modalEquipPlate}
+                            onChange={e => setModalEquipPlate(e.target.value)}
+                            className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/30"
+                          >
+                            <option value="">Select registered equipment...</option>
+                            {activeRegList.map(item => {
+                              const norm = normalizePlateNumber(item.plateNumber);
+                              const already = assignedPlateSet.has(norm);
+                              const lock = lockedPlatesOnDate.get(norm);
+                              const wasReleased = !already && !lock && releasedCompletedPlates.has(norm);
+                              return (
+                                <option key={norm} value={norm} disabled={already || Boolean(lock)}>
+                                  {norm} — {item.name}{item.typeCapacity ? ` (${item.typeCapacity})` : ''}
+                                  {already
+                                    ? ' [Assigned here]'
+                                    : lock
+                                      ? ` [Locked: Sec ${lock.activitySectionId} — not completed today]`
+                                      : wasReleased
+                                        ? ' [Available — prev. activity completed]'
+                                        : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={handleAddSelectedPlate}
+                            disabled={!modalEquipPlate || lockedPlatesOnDate.has(normalizePlateNumber(modalEquipPlate))}
+                            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-lg font-semibold text-xs flex items-center gap-1 cursor-pointer transition"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add
+                          </button>
+                        </div>
+                        {lockedCount > 0 && (
+                          <div className="flex items-start gap-1.5 text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-md px-2 py-1.5">
+                            <Lock className="w-3 h-3 shrink-0 mt-0.5" />
+                            <span>
+                              {lockedCount} equipment unit{lockedCount > 1 ? 's are' : ' is'} locked on {selectedDate} until {lockedCount > 1 ? 'their' : 'its'} assigned activity is marked <strong>Completed</strong>. {lockedCount > 1 ? 'They' : 'It'} can be freely assigned on the next day without completing today&apos;s activity.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Assigned Equipment List */}
+                <div>
+                  <div className="flex justify-between items-center mb-2">
+                    <span className="font-bold text-slate-800 dark:text-slate-200">
+                      Assigned Equipment ({assignedList.length})
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Maintenance is counted as Breakdown on monthly aggregate reports
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {assignedList.length > 0 ? (
+                      assignedList.map((eq, i) => (
+                        <div
+                          key={eq.id || i}
+                          className="grid grid-cols-1 sm:grid-cols-[1.2fr_1fr_auto_auto] items-center gap-2 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-slate-900 text-white dark:bg-blue-900 dark:text-blue-100">
+                                {eq.plateNumber || 'LEGACY'}
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {eq.name}
+                              </span>
+                            </div>
+                          </div>
+
+                          {subOptions.length > 0 ? (
+                            <select
+                              value={eq.subActivity || ''}
+                              onChange={e => {
+                                const list = [...assignedList];
+                                list[i] = { ...list[i], subActivity: e.target.value };
+                                setEditingActivity({ ...editingActivity, equipmentList: list });
+                              }}
+                              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[11px] text-slate-900 dark:text-slate-100 outline-none"
+                            >
+                              <option value="">Sub-activity...</option>
+                              {subOptions.map(opt => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              value={eq.subActivity || ''}
+                              onChange={e => {
+                                const list = [...assignedList];
+                                list[i] = { ...list[i], subActivity: e.target.value };
+                                setEditingActivity({ ...editingActivity, equipmentList: list });
+                              }}
+                              placeholder="Sub-activity / stage"
+                              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[11px] text-slate-900 dark:text-slate-100 outline-none"
+                            />
+                          )}
+
+                          <select
+                            value={eq.status}
+                            onChange={e => {
+                              const list = [...assignedList];
+                              list[i] = { ...list[i], status: e.target.value as SiteEquipmentStatus };
+                              setEditingActivity({ ...editingActivity, equipmentList: list });
+                            }}
+                            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[11px] font-semibold text-slate-900 dark:text-slate-100 outline-none"
+                          >
+                            <option value="Operating">Operational</option>
+                            <option value="Standby">Standby</option>
+                            <option value="Breakdown">Breakdown</option>
+                            <option value="Maintenance">Maintenance</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const list = assignedList.filter((_, idx) => idx !== i);
+                              setEditingActivity({ ...editingActivity, equipmentList: list });
+                            }}
+                            title="Remove from activity"
+                            className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded cursor-pointer justify-self-end"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-xs text-slate-400 dark:text-slate-500 italic text-center py-3 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                        No registered equipment assigned yet. Select a Plate Number above and click Add.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex justify-between items-center gap-2">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  Saved assignments sync automatically to Equipment Fleet Deployment for {selectedDate}.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      const list = [...(editingActivity.equipmentList || [])];
-                      list.push({ id: Date.now().toString(), name: 'Excavator / Dozer', count: 1, status: 'Operating' });
-                      setEditingActivity({ ...editingActivity, equipmentList: list });
-                    }}
-                    className="text-blue-600 dark:text-blue-400 font-semibold cursor-pointer"
+                    onClick={() => setIsResourceModalOpen(false)}
+                    className="px-3.5 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 rounded-lg font-medium text-xs cursor-pointer"
                   >
-                    + Add Equipment
+                    {assignedList.length === 0 ? 'Skip for now' : 'Close'}
                   </button>
-                </div>
-                <div className="space-y-2">
-                  {editingActivity.equipmentList && editingActivity.equipmentList.length > 0 ? editingActivity.equipmentList.map((eq, i) => (
-                    <div key={eq.id || i} className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
-                      <input
-                        value={eq.name}
-                        onChange={e => {
-                          const list = [...(editingActivity.equipmentList || [])];
-                          list[i] = { ...list[i], name: e.target.value };
-                          setEditingActivity({ ...editingActivity, equipmentList: list });
-                        }}
-                        placeholder="Equipment name..."
-                        className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-slate-100 outline-none"
-                      />
-                      <input
-                        type="number"
-                        value={eq.count}
-                        onChange={e => {
-                          const list = [...(editingActivity.equipmentList || [])];
-                          list[i] = { ...list[i], count: parseInt(e.target.value, 10) || 0 };
-                          setEditingActivity({ ...editingActivity, equipmentList: list });
-                        }}
-                        className="w-14 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1 py-1 font-bold tabular-nums text-slate-900 dark:text-slate-100 outline-none"
-                      />
-                      <select
-                        value={eq.status}
-                        onChange={e => {
-                          const list = [...(editingActivity.equipmentList || [])];
-                          list[i] = { ...list[i], status: e.target.value as 'Operating' | 'Standby' | 'Breakdown' };
-                          setEditingActivity({ ...editingActivity, equipmentList: list });
-                        }}
-                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-1 text-[11px] text-slate-900 dark:text-slate-100 outline-none"
-                      >
-                        <option value="Operating">Operating</option>
-                        <option value="Standby">Standby</option>
-                        <option value="Breakdown">Breakdown</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const list = editingActivity.equipmentList?.filter((_, idx) => idx !== i);
-                          setEditingActivity({ ...editingActivity, equipmentList: list });
-                        }}
-                        className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )) : (
-                    <p className="text-xs text-slate-400 dark:text-slate-500 italic text-center py-2">
-                      No machines assigned to this row yet. Click &quot;+ Add Equipment&quot; above.
-                    </p>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveRowEquipment}
+                    className="px-4 py-1.5 bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white rounded-lg font-semibold text-xs cursor-pointer"
+                  >
+                    Save Assignment
+                  </button>
                 </div>
               </div>
             </div>
-
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex justify-end gap-2">
-              <button type="button" onClick={() => setIsResourceModalOpen(false)} className="px-4 py-1.5 text-slate-600 dark:text-slate-300 font-medium cursor-pointer">Cancel</button>
-              <button
-                type="button"
-                onClick={() => {
-                  const updatedList = [...activities];
-                  const idx = updatedList.findIndex(a => a.id === editingActivity.id);
-                  if (idx > -1) {
-                    updatedList[idx] = { ...editingActivity, updatedAt: new Date().toISOString() };
-                  }
-                  triggerDebouncedSave(updatedList, 'Updated resources');
-                  setIsResourceModalOpen(false);
-                }}
-                className="px-4 py-1.5 bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white rounded-lg font-medium text-xs cursor-pointer"
-              >
-                Save
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: DAILY ACTIVITY TEMPLATES */}
       {isTemplateModalOpen && (

@@ -8,6 +8,7 @@ import {
   enforceArchivedProjectDataSource
 } from './pdfReportEngine';
 import { parseMonthKey, resolveCurrentMonthKey } from './monthlySync';
+import { computeMonthlyEquipmentAggregate } from './equipmentFleetRegistry';
 
 export interface SummarySectionDef {
   id: string;
@@ -1000,6 +1001,78 @@ export function generateMonthlyActivitiesSummaryPdf(options: MonthlyActivitiesPd
         return nextFrame.contentY;
       }
     });
+  }
+
+  // 3C. Monthly Equipment Aggregate Status by Unique Plate Number
+  const monthlyFleetAgg = computeMonthlyEquipmentAggregate(project, summary.monthYYYYMM);
+  if (monthlyFleetAgg.rows.length > 0) {
+    if (curY + 60 > pageHeight - margin - 25) {
+      doc.addPage();
+      pageNumber += 1;
+      curY = drawFrameForPage(pageNumber).contentY;
+    } else {
+      curY += 6;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(30, 58, 138);
+    doc.text(
+      `3C. MONTHLY EQUIPMENT AGGREGATE STATUS BY PLATE NO. (${monthlyFleetAgg.totalRegisteredUnits} UNITS · AVG UTILIZATION ${monthlyFleetAgg.avgUtilizationPct.toFixed(1)}%)`,
+      margin,
+      curY
+    );
+    curY += 8;
+
+    const aggRows = monthlyFleetAgg.rows.map(r => ({
+      plate: r.plateNumber,
+      name: r.name,
+      siteStatus: r.active ? 'Active' : `Removed (${r.removedDate || '-'})`,
+      op: String(r.daysOperating),
+      stb: String(r.daysStandby),
+      brk: r.daysMaintenance > 0 ? `${r.daysBreakdown} (${r.daysMaintenance}M)` : String(r.daysBreakdown),
+      hrs: `${r.totalWorkingHours.toFixed(1)} h`,
+      util: r.totalLoggedDays > 0 ? `${r.utilizationPct.toFixed(0)}%` : '-',
+      last: [r.lastActivity, r.lastSubActivity ? `[${r.lastSubActivity}]` : '', r.lastLocation ? `@ ${r.lastLocation}` : ''].filter(Boolean).join(' ') || '-'
+    }));
+
+    curY = drawSafeTable(doc, {
+      startY: curY,
+      margin,
+      maxWidth: contentWidth,
+      headerBgColor: [30, 58, 138],
+      headerTextColor: [255, 255, 255],
+      headerFontSize: 6.8,
+      fontSize: 6.3,
+      rowPadding: 2.6,
+      columns: [
+        { header: 'Plate No.', dataKey: 'plate', widthPercent: 12, align: 'center' },
+        { header: 'Equipment', dataKey: 'name', widthPercent: 17, align: 'left' },
+        { header: 'Site Status', dataKey: 'siteStatus', widthPercent: 11, align: 'center' },
+        { header: 'Op. Days', dataKey: 'op', widthPercent: 8, align: 'center' },
+        { header: 'Stb. Days', dataKey: 'stb', widthPercent: 8, align: 'center' },
+        { header: 'Brk. Days*', dataKey: 'brk', widthPercent: 10, align: 'center' },
+        { header: 'Total Hrs', dataKey: 'hrs', widthPercent: 8, align: 'center' },
+        { header: 'Util. %', dataKey: 'util', widthPercent: 7, align: 'center' },
+        { header: 'Last Activity & Location', dataKey: 'last', widthPercent: 19, align: 'left' }
+      ],
+      rows: aggRows,
+      onPageBreak: () => {
+        pageNumber += 1;
+        const nextFrame = drawFrameForPage(pageNumber);
+        return nextFrame.contentY;
+      }
+    });
+
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(6.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      '*Monthly Aggregate Rule: Daily Maintenance status is counted as Breakdown (shown in parentheses when present, e.g. "3 (1M)" = 2 Breakdown + 1 Maintenance).',
+      margin,
+      curY + 2
+    );
+    curY += 12;
   }
 
   // Executive Sign-off Block

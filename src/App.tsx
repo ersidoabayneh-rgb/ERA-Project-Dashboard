@@ -6812,6 +6812,7 @@ let isBatchSyncRunning = false;
               {activeTab === 'resourceMobilization' && (
                 <ResourceMobilizationView
                   project={currentProject}
+                  allProjects={projects}
                   currentUser={currentUserObj}
                   onUpdateProject={handleProjectUpdate}
                   isReadonly={!canUserEditPage(currentUserObj, 'resourceMobilization')}
@@ -6861,6 +6862,7 @@ let isBatchSyncRunning = false;
               {activeTab === 'dailyActivities' && (
                 <DailyActivitiesView
                   project={currentProject}
+                  allProjects={projects}
                   onUpdateProject={(updProj, actionDesc) => {
                     handleProjectUpdate(updProj, actionDesc);
                   }}
