@@ -6769,6 +6769,7 @@ let isBatchSyncRunning = false;
                   }}
                   onUpdateProjectLength={(lengthKm) => handleProjectUpdate({ lengthKm }, 'Total Contract length altered')}
                   onToggleCappingLayer={(hasCappingLayer) => handleProjectUpdate({ hasCappingLayer }, 'Capping Layer configuration altered')}
+                  onToggleDbmLayer={(hasDbmLayer) => handleProjectUpdate({ hasDbmLayer }, 'DBM (Dense Bituminous Macadam) Layer configuration altered')}
                   onToggleSpurRoad={(hasSpurRoad) => handleProjectUpdate({ hasSpurRoad }, 'Spur Road Option Toggled')}
                   onUpdateProject={handleProjectUpdate}
                 />

@@ -1643,6 +1643,7 @@ export default function GroupReportGenerator({
     const cappingAct = findActByKeywords(['capping', 'embankment']);
     const subbaseAct = findActByKeywords(['subbase', 'sub-base', 'e']);
     const basecourseAct = findActByKeywords(['basecourse', 'base course', 'road base', 'f']);
+    const dbmAct = findActByKeywords(['dbm', 'dense bituminous macadam', 'bituminous macadam', 'binder course']);
     const asphaltAct = findActByKeywords(['asphalt', 'paving', 'bituminous', 'surfacing', 'g']);
 
     const getActivityPlannedPct = (act?: any) => {
@@ -1675,6 +1676,8 @@ export default function GroupReportGenerator({
                              ((p.linearSpur?.subbase || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0));
     const origBasecourseTotal = ((p.linear?.basecourse || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0)) +
                                 ((p.linearSpur?.basecourse || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0));
+    const origDbmTotal = ((p.linear?.dbm || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0)) +
+                         ((p.linearSpur?.dbm || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0));
     const origAsphaltTotal = ((p.linear?.asphalt || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0)) +
                              ((p.linearSpur?.asphalt || []).reduce((sum: number, r: any) => sum + (r.exec || 0), 0));
 
@@ -1682,12 +1685,14 @@ export default function GroupReportGenerator({
     const fallbackCappingPct = p.lengthKm > 0 ? Math.min(100, (origCappingTotal / p.lengthKm) * 100) : 0;
     const fallbackSubbasePct = p.lengthKm > 0 ? Math.min(100, (origSubbaseTotal / p.lengthKm) * 100) : 0;
     const fallbackBasecoursePct = p.lengthKm > 0 ? Math.min(100, (origBasecourseTotal / p.lengthKm) * 100) : 0;
+    const fallbackDbmPct = p.lengthKm > 0 ? Math.min(100, (origDbmTotal / p.lengthKm) * 100) : 0;
     const fallbackAsphaltPct = p.lengthKm > 0 ? Math.min(100, (origAsphaltTotal / p.lengthKm) * 100) : 0;
 
     const subgradePlanRaw = getActivityPlannedPct(subgradeAct) ?? Math.min(100, plannedPct * 1.25);
     const cappingPlanRaw = getActivityPlannedPct(cappingAct) ?? Math.min(100, plannedPct * 1.12);
     const subbasePlanRaw = getActivityPlannedPct(subbaseAct) ?? plannedPct;
     const basecoursePlanRaw = getActivityPlannedPct(basecourseAct) ?? Math.max(0, plannedPct - 10);
+    const dbmPlanRaw = getActivityPlannedPct(dbmAct) ?? Math.max(0, plannedPct - 16);
     const asphaltPlanRaw = getActivityPlannedPct(asphaltAct) ?? Math.max(0, plannedPct - 22);
 
     const getQtyLayerProgress = (keywords: string[], fallbackPct: number, fallbackPlan: number) => {
@@ -1706,6 +1711,7 @@ export default function GroupReportGenerator({
     const cappingData = getQtyLayerProgress(['capping'], fallbackCappingPct, cappingPlanRaw);
     const subbaseData = getQtyLayerProgress(['sub base', 'subbase'], fallbackSubbasePct, subbasePlanRaw);
     const basecourseData = getQtyLayerProgress(['base course', 'basecourse'], fallbackBasecoursePct, basecoursePlanRaw);
+    const dbmData = getQtyLayerProgress(['dbm', 'dense bituminous macadam', 'bituminous macadam'], fallbackDbmPct, dbmPlanRaw);
     const asphaltData = getQtyLayerProgress(['asphalt concrete', 'asphalt'], fallbackAsphaltPct, asphaltPlanRaw);
 
     const subgradePct = subgradeData.pct;
@@ -1716,6 +1722,8 @@ export default function GroupReportGenerator({
     const subbasePlan = subbaseData.plan;
     const basecoursePct = basecourseData.pct;
     const basecoursePlan = basecourseData.plan;
+    const dbmPct = dbmData.pct;
+    const dbmPlan = dbmData.plan;
     const asphaltPct = asphaltData.pct;
     const asphaltPlan = asphaltData.plan;
 
@@ -1828,6 +1836,10 @@ export default function GroupReportGenerator({
     const spurPlanBasecourse = p.linearPlanSpur?.basecourse?.plannedKm ?? Number((spurTargetKm * (basecoursePlan / 100)).toFixed(1));
     const planBasecourseKm = Number((mainPlanBasecourse + spurPlanBasecourse).toFixed(1));
 
+    const mainPlanDbm = p.linearPlan?.dbm?.plannedKm ?? Number((mainTargetKm * (dbmPlan / 100)).toFixed(1));
+    const spurPlanDbm = p.linearPlanSpur?.dbm?.plannedKm ?? Number((spurTargetKm * (dbmPlan / 100)).toFixed(1));
+    const planDbmKm = Number((mainPlanDbm + spurPlanDbm).toFixed(1));
+
     const mainPlanAsphalt = p.linearPlan?.asphalt?.plannedKm ?? Number((mainTargetKm * (asphaltPlan / 100)).toFixed(1));
     const spurPlanAsphalt = p.linearPlanSpur?.asphalt?.plannedKm ?? Number((spurTargetKm * (asphaltPlan / 100)).toFixed(1));
     const planAsphaltKm = Number((mainPlanAsphalt + spurPlanAsphalt).toFixed(1));
@@ -1836,37 +1848,50 @@ export default function GroupReportGenerator({
     const capRatio = planCappingKm > 0 ? Number(((origCappingTotal / planCappingKm) * 100).toFixed(1)) : cappingPct;
     const sbRatio = planSubbaseKm > 0 ? Number(((origSubbaseTotal / planSubbaseKm) * 100).toFixed(1)) : subbasePct;
     const bcRatio = planBasecourseKm > 0 ? Number(((origBasecourseTotal / planBasecourseKm) * 100).toFixed(1)) : basecoursePct;
+    const dbmRatio = planDbmKm > 0 ? Number(((origDbmTotal / planDbmKm) * 100).toFixed(1)) : dbmPct;
     const acRatio = planAsphaltKm > 0 ? Number(((origAsphaltTotal / planAsphaltKm) * 100).toFixed(1)) : asphaltPct;
 
     const sgVar = Number((origSubgradeTotal - planSubgradeKm).toFixed(1));
     const capVar = Number((origCappingTotal - planCappingKm).toFixed(1));
     const sbVar = Number((origSubbaseTotal - planSubbaseKm).toFixed(1));
     const bcVar = Number((origBasecourseTotal - planBasecourseKm).toFixed(1));
+    const dbmVar = Number((origDbmTotal - planDbmKm).toFixed(1));
     const acVar = Number((origAsphaltTotal - planAsphaltKm).toFixed(1));
 
     const hasCappingLayer = p.hasCappingLayer !== false;
-    const layerRatiosForMean = hasCappingLayer
-      ? [sgRatio, capRatio, sbRatio, bcRatio, acRatio]
-      : [sgRatio, sbRatio, bcRatio, acRatio];
+    const hasDbmLayer = Boolean(p.hasDbmLayer);
+    const layerRatiosForMean = [
+      sgRatio,
+      ...(hasCappingLayer ? [capRatio] : []),
+      sbRatio,
+      bcRatio,
+      ...(hasDbmLayer ? [dbmRatio] : []),
+      acRatio
+    ];
     const specificLayersRatio = Number((layerRatiosForMean.reduce((a, b) => a + b, 0) / layerRatiosForMean.length).toFixed(1));
     const linearScorePct = Math.min(100, Math.max(0, Math.round(specificLayersRatio)));
     const linearEarned = Number(((linearScorePct / 100) * wLinear).toFixed(2));
     const linearRating: 'Compliant' | 'Minor Deficiency' | 'Critical Breach' = linearScorePct >= 80 ? 'Compliant' : (linearScorePct >= 65 ? 'Minor Deficiency' : 'Critical Breach');
     
-    const linearPlanTarget = `Subgrade: ${planSubgradeKm.toFixed(2)} km${hasCappingLayer ? `, Capping: ${planCappingKm.toFixed(2)} km` : ''}, Subbase: ${planSubbaseKm.toFixed(2)} km, Base: ${planBasecourseKm.toFixed(2)} km, Asphalt: ${planAsphaltKm.toFixed(2)} km (Main + Spur)`;
-    const linearAccomplishment = `Subgrade: ${origSubgradeTotal.toFixed(2)} km${hasCappingLayer ? `, Capping: ${origCappingTotal.toFixed(2)} km` : ''}, Subbase: ${origSubbaseTotal.toFixed(2)} km, Base: ${origBasecourseTotal.toFixed(2)} km, Asphalt: ${origAsphaltTotal.toFixed(2)} km`;
-    const linearVariance = `SG: ${sgVar >= 0 ? '+' : ''}${sgVar.toFixed(1)} km${hasCappingLayer ? `, Cap: ${capVar >= 0 ? '+' : ''}${capVar.toFixed(1)} km` : ''}, SB: ${sbVar >= 0 ? '+' : ''}${sbVar.toFixed(1)} km, BC: ${bcVar >= 0 ? '+' : ''}${bcVar.toFixed(1)} km, AC: ${acVar >= 0 ? '+' : ''}${acVar.toFixed(1)} km`;
+    const linearPlanTarget = `Subgrade: ${planSubgradeKm.toFixed(2)} km${hasCappingLayer ? `, Capping: ${planCappingKm.toFixed(2)} km` : ''}, Subbase: ${planSubbaseKm.toFixed(2)} km, Base: ${planBasecourseKm.toFixed(2)} km${hasDbmLayer ? `, DBM: ${planDbmKm.toFixed(2)} km` : ''}, Asphalt: ${planAsphaltKm.toFixed(2)} km (Main + Spur)`;
+    const linearAccomplishment = `Subgrade: ${origSubgradeTotal.toFixed(2)} km${hasCappingLayer ? `, Capping: ${origCappingTotal.toFixed(2)} km` : ''}, Subbase: ${origSubbaseTotal.toFixed(2)} km, Base: ${origBasecourseTotal.toFixed(2)} km${hasDbmLayer ? `, DBM: ${origDbmTotal.toFixed(2)} km` : ''}, Asphalt: ${origAsphaltTotal.toFixed(2)} km`;
+    const linearVariance = `SG: ${sgVar >= 0 ? '+' : ''}${sgVar.toFixed(1)} km${hasCappingLayer ? `, Cap: ${capVar >= 0 ? '+' : ''}${capVar.toFixed(1)} km` : ''}, SB: ${sbVar >= 0 ? '+' : ''}${sbVar.toFixed(1)} km, BC: ${bcVar >= 0 ? '+' : ''}${bcVar.toFixed(1)} km${hasDbmLayer ? `, DBM: ${dbmVar >= 0 ? '+' : ''}${dbmVar.toFixed(1)} km` : ''}, AC: ${acVar >= 0 ? '+' : ''}${acVar.toFixed(1)} km`;
     const linearAccomplishmentRatio = Math.round(specificLayersRatio);
-    const linearDetails = `Specific Pavement Layers Evaluation: Overall Baseline Plan is the sum of Main road and spur road (Subgrade: ${origSubgradeTotal.toFixed(2)}/${planSubgradeKm.toFixed(2)} km [Main: ${mainPlanSubgrade.toFixed(1)} km + Spur: ${spurPlanSubgrade.toFixed(1)} km] (${Math.round(sgRatio)}%), ${hasCappingLayer ? `Capping: ${origCappingTotal.toFixed(2)}/${planCappingKm.toFixed(2)} km [Main: ${mainPlanCapping.toFixed(1)} km + Spur: ${spurPlanCapping.toFixed(1)} km] (${Math.round(capRatio)}%), ` : 'Capping: N/A (Not in Contract Scope), '}Subbase: ${origSubbaseTotal.toFixed(2)}/${planSubbaseKm.toFixed(2)} km [Main: ${mainPlanSubbase.toFixed(1)} km + Spur: ${spurPlanSubbase.toFixed(1)} km] (${Math.round(sbRatio)}%), Basecourse: ${origBasecourseTotal.toFixed(2)}/${planBasecourseKm.toFixed(2)} km [Main: ${mainPlanBasecourse.toFixed(1)} km + Spur: ${spurPlanBasecourse.toFixed(1)} km] (${Math.round(bcRatio)}%), Asphalt: ${origAsphaltTotal.toFixed(2)}/${planAsphaltKm.toFixed(2)} km [Main: ${mainPlanAsphalt.toFixed(1)} km + Spur: ${spurPlanAsphalt.toFixed(1)} km] (${Math.round(acRatio)}%)). Mean Specific Layer Compliance: ${specificLayersRatio}%.`;
+    const linearDetails = `Specific Pavement Layers Evaluation: Overall Baseline Plan is the sum of Main road and spur road (Subgrade: ${origSubgradeTotal.toFixed(2)}/${planSubgradeKm.toFixed(2)} km [Main: ${mainPlanSubgrade.toFixed(1)} km + Spur: ${spurPlanSubgrade.toFixed(1)} km] (${Math.round(sgRatio)}%), ${hasCappingLayer ? `Capping: ${origCappingTotal.toFixed(2)}/${planCappingKm.toFixed(2)} km [Main: ${mainPlanCapping.toFixed(1)} km + Spur: ${spurPlanCapping.toFixed(1)} km] (${Math.round(capRatio)}%), ` : 'Capping: N/A (Not in Contract Scope), '}Subbase: ${origSubbaseTotal.toFixed(2)}/${planSubbaseKm.toFixed(2)} km [Main: ${mainPlanSubbase.toFixed(1)} km + Spur: ${spurPlanSubbase.toFixed(1)} km] (${Math.round(sbRatio)}%), Basecourse: ${origBasecourseTotal.toFixed(2)}/${planBasecourseKm.toFixed(2)} km [Main: ${mainPlanBasecourse.toFixed(1)} km + Spur: ${spurPlanBasecourse.toFixed(1)} km] (${Math.round(bcRatio)}%), ${hasDbmLayer ? `DBM: ${origDbmTotal.toFixed(2)}/${planDbmKm.toFixed(2)} km [Main: ${mainPlanDbm.toFixed(1)} km + Spur: ${spurPlanDbm.toFixed(1)} km] (${Math.round(dbmRatio)}%), ` : ''}Asphalt: ${origAsphaltTotal.toFixed(2)}/${planAsphaltKm.toFixed(2)} km [Main: ${mainPlanAsphalt.toFixed(1)} km + Spur: ${spurPlanAsphalt.toFixed(1)} km] (${Math.round(acRatio)}%)). Mean Specific Layer Compliance: ${specificLayersRatio}%.`;
     const linearScore = linearEarned;
 
-    const totalPlanKm = Number((planSubgradeKm + (hasCappingLayer ? planCappingKm : 0) + planSubbaseKm + planBasecourseKm + planAsphaltKm).toFixed(2));
-    const totalExecKm = Number((origSubgradeTotal + (hasCappingLayer ? origCappingTotal : 0) + origSubbaseTotal + origBasecourseTotal + origAsphaltTotal).toFixed(2));
+    const totalPlanKm = Number((planSubgradeKm + (hasCappingLayer ? planCappingKm : 0) + planSubbaseKm + planBasecourseKm + (hasDbmLayer ? planDbmKm : 0) + planAsphaltKm).toFixed(2));
+    const totalExecKm = Number((origSubgradeTotal + (hasCappingLayer ? origCappingTotal : 0) + origSubbaseTotal + origBasecourseTotal + (hasDbmLayer ? origDbmTotal : 0) + origAsphaltTotal).toFixed(2));
     const varianceKm = Number((totalExecKm - totalPlanKm).toFixed(2));
     const linearRatio = specificLayersRatio;
-    const layerPctsForAvg = hasCappingLayer
-      ? [subgradePct, cappingPct, subbasePct, basecoursePct, asphaltPct]
-      : [subgradePct, subbasePct, basecoursePct, asphaltPct];
+    const layerPctsForAvg = [
+      subgradePct,
+      ...(hasCappingLayer ? [cappingPct] : []),
+      subbasePct,
+      basecoursePct,
+      ...(hasDbmLayer ? [dbmPct] : []),
+      asphaltPct
+    ];
     const averageLayerPct = Math.round(layerPctsForAvg.reduce((a, b) => a + b, 0) / layerPctsForAvg.length);
 
     // Submittals List (shared & cleanly separated for Dimensions 6, 7, 8)
@@ -2119,11 +2144,13 @@ export default function GroupReportGenerator({
       cappingPct,
       subbasePct,
       basecoursePct,
+      dbmPct,
       asphaltPct,
       subgradePlan,
       cappingPlan,
       subbasePlan,
       basecoursePlan,
+      dbmPlan,
       asphaltPlan,
       totalPlanKm,
       totalExecKm,
@@ -2153,6 +2180,12 @@ export default function GroupReportGenerator({
       origBasecourseTotal,
       bcRatio,
       bcVar,
+      planDbmKm,
+      mainPlanDbm,
+      spurPlanDbm,
+      origDbmTotal,
+      dbmRatio,
+      dbmVar,
       planAsphaltKm,
       mainPlanAsphalt,
       spurPlanAsphalt,
@@ -2183,6 +2216,7 @@ export default function GroupReportGenerator({
       contractorEvaluation,
       specialistAudit,
       hasCappingLayer,
+      hasDbmLayer,
       contractorMonthlyComp: specialistAudit.monthlyPhysicalPlanComparison,
       totalWeightsSum,
       totalEarnedPoints
@@ -5246,6 +5280,9 @@ export default function GroupReportGenerator({
       );
       const linLine3 = doc.splitTextToSize(`Subbase: ${Math.round(audit.sbRatio)}%`, linearW);
       const linLine4 = doc.splitTextToSize(`Basecourse: ${Math.round(audit.bcRatio)}%`, linearW);
+      const linLineDbm = audit.hasDbmLayer
+        ? doc.splitTextToSize(`DBM: ${Math.round(audit.dbmRatio)}%`, linearW)
+        : [];
       const linLine5 = doc.splitTextToSize(`Asphalt: ${Math.round(audit.acRatio)}%`, linearW);
 
       // 5. Guarantees, QA, RFIs & Mobilization Lines
@@ -5274,7 +5311,7 @@ export default function GroupReportGenerator({
       const cDetailsHeight = cDetailsLines.length * 13.5 + 14;
       const scheduleHeight = (sLine1.length + sLine2.length + sLine3.length + sLine4.length + sLine5.length + sLine6.length) * 12.5 + 14;
       const evmHeight = (evmLine1.length + evmLine2.length + evmLine3.length + evmLine4.length) * 13.5 + 14;
-      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLine5.length) * 12.5 + 14;
+      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLineDbm.length + linLine5.length) * 12.5 + 14;
       const bondsHeight = (grLine1.length + grLine2.length + grLine3.length + grLine4.length + grLine5.length + grLine6.length) * 12.5 + 14;
       const scoreHeight = (scoreLine.length + wtPointsLine.length + gradeLine.length + classLine.length) * 13.5 + 14;
 
@@ -5390,6 +5427,7 @@ export default function GroupReportGenerator({
       linLine2.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
       linLine3.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
       linLine4.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
+      linLineDbm.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
       linLine5.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
 
       // 5. Render Guarantees, QA, RFIs & Mobilization
@@ -5908,6 +5946,17 @@ export default function GroupReportGenerator({
             ratio: audit.bcRatio,
             desc: `${audit.origBasecourseTotal.toFixed(2)} km executed out of ${audit.planBasecourseKm.toFixed(2)} km planned (Main: ${audit.mainPlanBasecourse.toFixed(1)} km + Spur: ${audit.spurPlanBasecourse.toFixed(1)} km)`
           },
+          ...(audit.hasDbmLayer ? [{
+            name: 'DBM (Dense Bituminous Macadam)',
+            applicable: true,
+            mainPlan: audit.mainPlanDbm,
+            spurPlan: audit.spurPlanDbm,
+            totalPlan: audit.planDbmKm,
+            exec: audit.origDbmTotal,
+            variance: audit.dbmVar,
+            ratio: audit.dbmRatio,
+            desc: `${audit.origDbmTotal.toFixed(2)} km executed out of ${audit.planDbmKm.toFixed(2)} km planned (Main: ${audit.mainPlanDbm.toFixed(1)} km + Spur: ${audit.spurPlanDbm.toFixed(1)} km)`
+          }] : []),
           {
             name: 'Asphalt Concrete',
             applicable: true,
@@ -6030,7 +6079,7 @@ export default function GroupReportGenerator({
         doc.text(`${audit.specificLayersRatio.toFixed(1)}%`, lColX.pct + 4, curY + 11);
         doc.setFont('times', 'normal');
         doc.text(
-          `Cumulative across ${audit.hasCappingLayer ? 5 : 4} active layers: ${audit.totalExecKm.toFixed(2)} km executed vs ${audit.totalPlanKm.toFixed(2)} km planned`,
+          `Cumulative across ${4 + (audit.hasCappingLayer ? 1 : 0) + (audit.hasDbmLayer ? 1 : 0)} active layers: ${audit.totalExecKm.toFixed(2)} km executed vs ${audit.totalPlanKm.toFixed(2)} km planned`,
           lColX.desc + 4,
           curY + 11
         );

@@ -900,6 +900,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 
   // Linear pavement layers
   const hasCapping = project.hasCappingLayer !== false;
+  const hasDbm = Boolean(project.hasDbmLayer);
   const mainTargetKm = Math.max(0, (project.lengthKm || 0) - (project.spurRoadLengthKm || 0));
   const spurTargetKm = project.hasSpurRoad ? (project.spurRoadLengthKm || 0) : 0;
   const fallbackTotalKm = mainTargetKm + spurTargetKm;
@@ -909,6 +910,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     ...(hasCapping ? [{ key: 'capping' as const, label: 'Capping' }] : []),
     { key: 'subbase', label: 'Subbase' },
     { key: 'basecourse', label: 'Basecourse' },
+    ...(hasDbm ? [{ key: 'dbm' as const, label: 'DBM (Dense Bituminous Macadam)' }] : []),
     { key: 'asphalt', label: 'Asphalt Concrete' }
   ];
 

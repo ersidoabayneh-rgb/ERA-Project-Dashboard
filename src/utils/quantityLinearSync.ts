@@ -1,6 +1,6 @@
 import { Project, QtyItem, LinearData, LinearPlanData } from '../types';
 
-export type PavementLayerKey = 'subgrade' | 'capping' | 'subbase' | 'basecourse' | 'asphalt';
+export type PavementLayerKey = 'subgrade' | 'capping' | 'subbase' | 'basecourse' | 'dbm' | 'asphalt';
 
 export interface PavementLayerConfig {
   key: PavementLayerKey;
@@ -14,6 +14,7 @@ export const PAVEMENT_LAYERS: PavementLayerConfig[] = [
   { key: 'capping', label: 'Capping Layers', qtyDisplayName: 'Capping (Km)', defaultUnit: 'Km' },
   { key: 'subbase', label: 'Sub-Base', qtyDisplayName: 'Sub Base (Km)', defaultUnit: 'Km' },
   { key: 'basecourse', label: 'Base-Course', qtyDisplayName: 'Base Course (Km)', defaultUnit: 'Km' },
+  { key: 'dbm', label: 'DBM (Dense Bituminous Macadam)', qtyDisplayName: 'DBM (Km)', defaultUnit: 'Km' },
   { key: 'asphalt', label: 'Asphalt Concrete (AC)', qtyDisplayName: 'Asphalt Concrete (Km)', defaultUnit: 'Km' }
 ];
 
@@ -21,6 +22,7 @@ export function matchPavementLayer(name: string): PavementLayerKey | null {
   if (!name) return null;
   const n = name.toLowerCase().trim();
   if (n.includes('asphalt') || n.includes('wearing course') || n.includes('ac (km)')) return 'asphalt';
+  if (n.includes('dbm') || n.includes('dense bituminous macadam') || n.includes('bituminous macadam')) return 'dbm';
   if (n.includes('base course') || n.includes('base-course') || n.includes('basecourse') || n.includes('aggregate base')) return 'basecourse';
   if (n.includes('sub base') || n.includes('sub-base') || n.includes('subbase')) return 'subbase';
   if (n.includes('capping')) return 'capping';
@@ -89,6 +91,10 @@ export function syncQuantitiesWithLinear(project: Project): QtyItem[] {
     if (cfg.key === 'capping' && project.hasCappingLayer === false) {
       return;
     }
+    // DBM (Dense Bituminous Macadam) is opt-in: skip syncing when disabled
+    if (cfg.key === 'dbm' && !project.hasDbmLayer) {
+      return;
+    }
 
     const totals = getLinearLayerTotals(project, cfg.key);
     const existingIndex = currentQuantities.findIndex(q => matchPavementLayer(q.name) === cfg.key);
@@ -134,6 +140,7 @@ export function syncLinearFromQuantities(quantities: QtyItem[], project: Project
     capping: [...(project.linear?.capping || [])],
     subbase: [...(project.linear?.subbase || [])],
     basecourse: [...(project.linear?.basecourse || [])],
+    dbm: [...(project.linear?.dbm || [])],
     asphalt: [...(project.linear?.asphalt || [])]
   };
 
@@ -142,6 +149,7 @@ export function syncLinearFromQuantities(quantities: QtyItem[], project: Project
     capping: [...(project.linearSpur?.capping || [])],
     subbase: [...(project.linearSpur?.subbase || [])],
     basecourse: [...(project.linearSpur?.basecourse || [])],
+    dbm: [...(project.linearSpur?.dbm || [])],
     asphalt: [...(project.linearSpur?.asphalt || [])]
   };
 
@@ -268,7 +276,8 @@ export function syncProjectQuantitiesAndLinear(
     changes.linearPlan !== undefined ||
     changes.linearPlanSpur !== undefined ||
     changes.hasSpurRoad !== undefined ||
-    changes.hasCappingLayer !== undefined
+    changes.hasCappingLayer !== undefined ||
+    changes.hasDbmLayer !== undefined
   ) {
     const updatedMergedProject: Project = {
       ...project,

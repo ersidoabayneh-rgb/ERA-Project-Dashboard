@@ -37,6 +37,7 @@ interface LinearDiagramViewProps {
   onUpdateMainLength?: (mainRoadLengthKm: number) => void;
   onUpdateProjectLength?: (lengthKm: number) => void;
   onToggleCappingLayer?: (hasCappingLayer: boolean) => void;
+  onToggleDbmLayer?: (hasDbmLayer: boolean) => void;
   onToggleSpurRoad?: (hasSpurRoad: boolean) => void;
   onUpdateProject?: (project: Project, sectionName: string) => void;
 }
@@ -58,6 +59,7 @@ export default function LinearDiagramView({
   onUpdateMainLength,
   onUpdateProjectLength,
   onToggleCappingLayer,
+  onToggleDbmLayer,
   onToggleSpurRoad,
   onUpdateProject
 }: LinearDiagramViewProps) {
@@ -82,6 +84,7 @@ export default function LinearDiagramView({
     capping: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
     subbase: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
     basecourse: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
+    dbm: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
     asphalt: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
   });
 
@@ -92,6 +95,7 @@ export default function LinearDiagramView({
     capping: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
     subbase: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
     basecourse: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
+    dbm: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
     asphalt: { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' },
   });
 
@@ -110,7 +114,8 @@ export default function LinearDiagramView({
     ...(project.hasCappingLayer !== false ? [{ id: 'capping' as keyof LinearData, name: 'Capping Layers', color: 'bg-yellow-700', hex: '#a16207', bgSoft: 'bg-yellow-50 dark:bg-yellow-950/30', border: 'border-yellow-200 dark:border-yellow-800/40', layerNo: 2 }] : []),
     { id: 'subbase', name: 'Sub-Base', color: 'bg-zinc-500', hex: '#71717a', bgSoft: 'bg-zinc-100 dark:bg-zinc-900', border: 'border-zinc-300 dark:border-zinc-700', layerNo: 3 },
     { id: 'basecourse', name: 'Base-Course', color: 'bg-slate-600', hex: '#475569', bgSoft: 'bg-slate-100 dark:bg-slate-900', border: 'border-slate-300 dark:border-slate-700', layerNo: 4 },
-    { id: 'asphalt', name: 'Asphalt Concrete (AC)', color: 'bg-indigo-950', hex: '#1e1b4b', bgSoft: 'bg-indigo-50 dark:bg-indigo-950/30', border: 'border-indigo-200 dark:border-indigo-800/40', layerNo: 5 }
+    ...(project.hasDbmLayer ? [{ id: 'dbm' as keyof LinearData, name: 'DBM (Dense Bituminous Macadam)', color: 'bg-teal-800', hex: '#115e59', bgSoft: 'bg-teal-50 dark:bg-teal-950/30', border: 'border-teal-200 dark:border-teal-800/40', layerNo: 5 }] : []),
+    { id: 'asphalt', name: 'Asphalt Concrete (AC)', color: 'bg-indigo-950', hex: '#1e1b4b', bgSoft: 'bg-indigo-50 dark:bg-indigo-950/30', border: 'border-indigo-200 dark:border-indigo-800/40', layerNo: 6 }
   ];
 
   // Helper to update linear progress plan
@@ -166,6 +171,7 @@ export default function LinearDiagramView({
     const cappingPlanKm = Number(Math.min(targetLength, targetLength * Math.min(1, (plannedPct * 1.15) / 100)).toFixed(2));
     const subbasePlanKm = Number(Math.min(targetLength, targetLength * Math.min(1, (plannedPct * 1.0) / 100)).toFixed(2));
     const basecoursePlanKm = Number(Math.min(targetLength, targetLength * Math.max(0, (plannedPct - 8) / 100)).toFixed(2));
+    const dbmPlanKm = Number(Math.min(targetLength, targetLength * Math.max(0, (plannedPct - 13) / 100)).toFixed(2));
     const asphaltPlanKm = Number(Math.min(targetLength, targetLength * Math.max(0, (plannedPct - 18) / 100)).toFixed(2));
 
     const updatedPlan: LinearPlanData = {
@@ -176,6 +182,7 @@ export default function LinearDiagramView({
       capping: { plannedKm: cappingPlanKm, fromStation: 'Km 00+000', toStation: formatStation(cappingPlanKm), notes: 'Sequenced from master CPM schedule' },
       subbase: { plannedKm: subbasePlanKm, fromStation: 'Km 00+000', toStation: formatStation(subbasePlanKm), notes: 'Sequenced from master CPM schedule' },
       basecourse: { plannedKm: basecoursePlanKm, fromStation: 'Km 00+000', toStation: formatStation(basecoursePlanKm), notes: 'Sequenced from master CPM schedule' },
+      dbm: { plannedKm: dbmPlanKm, fromStation: 'Km 00+000', toStation: formatStation(dbmPlanKm), notes: 'Sequenced from master CPM schedule' },
       asphalt: { plannedKm: asphaltPlanKm, fromStation: 'Km 00+000', toStation: formatStation(asphaltPlanKm), notes: 'Sequenced from master CPM schedule' },
       auditorNotes: `Baseline synchronized with overall project schedule (${plannedPct.toFixed(1)}% target).`,
       auditDirective: 'Maintain minimum 2.0 Km structural buffer between asphalt paver and preceding basecourse layer.'
@@ -198,6 +205,7 @@ export default function LinearDiagramView({
     const mainCapping = Number(Math.min(mainLength, mainLength * Math.min(1, (plannedPct * 1.15) / 100)).toFixed(2));
     const mainSubbase = Number(Math.min(mainLength, mainLength * Math.min(1, (plannedPct * 1.0) / 100)).toFixed(2));
     const mainBasecourse = Number(Math.min(mainLength, mainLength * Math.max(0, (plannedPct - 8) / 100)).toFixed(2));
+    const mainDbm = Number(Math.min(mainLength, mainLength * Math.max(0, (plannedPct - 13) / 100)).toFixed(2));
     const mainAsphalt = Number(Math.min(mainLength, mainLength * Math.max(0, (plannedPct - 18) / 100)).toFixed(2));
 
     const updatedMainPlan: LinearPlanData = {
@@ -208,6 +216,7 @@ export default function LinearDiagramView({
       capping: { plannedKm: mainCapping, fromStation: 'Km 00+000', toStation: formatStation(mainCapping), notes: 'Sequenced from master CPM schedule' },
       subbase: { plannedKm: mainSubbase, fromStation: 'Km 00+000', toStation: formatStation(mainSubbase), notes: 'Sequenced from master CPM schedule' },
       basecourse: { plannedKm: mainBasecourse, fromStation: 'Km 00+000', toStation: formatStation(mainBasecourse), notes: 'Sequenced from master CPM schedule' },
+      dbm: { plannedKm: mainDbm, fromStation: 'Km 00+000', toStation: formatStation(mainDbm), notes: 'Sequenced from master CPM schedule' },
       asphalt: { plannedKm: mainAsphalt, fromStation: 'Km 00+000', toStation: formatStation(mainAsphalt), notes: 'Sequenced from master CPM schedule' },
       auditorNotes: `Main road baseline synchronized with overall project schedule (${plannedPct.toFixed(1)}% target).`,
       auditDirective: 'Maintain minimum 2.0 Km structural buffer between asphalt paver and preceding basecourse layer.'
@@ -219,6 +228,7 @@ export default function LinearDiagramView({
     const spurCapping = Number(Math.min(spurLength, spurLength * Math.min(1, (plannedPct * 1.15) / 100)).toFixed(2));
     const spurSubbase = Number(Math.min(spurLength, spurLength * Math.min(1, (plannedPct * 1.0) / 100)).toFixed(2));
     const spurBasecourse = Number(Math.min(spurLength, spurLength * Math.max(0, (plannedPct - 8) / 100)).toFixed(2));
+    const spurDbm = Number(Math.min(spurLength, spurLength * Math.max(0, (plannedPct - 13) / 100)).toFixed(2));
     const spurAsphalt = Number(Math.min(spurLength, spurLength * Math.max(0, (plannedPct - 18) / 100)).toFixed(2));
 
     const updatedSpurPlan: LinearPlanData = {
@@ -229,6 +239,7 @@ export default function LinearDiagramView({
       capping: { plannedKm: spurCapping, fromStation: 'Km 00+000', toStation: formatStation(spurCapping), notes: 'Sequenced from master CPM schedule' },
       subbase: { plannedKm: spurSubbase, fromStation: 'Km 00+000', toStation: formatStation(spurSubbase), notes: 'Sequenced from master CPM schedule' },
       basecourse: { plannedKm: spurBasecourse, fromStation: 'Km 00+000', toStation: formatStation(spurBasecourse), notes: 'Sequenced from master CPM schedule' },
+      dbm: { plannedKm: spurDbm, fromStation: 'Km 00+000', toStation: formatStation(spurDbm), notes: 'Sequenced from master CPM schedule' },
       asphalt: { plannedKm: spurAsphalt, fromStation: 'Km 00+000', toStation: formatStation(spurAsphalt), notes: 'Sequenced from master CPM schedule' },
       auditorNotes: `Spur road baseline synchronized with overall project schedule (${plannedPct.toFixed(1)}% target).`,
       auditDirective: 'Maintain minimum buffer on spur road link.'
@@ -423,11 +434,11 @@ export default function LinearDiagramView({
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
           <Link2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <span>
-            <strong className="text-indigo-700 dark:text-indigo-300">Quantity Alignment Active:</strong> Subgrade, Capping, Sub-base, Base-Course, and Asphalt Concrete scheduled plans and actual progress stay dynamically linked across Quantity and Linear Diagram pages.
+            <strong className="text-indigo-700 dark:text-indigo-300">Quantity Alignment Active:</strong> {sections.map(s => s.name).join(', ')} scheduled plans and actual progress stay dynamically linked across Quantity and Linear Diagram pages.
           </span>
         </div>
-        <div className="flex items-center gap-1 text-[11px] font-mono text-indigo-700 dark:text-indigo-300 font-bold bg-white/70 dark:bg-slate-900/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800">
-          5 Layers Aligned
+        <div className="flex items-center gap-1 text-[11px] font-mono text-indigo-700 dark:text-indigo-300 font-bold bg-white/70 dark:bg-slate-900/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 whitespace-nowrap">
+          {sections.length} Layers Aligned
         </div>
       </div>
 
@@ -512,7 +523,7 @@ export default function LinearDiagramView({
               </div>
             </div>
 
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               {/* Spur Road Option toggle */}
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
@@ -532,7 +543,7 @@ export default function LinearDiagramView({
                   }}
                 />
                 <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-emerald-600"></div>
-                <span className="ml-2 text-xs font-bold text-slate-700 dark:text-slate-300">
+                <span className="ml-2 text-xs font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
                   {project.hasSpurRoad !== false ? 'Spur Road Enabled' : 'Spur Road Disabled'}
                 </span>
               </label>
@@ -550,8 +561,29 @@ export default function LinearDiagramView({
                   }}
                 />
                 <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
-                <span className="ml-2 text-xs font-bold text-slate-700 dark:text-slate-300">
+                <span className="ml-2 text-xs font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
                   {project.hasCappingLayer !== false ? 'Capping Enabled' : 'Capping Disabled'}
+                </span>
+              </label>
+
+              {/* DBM (Dense Bituminous Macadam) toggle */}
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="sr-only peer"
+                  checked={Boolean(project.hasDbmLayer)}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    if (onToggleDbmLayer) {
+                      onToggleDbmLayer(enabled);
+                    } else if (onUpdateProject) {
+                      onUpdateProject({ ...project, hasDbmLayer: enabled }, 'DBM (Dense Bituminous Macadam) Layer configuration altered');
+                    }
+                  }}
+                />
+                <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-teal-700"></div>
+                <span className="ml-2 text-xs font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {project.hasDbmLayer ? 'DBM Enabled' : 'DBM Disabled'}
                 </span>
               </label>
             </div>
@@ -898,7 +930,7 @@ export default function LinearDiagramView({
                 <span className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 block">
                   Target Planned Km by Pavement Layer ({roadType === 'main' ? `Main Road: Max ${mainRoadTargetKm} Km` : `Spur Road: Max ${spurRoadTargetKm} Km`})
                 </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className={`grid grid-cols-1 sm:grid-cols-2 ${sections.length > 5 ? 'lg:grid-cols-3 xl:grid-cols-6' : 'lg:grid-cols-5'} gap-3`}>
                   {sections.map((sec) => {
                     const planLayer = activePlan[sec.id] || { plannedKm: 0, fromStation: 'Km 00+000', toStation: 'Km 00+000' };
                     const plannedKm = planLayer.plannedKm || 0;
@@ -1065,6 +1097,7 @@ export default function LinearDiagramView({
                     <option value="Capping Layer">Capping Layer</option>
                     <option value="Sub-Base">Sub-Base</option>
                     <option value="Base-Course">Base-Course</option>
+                    <option value="DBM (Dense Bituminous Macadam)">DBM (Dense Bituminous Macadam)</option>
                     <option value="Asphalt Concrete">Asphalt Concrete</option>
                   </select>
                 </div>

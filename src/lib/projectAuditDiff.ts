@@ -17,6 +17,7 @@ export const FIELD_LABELS: Record<string, string> = {
   lengthKm: 'Contract Total Length (Km)',
   spurRoadLengthKm: 'Spur Road Length (Km)',
   hasCappingLayer: 'Capping Layer Enabled',
+  hasDbmLayer: 'DBM (Dense Bituminous Macadam) Layer Enabled',
   origAmount: 'Original Contract Amount (M ETB)',
   contractAmountEtb: 'Contract Amount (ETB)',
   revisedContractAmountEtb: 'Revised Contract Amount (ETB)',

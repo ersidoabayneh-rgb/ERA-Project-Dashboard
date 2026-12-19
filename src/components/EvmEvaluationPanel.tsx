@@ -7,10 +7,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
-  Bar,
-  BarChart,
   CartesianGrid,
-  Legend,
   ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
@@ -69,7 +66,6 @@ export default function EvmEvaluationPanel({
     ieacWeighted,
     eacRange,
     cpiStability,
-    periodRows,
     avgRecentMonthlyEarnedPct,
     requiredMonthlyEarnedPct,
     recentMonthsCounted,
@@ -101,18 +97,6 @@ export default function EvmEvaluationPanel({
     ],
     [plotSpi, plotCpi, es, SPI, CPI]
   );
-
-  // Recent monthly incremental velocity chart data (up to last 12 months that have data)
-  const velocityChartData = useMemo(() => {
-    const withData = periodRows.filter(
-      r => (r.periodPvPct !== null && r.periodPvPct > 0) || (r.periodEvPct !== null && r.periodEvPct > 0)
-    );
-    return withData.slice(-12).map(r => ({
-      month: r.month,
-      planned: r.periodPvPct !== null ? Number(r.periodPvPct.toFixed(2)) : 0,
-      earned: r.periodEvPct !== null ? Number(r.periodEvPct.toFixed(2)) : null,
-    }));
-  }, [periodRows]);
 
   const quadrantLabel =
     CPI >= 1.0 && (es.available && es.isSpiConverging && es.spit !== null ? es.spit : SPI) >= 1.0
@@ -456,19 +440,18 @@ export default function EvmEvaluationPanel({
         </section>
       </div>
 
-      {/* 3. Financial Reconciliation Snapshot + Monthly Velocity Trend */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Baseline &amp; Cost Reconciliation
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Compares % Complete, % Scheduled, and % Spent against Original Contract
-            </p>
-          </div>
+      {/* 3. Financial Reconciliation Snapshot */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col gap-4">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Baseline &amp; Cost Reconciliation
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Compares % Complete, % Scheduled, and % Spent against Original Contract &amp; Revised Contract
+          </p>
+        </div>
 
-          <div className="space-y-3 text-xs tabular-nums">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1 text-xs tabular-nums">
             {[
               { label: 'Budget (Revised Contract)', val: formatBr(baselineDrift.revisedContractEtb), sub: 'Current approved contract total' },
               { label: 'Planned Value (Original Budget)', val: formatBr(BAC), sub: '100.0% original contract baseline' },
@@ -528,7 +511,7 @@ export default function EvmEvaluationPanel({
             ].map(row => (
               <div
                 key={row.label}
-                className="flex items-baseline justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-slate-800 last:border-b-0"
+                className="flex items-baseline justify-between gap-3 py-2 border-b border-slate-100 dark:border-slate-800"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-slate-800 dark:text-slate-200">{row.label}</div>
@@ -539,75 +522,8 @@ export default function EvmEvaluationPanel({
                 </span>
               </div>
             ))}
-          </div>
-        </section>
-
-        {/* Right: Monthly Incremental Velocity */}
-        <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col">
-          <div className="mb-4">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Monthly Work Velocity: Planned vs. Earned (%)
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Incremental monthly progress from the baseline curve — highlights recent acceleration or slowdown
-            </p>
-          </div>
-
-          {velocityChartData.length >= 2 ? (
-            <div className="h-[270px] w-full min-w-0 flex-1">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={velocityChartData}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.22} vertical={false} />
-                  <XAxis
-                    dataKey="month"
-                    tick={{ fill: '#64748b', fontSize: 11 }}
-                    axisLine={{ stroke: '#cbd5e1' }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tickFormatter={(v: number) => `${v}%`}
-                    tick={{ fill: '#64748b', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={44}
-                  />
-                  <Tooltip
-                    formatter={(val: unknown, name: unknown) => [
-                      val !== null && val !== undefined ? `${Number(val).toFixed(2)}%` : 'No actual',
-                      name === 'planned' ? 'Monthly Plan %' : 'Monthly Earned %',
-                    ]}
-                    contentStyle={{
-                      backgroundColor: 'rgba(15, 23, 42, 0.94)',
-                      border: '1px solid #334155',
-                      borderRadius: '8px',
-                      color: '#f8fafc',
-                      fontSize: '12px',
-                    }}
-                    itemStyle={{ color: '#f8fafc' }}
-                    labelStyle={{ color: '#cbd5e1', fontWeight: 600, marginBottom: 4 }}
-                    cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
-                  />
-                  <Legend
-                    formatter={(v: string) =>
-                      v === 'planned' ? 'Monthly Plan %' : 'Monthly Earned %'
-                    }
-                    wrapperStyle={{ fontSize: '12px' }}
-                  />
-                  <Bar dataKey="planned" fill="#94a3b8" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                  <Bar dataKey="earned" fill="#2563eb" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          ) : (
-            <div className="flex-1 flex items-center justify-center py-12 text-xs text-slate-500 dark:text-slate-400">
-              Add at least 2 months of cumulative plan/actual progress to display monthly velocity.
-            </div>
-          )}
-        </section>
-      </div>
+        </div>
+      </section>
 
       {/* 4. Audit Diagnostics Table */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

@@ -918,6 +918,7 @@ export default function DashboardView({
     ...(project.hasCappingLayer !== false ? [{ id: 'capping' as keyof LinearData, name: 'Capping Layers', color: 'bg-yellow-700', hex: '#a16207', hover: 'hover:bg-yellow-600' }] : []),
     { id: 'subbase', name: 'Sub-Base', color: 'bg-zinc-500', hex: '#71717a', hover: 'hover:bg-zinc-400' },
     { id: 'basecourse', name: 'Base-Course', color: 'bg-slate-500', hex: '#64748b', hover: 'hover:bg-slate-400' },
+    ...(project.hasDbmLayer ? [{ id: 'dbm' as keyof LinearData, name: 'DBM (Dense Bituminous Macadam)', color: 'bg-teal-800', hex: '#115e59', hover: 'hover:bg-teal-700' }] : []),
     { id: 'asphalt', name: 'Asphalt Concrete (AC)', color: 'bg-indigo-950', hex: '#1e1b4b', hover: 'hover:bg-slate-900' }
   ];
 

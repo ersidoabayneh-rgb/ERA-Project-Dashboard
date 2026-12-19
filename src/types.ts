@@ -116,6 +116,7 @@ export interface LinearData {
   capping: LinearSegment[];
   subbase: LinearSegment[];
   basecourse: LinearSegment[];
+  dbm?: LinearSegment[];
   asphalt: LinearSegment[];
 }
 
@@ -132,6 +133,7 @@ export interface LinearPlanData {
   capping?: LinearLayerPlan;
   subbase?: LinearLayerPlan;
   basecourse?: LinearLayerPlan;
+  dbm?: LinearLayerPlan;
   asphalt?: LinearLayerPlan;
   baselineDate?: string;
   baselineName?: string;
@@ -738,6 +740,7 @@ export interface Project {
   lengthKm: number;
   spurRoadLengthKm?: number;
   hasCappingLayer?: boolean;
+  hasDbmLayer?: boolean;
   hasSpurRoad?: boolean;
   classification: string;
   contractorGrade?: string;

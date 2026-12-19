@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Download,
+  FileSpreadsheet,
+  FileText,
   ShieldAlert
 } from 'lucide-react';
 import {
@@ -19,6 +21,7 @@ import {
 import { Project, formatAccounting } from '../types';
 import { calculateProjectEvm, EacScenarioId } from '../lib/evmCalculations';
 import { evaluateProjectEvm } from '../lib/evmEvaluation';
+import { exportEvmCsv, exportEvmExcel, exportEvmPdf } from '../lib/evmExports';
 import EacScenariosPanel from './EacScenariosPanel';
 import TcpiAnalysisPanel from './TcpiAnalysisPanel';
 import EvmEvaluationPanel from './EvmEvaluationPanel';
@@ -40,6 +43,7 @@ const SCENARIO_SHORT_LABELS: Record<EacScenarioId, string> = {
 };
 
 function formatShortBr(value: number): string {
+  if (!Number.isFinite(value)) return 'Br. 0';
   const abs = Math.abs(value);
   const sign = value < 0 ? '-' : '';
   if (abs >= 1_000_000_000) return `${sign}Br. ${(abs / 1_000_000_000).toFixed(2)}B`;
@@ -68,6 +72,7 @@ export default function EvmView({
   tcpiAlertThreshold = 1.05,
 }: EvmViewProps) {
   const [activeTab, setActiveTab] = useState<EvmTab>('overview');
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const baseEvmSnapshot = useMemo(() => calculateProjectEvm(project), [project]);
   const [selectedEacScenario, setSelectedEacScenario] = useState<EacScenarioId>(
@@ -142,50 +147,6 @@ export default function EvmView({
   const thresholdUsedPct = budgetThreshold > 0 ? (AC / budgetThreshold) * 100 : 0;
   const formatBr = (v: number) => formatAccounting(v, 'Br.');
 
-  // Overall plain-English health verdict
-  const healthSummary = useMemo(() => {
-    if (isOriginalBudgetExhausted) {
-      if (isBudgetThresholdExceeded) {
-        return {
-          label: '120% Cap Breached',
-          detail: 'Actual spending exceeds the 120% ceiling. Freeze unapproved spend.',
-          tone: 'text-rose-700 dark:text-rose-400',
-        };
-      }
-      if (EAC > budgetThreshold) {
-        return {
-          label: 'Budget Exhausted',
-          detail: 'Forecast exceeds the 120% ceiling. Strict cost control required.',
-          tone: 'text-rose-700 dark:text-rose-400',
-        };
-      }
-      return {
-        label: 'Watch 120% Ceiling',
-        detail: 'Original budget is spent. Keep remaining work inside the 120% cap.',
-        tone: 'text-amber-700 dark:text-amber-400',
-      };
-    }
-    if (CPI >= 1.0 && SPI >= 1.0) {
-      return {
-        label: 'On Track',
-        detail: 'Under budget and keeping pace with or ahead of schedule.',
-        tone: 'text-emerald-700 dark:text-emerald-400',
-      };
-    }
-    if (CPI >= 0.9 && SPI >= 0.9) {
-      return {
-        label: 'Watch Closely',
-        detail: 'Minor variance in cost or schedule. Monitor monthly progress.',
-        tone: 'text-amber-700 dark:text-amber-400',
-      };
-    }
-    return {
-      label: 'At Risk',
-      detail: 'Significant cost overrun or schedule delay requires action.',
-      tone: 'text-rose-700 dark:text-rose-400',
-    };
-  }, [isOriginalBudgetExhausted, isBudgetThresholdExceeded, EAC, budgetThreshold, CPI, SPI]);
-
   // Primary TCPI value shown on Overview (120% threshold when BAC exhausted, otherwise BAC)
   const primaryTcpi = isOriginalBudgetExhausted ? tcpiThreshold : tcpiBac;
   const primaryTcpiLabel = isOriginalBudgetExhausted ? '120% Cap' : 'Original Budget';
@@ -217,71 +178,24 @@ export default function EvmView({
     return items;
   }, [EV, AC, BAC, revisedBudget, EAC, activeScenarioDetail.number, isOriginalBudgetExhausted, budgetThreshold]);
 
-  const handleExportCsv = () => {
-    const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows: Array<[string, string, string]> = [
-      ['Metric', 'Acronym', 'Value'],
-      ['Budget (Revised Contract Amount)', 'REV-BAC', formatBr(revisedBudget)],
-      ['Planned Value (Original Budget)', 'BAC', formatBr(BAC)],
-      ...(isOriginalBudgetExhausted
-        ? ([
-            ['Budget Threshold (Original + 20%)', 'CAP (120%)', formatBr(budgetThreshold)],
-            ['Remaining Threshold Funds', 'REM (120%)', formatBr(remainingFundsThreshold)],
-          ] as Array<[string, string, string]>)
-        : []),
-      ['Planned Value to Date', 'PV (to date)', formatBr(PV)],
-      ['Earned Value', 'EV', formatBr(EV)],
-      ['Actual Cost (IPC + 15% VAT)', 'AC', formatBr(AC)],
-      ['Cost Variance (EV - AC)', 'CV', formatBr(CV)],
-      ['Schedule Variance (EV - PV)', 'SV', formatBr(SV)],
-      ['Cost Performance Index (EV / AC)', 'CPI', CPI.toFixed(3)],
-      ['Schedule Performance Index (EV / PV)', 'SPI', SPI.toFixed(3)],
-      [`Estimate To Complete (Scenario ${activeScenarioDetail.number})`, 'ETC', formatBr(ETC)],
-      [`Estimate At Completion (Scenario ${activeScenarioDetail.number})`, 'EAC', formatBr(EAC)],
-      ['Variance At Completion (BAC - EAC)', 'VAC', formatBr(VAC)],
-      ...(isOriginalBudgetExhausted
-        ? ([['Threshold Variance At Completion (120% Cap - EAC)', 'VAC (120%)', formatBr(thresholdVac)]] as Array<[string, string, string]>)
-        : []),
-      ['To-Complete Performance Index (BAC)', 'TCPI (BAC)', tcpiBac !== null ? tcpiBac.toFixed(3) : 'N/A (Exhausted)'],
-      ...(isOriginalBudgetExhausted
-        ? ([['To-Complete Performance Index (120% Cap)', 'TCPI (120%)', tcpiThreshold !== null ? tcpiThreshold.toFixed(3) : 'N/A (Cap Breached)']] as Array<[string, string, string]>)
-        : []),
-      ['To-Complete Performance Index (EAC)', 'TCPI (EAC)', tcpiEac !== null ? tcpiEac.toFixed(3) : 'N/A (Exhausted)'],
-      ['', '', ''],
-      ['Professional EVM Evaluation', 'Code', 'Result'],
-      ['Executive Evaluation Verdict', 'VERDICT', evaluation.verdict.rating],
-      ['Critical Ratio (CPI x SPI)', 'CSI', evaluation.csi.toFixed(3)],
-      ['Composite Index (0.8 CPI + 0.2 SPI)', 'CI-W', evaluation.weightedIndex.toFixed(3)],
-      ['Weighted Independent EAC', 'IEAC (0.8/0.2)', formatBr(evaluation.ieacWeighted)],
-      ['Standard Cost Variance % (CV / EV)', 'CV%', `${evaluation.cvPctEv.toFixed(2)}%`],
-      ['Standard Schedule Variance % (SV / PV)', 'SV%', `${evaluation.svPctPv.toFixed(2)}%`],
-      ['Spent vs. Earned Gap (% BAC)', 'AC%-EV%', `${evaluation.burnGapPct.toFixed(2)} pts`],
-      ['CPI Stability (Christensen Rule)', 'CPI-STAB', evaluation.cpiStability.label],
-      ['Earned Schedule (Months)', 'ES', evaluation.es.available ? evaluation.es.esMonths.toFixed(2) : 'N/A'],
-      ['Actual Time (Months)', 'AT', evaluation.es.available ? evaluation.es.atMonths.toFixed(2) : 'N/A'],
-      ['Schedule Variance Time (Months)', 'SV(t)', evaluation.es.available ? evaluation.es.svtMonths.toFixed(2) : 'N/A'],
-      ['Time-Based SPI', 'SPI(t)', evaluation.es.spit !== null ? evaluation.es.spit.toFixed(3) : 'N/A'],
-      ['Forecast Total Duration (Months)', 'IEAC(t)', evaluation.es.ieacTimeMonths !== null ? evaluation.es.ieacTimeMonths.toFixed(2) : 'N/A'],
-      ['To-Complete Schedule Index (Orig.)', 'TSPI', evaluation.es.tspiOriginal !== null ? evaluation.es.tspiOriginal.toFixed(3) : 'N/A'],
-      ['', '', ''],
-      ['EAC Scenario Comparison', 'Formula', 'EAC (ETB)'],
-      ...evm.eacScenarios.map(s => [`${s.number}. ${s.title}`, s.formula, formatBr(s.eac)] as [string, string, string]),
-      ['', '', ''],
-      ['Audit Diagnostics', 'Status', 'Finding'],
-      ...evaluation.diagnostics.map(d => [d.title, d.severity.toUpperCase(), d.finding] as [string, string, string]),
-      ['', '', ''],
-      ['Recommended Actions', 'Priority', 'Action'],
-      ...evaluation.actions.map(a => [a.area, a.priority, a.action] as [string, string, string]),
-    ];
+  const exportCtx = {
+    project,
+    evm,
+    evaluation,
+    revisedBudget,
+    activeScenario: activeScenarioDetail,
+  };
 
-    const csv = rows.map(r => r.map(esc).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `EVM_Summary_${(project.name || project.id || 'Project').replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportCsv = () => exportEvmCsv(exportCtx);
+  const handleExportExcel = () => exportEvmExcel(exportCtx);
+  const handleExportPdf = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportEvmPdf(exportCtx);
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   // Progress bar ratios
@@ -313,14 +227,33 @@ export default function EvmView({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="self-start md:self-auto px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={exportingPdf}
+              className="px-3 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 border border-slate-900 dark:border-slate-100 rounded-lg hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-60 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              {exportingPdf ? 'Generating…' : 'Export PDF'}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
         </div>
 
         {/* Clean Single-Row Segmented Tabs */}
@@ -824,7 +757,7 @@ export default function EvmView({
         />
       )}
 
-      {/* TAB 4: FULL BREAKDOWN TABLE */}
+      {/* TAB 5: FULL BREAKDOWN TABLE */}
       {activeTab === 'breakdown' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2">

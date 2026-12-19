@@ -28,6 +28,7 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
     const cappingSum = (linear.capping || []).reduce((sum, s) => sum + (s.exec || 0), 0);
     const subbaseSum = (linear.subbase || []).reduce((sum, s) => sum + (s.exec || 0), 0);
     const basecourseSum = (linear.basecourse || []).reduce((sum, s) => sum + (s.exec || 0), 0);
+    const dbmSum = (linear.dbm || []).reduce((sum, s) => sum + (s.exec || 0), 0);
     const asphaltSum = (linear.asphalt || []).reduce((sum, s) => sum + (s.exec || 0), 0);
 
     return {
@@ -35,6 +36,7 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
       capping: { km: cappingSum, pct: (cappingSum / projectLength) * 100 },
       subbase: { km: subbaseSum, pct: (subbaseSum / projectLength) * 100 },
       basecourse: { km: basecourseSum, pct: (basecourseSum / projectLength) * 100 },
+      dbm: { km: dbmSum, pct: (dbmSum / projectLength) * 100 },
       asphalt: { km: asphaltSum, pct: (asphaltSum / projectLength) * 100 }
     };
   }, [linear, projectLength]);
@@ -59,14 +61,15 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
       cappingAct: findActByKeywords(['capping', 'embankment']),
       subbaseAct: findActByKeywords(['subbase', 'sub-base', 'e']),
       basecourseAct: findActByKeywords(['basecourse', 'base course', 'road base', 'f']),
+      dbmAct: findActByKeywords(['dbm', 'dense bituminous', 'macadam', 'binder course']),
       asphaltAct: findActByKeywords(['asphalt', 'paving', 'bituminous', 'surfacing', 'g'])
     };
   }, [activities]);
 
   // Stacking Gradient Check (Sequential Civil Engineering consistency check)
-  // Subgrade >= Capping >= Subbase >= Base Course >= Asphalt
+  // Subgrade >= Capping >= Subbase >= Base Course >= DBM >= Asphalt
   const stackingAudit = useMemo(() => {
-    const { subgrade, capping, subbase, basecourse, asphalt } = spatialProgress;
+    const { subgrade, capping, subbase, basecourse, dbm, asphalt } = spatialProgress;
     
     const reports: { layerName: string; condition: boolean; details: string }[] = [];
     let anomaliesCount = 0;
@@ -117,16 +120,38 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
     });
     if (!subbaseVsBasecourse) anomaliesCount++;
 
-    // Check 4: Base course vs Asphalt
-    const basecourseVsAsphalt = basecourse.pct >= asphalt.pct - 0.05;
-    reports.push({
-      layerName: 'Asphalt vs Base Course',
-      condition: basecourseVsAsphalt,
-      details: basecourseVsAsphalt
-        ? `Pass: Final Bituminous surfacing aligns nicely on top of prepared Base course tiers.`
-        : `Anomalous: Asphalt concrete poured on road segments lacking completed Base-Course support.`
-    });
-    if (!basecourseVsAsphalt) anomaliesCount++;
+    // Check 4: Base course vs DBM vs Asphalt
+    if (project.hasDbmLayer) {
+      const basecourseVsDbm = basecourse.pct >= dbm.pct - 0.05;
+      reports.push({
+        layerName: 'DBM vs Base Course',
+        condition: basecourseVsDbm,
+        details: basecourseVsDbm
+          ? `Pass: DBM binder coverage (${dbm.pct.toFixed(2)}%) sits within prepared Base-Course (${basecourse.pct.toFixed(2)}%).`
+          : `Anomalous: DBM (Dense Bituminous Macadam) reported on segments lacking completed Base-Course support.`
+      });
+      if (!basecourseVsDbm) anomaliesCount++;
+
+      const dbmVsAsphalt = dbm.pct >= asphalt.pct - 0.05;
+      reports.push({
+        layerName: 'Asphalt vs DBM',
+        condition: dbmVsAsphalt,
+        details: dbmVsAsphalt
+          ? `Pass: Final Asphalt concrete surfacing aligns on top of prepared DBM layer.`
+          : `Anomalous: Asphalt concrete poured on segments lacking completed DBM binder support.`
+      });
+      if (!dbmVsAsphalt) anomaliesCount++;
+    } else {
+      const basecourseVsAsphalt = basecourse.pct >= asphalt.pct - 0.05;
+      reports.push({
+        layerName: 'Asphalt vs Base Course',
+        condition: basecourseVsAsphalt,
+        details: basecourseVsAsphalt
+          ? `Pass: Final Bituminous surfacing aligns nicely on top of prepared Base course tiers.`
+          : `Anomalous: Asphalt concrete poured on road segments lacking completed Base-Course support.`
+      });
+      if (!basecourseVsAsphalt) anomaliesCount++;
+    }
 
     const continuityPercentage = Math.max(0, 100 - (anomaliesCount * 25));
 
@@ -217,6 +242,14 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
       progress: spatialProgress.basecourse,
       cpmAct: cpmStats.basecourseAct
     },
+    ...(project.hasDbmLayer ? [{
+      id: 'dbm',
+      label: 'DBM (Dense Bituminous Macadam)',
+      color: 'from-teal-800 to-teal-700',
+      textClr: 'text-teal-800 dark:text-teal-400',
+      progress: spatialProgress.dbm,
+      cpmAct: cpmStats.dbmAct
+    }] : []),
     {
       id: 'asphalt',
       label: 'Asphalt Concrete (AC)',
