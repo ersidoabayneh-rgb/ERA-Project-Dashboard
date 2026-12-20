@@ -34,6 +34,7 @@ import { WorkflowAuditLogEntry, Project, User } from '../types';
 interface SecurityAuditLogViewProps {
   auditLogs?: WorkflowAuditLogEntry[];
   projects?: Project[];
+  currentProject?: Project | null;
   currentUser?: User | null;
   onClearLogs?: () => void;
 }
@@ -41,6 +42,7 @@ interface SecurityAuditLogViewProps {
 export const SecurityAuditLogView = ({
   auditLogs = [],
   projects = [],
+  currentProject = null,
   currentUser,
   onClearLogs
 }: SecurityAuditLogViewProps) => {
@@ -52,19 +54,64 @@ export const SecurityAuditLogView = ({
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
-  // Derive unique actors from logs
+  // Scope strictly to the currently selected project when one is active,
+  // excluding legacy demo entries and unrelated global/other-project records.
+  const scopedLogs = useMemo(() => {
+    const cleaned = auditLogs.filter(
+      l =>
+        l &&
+        l.id !== 'log_init_submitted_1' &&
+        l.draftId !== 'draft_demo_submitted_1' &&
+        l.draftId !== 'global_risk_weights'
+    );
+
+    if (!currentProject?.id) {
+      return cleaned;
+    }
+
+    const forProject: WorkflowAuditLogEntry[] = cleaned
+      .filter(l => l.projectId === currentProject.id)
+      .map(l => ({
+        ...l,
+        projectName: currentProject.name,
+      }));
+
+    // Include real project history actions that aren't already represented in workflowAuditLogs
+    const loggedDraftIds = new Set(forProject.map(l => l.draftId).filter(Boolean));
+    const historyEntries: WorkflowAuditLogEntry[] = (currentProject.history || [])
+      .filter(h => h && h.id && !loggedDraftIds.has(h.id))
+      .map(h => ({
+        id: h.id,
+        timestamp: h.timestamp,
+        action: 'COMMITTED_TO_MAIN_DB' as const,
+        draftId: h.id,
+        projectId: currentProject.id,
+        projectName: currentProject.name,
+        section: h.section || 'General',
+        actor: h.user || 'Authorized User',
+        actorRole: h.role || 'user',
+        details: h.details || `Updated ${h.section || 'project record'}.`,
+      }));
+
+    return [...forProject, ...historyEntries];
+  }, [auditLogs, currentProject]);
+
+  // Derive unique actors from scoped logs
   const uniqueActors = useMemo(() => {
     const set = new Set<string>();
-    auditLogs.forEach(log => {
+    scopedLogs.forEach(log => {
       if (log.actor) set.add(log.actor);
     });
     return Array.from(set).sort();
-  }, [auditLogs]);
+  }, [scopedLogs]);
 
-  // Derive unique projects / contracts from logs and projects list
+  // Only expose the active project when scoped so other project names never appear
   const uniqueContracts = useMemo(() => {
+    if (currentProject?.id) {
+      return [{ id: currentProject.id, name: currentProject.name }];
+    }
     const map = new Map<string, string>();
-    auditLogs.forEach(log => {
+    scopedLogs.forEach(log => {
       if (log.projectId) {
         map.set(log.projectId, log.projectName || `Project #${log.projectId}`);
       }
@@ -75,7 +122,7 @@ export const SecurityAuditLogView = ({
       }
     });
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [auditLogs, projects]);
+  }, [scopedLogs, projects, currentProject]);
 
   // Filter and sort logs
   const filteredLogs = useMemo(() => {
@@ -84,7 +131,7 @@ export const SecurityAuditLogView = ({
     const oneWeek = 7 * oneDay;
     const oneMonth = 30 * oneDay;
 
-    return auditLogs.filter(log => {
+    return scopedLogs.filter(log => {
       // Search filter
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase();
@@ -121,14 +168,15 @@ export const SecurityAuditLogView = ({
         return false;
       }
 
-      // Contract filter
-      if (contractFilter !== 'ALL' && log.projectId !== contractFilter) {
+      // Contract filter (only applies when not locked to currentProject)
+      if (!currentProject?.id && contractFilter !== 'ALL' && log.projectId !== contractFilter) {
         return false;
       }
 
       // Time range filter
       if (timeRangeFilter !== 'ALL') {
         const logTime = new Date(log.timestamp).getTime();
+        if (isNaN(logTime)) return false;
         const diff = now - logTime;
         if (timeRangeFilter === 'TODAY' && diff > oneDay) return false;
         if (timeRangeFilter === 'WEEK' && diff > oneWeek) return false;
@@ -139,18 +187,20 @@ export const SecurityAuditLogView = ({
     }).sort((a, b) => {
       const timeA = new Date(a.timestamp).getTime();
       const timeB = new Date(b.timestamp).getTime();
-      return sortOrder === 'newest' ? timeB - timeA : timeA - timeB;
+      const safeA = isNaN(timeA) ? 0 : timeA;
+      const safeB = isNaN(timeB) ? 0 : timeB;
+      return sortOrder === 'newest' ? safeB - safeA : safeA - safeB;
     });
-  }, [auditLogs, searchTerm, actionFilter, actorFilter, contractFilter, timeRangeFilter, sortOrder]);
+  }, [scopedLogs, searchTerm, actionFilter, actorFilter, contractFilter, timeRangeFilter, sortOrder, currentProject]);
 
-  // Aggregate Metrics
+  // Aggregate Metrics (scoped to current project when active)
   const metrics = useMemo(() => {
     let approvals = 0;
     let submissions = 0;
     let rejections = 0;
     let securityEvents = 0;
 
-    auditLogs.forEach(l => {
+    scopedLogs.forEach(l => {
       if (l.action === 'APPROVED' || l.action === 'COMMITTED_TO_MAIN_DB') approvals++;
       else if (l.action === 'SUBMITTED_FOR_APPROVAL') submissions++;
       else if (l.action === 'REJECTED' || l.action === 'CHANGES_REQUESTED') rejections++;
@@ -158,13 +208,13 @@ export const SecurityAuditLogView = ({
     });
 
     return {
-      total: auditLogs.length,
+      total: scopedLogs.length,
       approvals,
       submissions,
       rejections,
       securityEvents
     };
-  }, [auditLogs]);
+  }, [scopedLogs]);
 
   // Format date and time
   const formatDateTime = (iso: string) => {
@@ -253,10 +303,7 @@ export const SecurityAuditLogView = ({
 
   // Export to CSV
   const handleExportCsv = () => {
-    if (filteredLogs.length === 0) {
-      alert('No audit logs available to export.');
-      return;
-    }
+    if (filteredLogs.length === 0) return;
 
     const headers = ['Log ID', 'Timestamp', 'Action Type', 'Actor', 'Actor Role', 'Project ID', 'Project / Contract Name', 'Section', 'Details', 'Comments'];
     const rows = filteredLogs.map(l => [
@@ -313,7 +360,8 @@ export const SecurityAuditLogView = ({
             <button
               type="button"
               onClick={handleExportCsv}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold rounded-xl transition flex items-center gap-2 cursor-pointer shadow-xs border border-slate-200 dark:border-slate-700"
+              disabled={filteredLogs.length === 0}
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-300 text-xs font-bold rounded-xl transition flex items-center gap-2 cursor-pointer shadow-xs border border-slate-200 dark:border-slate-700"
               title="Export filtered audit logs as CSV"
             >
               <Download className="w-4 h-4 text-slate-500" />
@@ -456,21 +504,30 @@ export const SecurityAuditLogView = ({
             </select>
           </div>
 
-          {/* Affected Contract Filter */}
+          {/* Affected Contract Filter (locked to active project when one is selected) */}
           <div>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              Affected Contract:
+              Active Project:
             </label>
-            <select
-              value={contractFilter}
-              onChange={(e) => setContractFilter(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-200 outline-none truncate"
-            >
-              <option value="ALL">All Affected Contracts ({uniqueContracts.length})</option>
-              {uniqueContracts.map(c => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+            {currentProject?.id ? (
+              <div
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-200 truncate"
+                title={currentProject.name}
+              >
+                {currentProject.name}
+              </div>
+            ) : (
+              <select
+                value={contractFilter}
+                onChange={(e) => setContractFilter(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-200 outline-none truncate"
+              >
+                <option value="ALL">All Affected Contracts ({uniqueContracts.length})</option>
+                {uniqueContracts.map(c => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            )}
           </div>
 
           {/* Time Range Filter */}
@@ -493,7 +550,7 @@ export const SecurityAuditLogView = ({
 
         {/* Filter stats bar */}
         <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
-          <span>Showing <strong className="text-slate-900 dark:text-white font-mono">{filteredLogs.length}</strong> of <strong className="text-slate-900 dark:text-white font-mono">{auditLogs.length}</strong> audit records</span>
+          <span>Showing <strong className="text-slate-900 dark:text-white font-mono">{filteredLogs.length}</strong> of <strong className="text-slate-900 dark:text-white font-mono">{scopedLogs.length}</strong> audit records</span>
           {(searchTerm || actionFilter !== 'ALL' || actorFilter !== 'ALL' || contractFilter !== 'ALL' || timeRangeFilter !== 'ALL') && (
             <button
               type="button"

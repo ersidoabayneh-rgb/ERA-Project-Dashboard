@@ -95,6 +95,7 @@ interface SettingsViewProps {
   onUpdatePdfReportConfig?: (config: PdfReportConfig) => void;
   auditLogs?: WorkflowAuditLogEntry[];
   projects?: Project[];
+  currentProject?: Project | null;
   onClearAuditLogs?: () => void;
   themeSettings?: ThemeSettings;
   onUpdateThemeSettings?: (settings: ThemeSettings) => void;
@@ -129,6 +130,7 @@ export default function SettingsView({
   onUpdatePdfReportConfig,
   auditLogs = [],
   projects = [],
+  currentProject = null,
   onClearAuditLogs,
   themeSettings = DEFAULT_THEME_SETTINGS,
   onUpdateThemeSettings,
@@ -144,6 +146,19 @@ export default function SettingsView({
   );
 
   const [activeSettingsTab, setActiveSettingsTab] = useState<'security_audit' | 'scoring' | 'evm_thresholds' | 'pdf' | 'appearance' | 'users' | 'tables' | 'all'>('security_audit');
+  const projectAuditCount = React.useMemo(() => {
+    const validLogs = auditLogs.filter(
+      l =>
+        l &&
+        l.id !== 'log_init_submitted_1' &&
+        l.draftId !== 'draft_demo_submitted_1' &&
+        l.draftId !== 'global_risk_weights' &&
+        (!currentProject?.id || l.projectId === currentProject.id)
+    );
+    const loggedHistoryIds = new Set(validLogs.map(l => l.draftId).filter(Boolean));
+    const extraHistory = (currentProject?.history || []).filter(h => h && !loggedHistoryIds.has(h.id)).length;
+    return validLogs.length + extraHistory;
+  }, [auditLogs, currentProject]);
   const [tcpiThresholdDraft, setTcpiThresholdDraft] = useState<number>(() => {
     if (typeof propsTcpiAlertThreshold === 'number' && !isNaN(propsTcpiAlertThreshold)) {
       return propsTcpiAlertThreshold;
@@ -342,11 +357,11 @@ export default function SettingsView({
         >
           <Shield className="w-4 h-4 text-amber-400" />
           <span>Security & Audit Log</span>
-          {auditLogs.length > 0 && (
+          {projectAuditCount > 0 && (
             <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
               activeSettingsTab === 'security_audit' ? 'bg-blue-800 text-white' : 'bg-slate-150 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
             }`}>
-              {auditLogs.length}
+              {projectAuditCount}
             </span>
           )}
         </button>
@@ -454,6 +469,7 @@ export default function SettingsView({
         <SecurityAuditLogView
           auditLogs={auditLogs}
           projects={projects}
+          currentProject={currentProject}
           currentUser={currentUser}
           onClearLogs={onClearAuditLogs}
         />

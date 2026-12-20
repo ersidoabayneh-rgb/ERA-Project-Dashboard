@@ -954,20 +954,7 @@ export default function App() {
     }
   ];
 
-  const initialSampleAuditLogs: WorkflowAuditLogEntry[] = [
-    {
-      id: 'log_init_submitted_1',
-      timestamp: new Date(Date.now() - 1800000).toISOString(),
-      action: 'SUBMITTED_FOR_APPROVAL',
-      draftId: 'draft_demo_submitted_1',
-      projectId: '1',
-      projectName: 'Modjo - Hawassa Expressway Section 2 (Lot 2: Tikur Wuha - Batu)',
-      section: 'Supervision Consultant Evaluation',
-      actor: 'editor',
-      actorRole: 'editor',
-      details: 'Editor Abebe Bikila submitted supervision consultant assessment and progress updates for approver review.'
-    }
-  ];
+  const initialSampleAuditLogs: WorkflowAuditLogEntry[] = [];
 
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>(() => {
     try {
@@ -1040,7 +1027,12 @@ export default function App() {
       const stored = localStorage.getItem('era_workflow_audit_logs_v1');
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (l: WorkflowAuditLogEntry) =>
+              l && l.id !== 'log_init_submitted_1' && l.draftId !== 'draft_demo_submitted_1'
+          );
+        }
       }
     } catch {}
     return initialSampleAuditLogs;
@@ -3929,9 +3921,11 @@ let isBatchSyncRunning = false;
         actorRole: currentUserObj.role,
         details: `${currentUserObj.fullName || currentUserObj.username} (${currentUserObj.role.toUpperCase().replace('_', ' ')}) modified isolated private draft for section '${draftSection}'. Live database remains untouched.`
       };
-      const nextAuditLogs = [logEntry, ...workflowAuditLogs];
-      setWorkflowAuditLogs(nextAuditLogs);
-      safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(nextAuditLogs));
+      setWorkflowAuditLogs(prev => {
+        const nextAuditLogs = [logEntry, ...prev].slice(0, 500);
+        safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(nextAuditLogs));
+        return nextAuditLogs;
+      });
 
       // No alert message as requested by the user
       return;
@@ -3944,6 +3938,26 @@ let isBatchSyncRunning = false;
     setCurrentProject(syncedUpdatedProject);
     setEditConsultant(syncedUpdatedProject.consultant || syncedUpdatedProject.supervisionConsultant?.firmName || '');
     safeSetItem('era_proj_v28', JSON.stringify(updatedProjects));
+
+    // Register the actual project action with timestamp in the audit log
+    const latestHist = updatedProject.history?.[0];
+    const committedLogEntry: WorkflowAuditLogEntry = {
+      id: `audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      action: 'COMMITTED_TO_MAIN_DB',
+      draftId: latestHist?.id || 'direct_update',
+      projectId: syncedUpdatedProject.id,
+      projectName: syncedUpdatedProject.name,
+      section: sectionName || activeTab || 'General',
+      actor: currentUserObj.username,
+      actorRole: currentUserObj.role,
+      details: latestHist?.details || `Updated ${sectionName || activeTab || 'project data'} on ${syncedUpdatedProject.name}.`
+    };
+    setWorkflowAuditLogs(prev => {
+      const next = [committedLogEntry, ...prev].slice(0, 500);
+      safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(next));
+      return next;
+    });
 
     // Sync current update to Cloud Databases in real-time
     safeSyncProject(syncedUpdatedProject).catch(err => {
@@ -6954,9 +6968,11 @@ let isBatchSyncRunning = false;
                         id: `audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                         timestamp: new Date().toISOString()
                       };
-                      const updated = [fullEntry, ...workflowAuditLogs];
-                      setWorkflowAuditLogs(updated);
-                      safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(updated));
+                      setWorkflowAuditLogs(prev => {
+                        const updated = [fullEntry, ...prev].slice(0, 500);
+                        safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(updated));
+                        return updated;
+                      });
                     }}
                     onNavigateToEdit={(projectId, sectionId) => {
                       if (projectId && projectId !== currentProjectId) {
@@ -7011,9 +7027,15 @@ let isBatchSyncRunning = false;
                   onUpdatePdfReportConfig={setPdfReportConfig}
                   auditLogs={workflowAuditLogs}
                   projects={projects}
+                  currentProject={currentProject}
                   onClearAuditLogs={() => {
-                    setWorkflowAuditLogs([]);
-                    safeSetItem('era_workflow_audit_logs_v1', JSON.stringify([]));
+                    setWorkflowAuditLogs(prev => {
+                      const remaining = currentProject?.id
+                        ? prev.filter(l => l.projectId !== currentProject.id)
+                        : [];
+                      safeSetItem('era_workflow_audit_logs_v1', JSON.stringify(remaining));
+                      return remaining;
+                    });
                   }}
                   themeSettings={themeSettings}
                   onUpdateThemeSettings={(updated) => {
