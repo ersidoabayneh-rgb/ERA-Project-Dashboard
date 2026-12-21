@@ -892,10 +892,10 @@ export function evaluateProjectEvm(
 }
 
 function formatShortEtb(value: number): string {
-  const abs = Math.abs(value);
+  if (!Number.isFinite(value)) return 'Br. 0';
   const sign = value < 0 ? '-' : '';
-  if (abs >= 1_000_000_000) return `${sign}Br. ${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${sign}Br. ${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}Br. ${(abs / 1_000).toFixed(0)}K`;
-  return `${sign}Br. ${abs.toFixed(0)}`;
+  const absRounded = Math.round(Math.abs(value));
+  return `${sign}Br. ${absRounded.toLocaleString('en-US', {
+    maximumFractionDigits: 0,
+  })}`;
 }

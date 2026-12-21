@@ -5094,13 +5094,14 @@ export default function GroupReportGenerator({
       ipc_claims: 125,
       score_rating: 126.89
     } : {
-      name: 115,
-      contract_details: 130,
-      schedule: 125,
-      evm: 92,
-      linear: 115,
-      bonds_risks: 96,
-      score_rating: 88.89
+      name: 116,
+      g1: 96,
+      g2: 78,
+      g3: 78,
+      g4: 78,
+      g5: 106,
+      g6: 118,
+      score_rating: 91.89
     };
 
     const colX = isConsultantAudit ? {
@@ -5112,12 +5113,13 @@ export default function GroupReportGenerator({
       score_rating: 40 + (colWidths as any).name + (colWidths as any).consultant_re + (colWidths as any).staffing + (colWidths as any).sla_turnaround + (colWidths as any).ipc_claims
     } : {
       name: 40,
-      contract_details: 40 + (colWidths as any).name,
-      schedule: 40 + (colWidths as any).name + (colWidths as any).contract_details,
-      evm: 40 + (colWidths as any).name + (colWidths as any).contract_details + (colWidths as any).schedule,
-      linear: 40 + (colWidths as any).name + (colWidths as any).contract_details + (colWidths as any).schedule + (colWidths as any).evm,
-      bonds_risks: 40 + (colWidths as any).name + (colWidths as any).contract_details + (colWidths as any).schedule + (colWidths as any).evm + (colWidths as any).linear,
-      score_rating: 40 + (colWidths as any).name + (colWidths as any).contract_details + (colWidths as any).schedule + (colWidths as any).evm + (colWidths as any).linear + (colWidths as any).bonds_risks
+      g1: 40 + (colWidths as any).name,
+      g2: 40 + (colWidths as any).name + (colWidths as any).g1,
+      g3: 40 + (colWidths as any).name + (colWidths as any).g1 + (colWidths as any).g2,
+      g4: 40 + (colWidths as any).name + (colWidths as any).g1 + (colWidths as any).g2 + (colWidths as any).g3,
+      g5: 40 + (colWidths as any).name + (colWidths as any).g1 + (colWidths as any).g2 + (colWidths as any).g3 + (colWidths as any).g4,
+      g6: 40 + (colWidths as any).name + (colWidths as any).g1 + (colWidths as any).g2 + (colWidths as any).g3 + (colWidths as any).g4 + (colWidths as any).g5,
+      score_rating: 40 + (colWidths as any).name + (colWidths as any).g1 + (colWidths as any).g2 + (colWidths as any).g3 + (colWidths as any).g4 + (colWidths as any).g5 + (colWidths as any).g6
     };
 
     const drawTableHeader = (y: number) => {
@@ -5166,47 +5168,43 @@ export default function GroupReportGenerator({
 
         return headerHeight;
       } else {
-        const headerNameLines = doc.splitTextToSize("PROJECT IDENTIFIER / TITLE", (colWidths as any).name - 12);
-        const headerContractDetailsLines = doc.splitTextToSize("CONTRACT DETAILS", (colWidths as any).contract_details - 12);
-        const headerScheduleLines = doc.splitTextToSize("PLAN VS ACC. & CTR MONTHLY", (colWidths as any).schedule - 12);
-        const headerEvmLines = doc.splitTextToSize("EVM INDICES (CPI / SPI)", (colWidths as any).evm - 12);
-        const headerLinearLines = doc.splitTextToSize("SPECIFIC PAVEMENT LAYERS (%)", (colWidths as any).linear - 12);
-        const headerBondsRisksLines = doc.splitTextToSize("GUARANTEES, QA & RFIS", (colWidths as any).bonds_risks - 12);
-        const headerScoreRatingLines = doc.splitTextToSize("WEIGHTED SCORE & GRADE", (colWidths as any).score_rating - 12);
+        const nw = normalizeContractorScoringWeights(contractorWeights);
+        doc.setFontSize(7.3);
+        const hName = doc.splitTextToSize("PROJECT NAME & CONTRACTOR", (colWidths as any).name - 8);
+        const hG1 = doc.splitTextToSize(`G1: LINEAR PROGRESS (${nw.scheduleProgress}%)`, (colWidths as any).g1 - 8);
+        const hG2 = doc.splitTextToSize(`G2: EVM CPI & SPI (${nw.evmPerformance}%)`, (colWidths as any).g2 - 8);
+        const hG3 = doc.splitTextToSize(`G3: RESOURCE MOB. (${nw.resourceRisk}%)`, (colWidths as any).g3 - 8);
+        const hG4 = doc.splitTextToSize(`G4: QA/QC KPI (${nw.qaQc}%)`, (colWidths as any).g4 - 8);
+        const hG5 = doc.splitTextToSize(`G5: PERF. OVERRUN (${nw.costTimeCompliance}%)`, (colWidths as any).g5 - 8);
+        const hG6 = doc.splitTextToSize(`G6: KPIs SUITE (${nw.kpisGovernance}%)`, (colWidths as any).g6 - 8);
+        const hScore = doc.splitTextToSize("TOTAL SCORE & GRADE", (colWidths as any).score_rating - 8);
 
-        const maxHeaderLines = Math.max(
-          headerNameLines.length,
-          headerContractDetailsLines.length,
-          headerScheduleLines.length,
-          headerEvmLines.length,
-          headerLinearLines.length,
-          headerBondsRisksLines.length,
-          headerScoreRatingLines.length
-        );
-        const headerHeight = maxHeaderLines * 11 + 10;
+        const maxHeaderLines = Math.max(hName.length, hG1.length, hG2.length, hG3.length, hG4.length, hG5.length, hG6.length, hScore.length);
+        const headerHeight = maxHeaderLines * 9.5 + 10;
 
         doc.setFillColor(30, 41, 59); // slate-800 professional navy header
         doc.rect(40, y, pageWidth - 80, headerHeight, 'F');
 
         doc.setFont('times', 'bold');
-        doc.setFontSize(8.5);
+        doc.setFontSize(7.3);
         doc.setTextColor(255, 255, 255);
 
         const drawCellLines = (lines: string[], x: number) => {
-          let lineY = y + 12;
+          let lineY = y + 11;
           lines.forEach(line => {
-            doc.text(line, x + 6, lineY);
-            lineY += 10;
+            doc.text(line, x + 4, lineY);
+            lineY += 9.5;
           });
         };
 
-        drawCellLines(headerNameLines, (colX as any).name);
-        drawCellLines(headerContractDetailsLines, (colX as any).contract_details);
-        drawCellLines(headerScheduleLines, (colX as any).schedule);
-        drawCellLines(headerEvmLines, (colX as any).evm);
-        drawCellLines(headerLinearLines, (colX as any).linear);
-        drawCellLines(headerBondsRisksLines, (colX as any).bonds_risks);
-        drawCellLines(headerScoreRatingLines, (colX as any).score_rating);
+        drawCellLines(hName, (colX as any).name);
+        drawCellLines(hG1, (colX as any).g1);
+        drawCellLines(hG2, (colX as any).g2);
+        drawCellLines(hG3, (colX as any).g3);
+        drawCellLines(hG4, (colX as any).g4);
+        drawCellLines(hG5, (colX as any).g5);
+        drawCellLines(hG6, (colX as any).g6);
+        drawCellLines(hScore, (colX as any).score_rating);
 
         return headerHeight;
       }
@@ -5333,101 +5331,133 @@ export default function GroupReportGenerator({
         return;
       }
 
-      // 1.5 Contract Details Lines
+      // Contractor Matrix Row: Project & Contract Details + All 6 Group Criteria Scores (with previous metrics) + Total Score
+      const sp = audit.specialistAudit;
+      const g1 = sp?.groups[0];
+      const g2 = sp?.groups[1];
+      const g3 = sp?.groups[2];
+      const g4 = sp?.groups[3];
+      const g5 = sp?.groups[4];
+      const g6 = sp?.groups[5];
+      const ctrMo = audit.contractorMonthlyComp;
+      const LH = 9.2;
+      const fSize = 7.1;
+
+      const scoreColor = (pct: number): [number, number, number] =>
+        pct >= 85 ? [22, 163, 74] : pct >= 65 ? [180, 83, 9] : [185, 28, 28];
+
+      // Col 1: Project Name & Contractor Name (+ Contract Details)
+      doc.setFont('times', 'bold');
+      doc.setFontSize(8.2);
+      const nameLines = doc.splitTextToSize(`Project: ${combinedTitle}`, (colWidths as any).name - 8);
+      doc.setFont('times', 'bold');
+      doc.setFontSize(fSize);
+      const contractorLines = doc.splitTextToSize(`Contractor: ${p.contractor || 'N/A'}`, (colWidths as any).name - 8);
       doc.setFont('times', 'normal');
-      doc.setFontSize(10.5);
-      const contractDetailsW = (colWidths.contract_details ?? 120) - 12;
-      const contractorLines = doc.splitTextToSize(`Contractor: ${p.contractor || 'N/A'}`, contractDetailsW);
-      const commencedLines = doc.splitTextToSize(`Commenced: ${p.startDate || 'N/A'}`, contractDetailsW);
-      const origCostLines = doc.splitTextToSize(`Orig. Cost: ${formatAccounting(p.origAmount || 0, 'Br.')} M`, contractDetailsW);
-      const cDetailsLines = [
-        ...contractorLines,
-        ...commencedLines,
-        ...origCostLines
+      const cDetLines = [
+        ...doc.splitTextToSize(`Start: ${p.startDate || 'N/A'}`, (colWidths as any).name - 8),
+        ...doc.splitTextToSize(`Orig: ${formatAccounting(p.origAmount || 0, 'Br.')} M`, (colWidths as any).name - 8)
       ];
 
-      // 2. Schedule (Original Plan vs Accomplished + Contractor Monthly Plan Score) Lines
-      const ctrMo = audit.contractorMonthlyComp;
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      const scheduleW = (colWidths.schedule ?? 120) - 10;
-      const sLine1 = doc.splitTextToSize(`Orig. Plan: ${audit.plannedProgressPct.toFixed(1)}%`, scheduleW);
-      const sLine2 = doc.splitTextToSize(`Cum. Acc: ${(p.physicalProgress || 0).toFixed(1)}%`, scheduleW);
-      const sLine3 = doc.splitTextToSize(`Cum. Var: ${audit.progressVariancePct >= 0 ? '+' : ''}${audit.progressVariancePct.toFixed(1)}%`, scheduleW);
-      const sLine4 = doc.splitTextToSize(
-        ctrMo
-          ? `Ctr Mo (${ctrMo.monthLabel}): ${ctrMo.actualAccomplishment.toFixed(2)} / ${ctrMo.contractorPlan.toFixed(2)} ${ctrMo.unit}`
-          : `Ctr Mo: N/A`,
-        scheduleW
-      );
-      const sLine5 = doc.splitTextToSize(
-        ctrMo
-          ? `Ctr Mo Score: ${ctrMo.contractorScorePct.toFixed(1)}% (${ctrMo.weightedPointsEarned.toFixed(2)}/${ctrMo.weightedPointsMax.toFixed(2)} pts)`
-          : `Ctr Mo Score: N/A`,
-        scheduleW
-      );
-      const sLine6 = doc.splitTextToSize(`Status: ${audit.scheduleStatusText}`, scheduleW);
+      // Col 2: G1 Linear Progress (Plan vs Acc, Ctr Monthly, Pavement Layers %, Score)
+      const g1W = (colWidths as any).g1 - 8;
+      const layerCompact = [
+        `SG ${Math.round(audit.sgRatio)}%`,
+        audit.hasCappingLayer ? `Cap ${Math.round(audit.capRatio)}%` : null,
+        `SB ${Math.round(audit.sbRatio)}%`,
+        `BC ${Math.round(audit.bcRatio)}%`,
+        audit.hasDbmLayer ? `DBM ${Math.round(audit.dbmRatio)}%` : null,
+        `AC ${Math.round(audit.acRatio)}%`
+      ].filter(Boolean).join(', ');
+      const g1Lines = [
+        ...doc.splitTextToSize(`Plan: ${audit.plannedProgressPct.toFixed(1)}% | Acc: ${(p.physicalProgress || 0).toFixed(1)}%`, g1W),
+        ...doc.splitTextToSize(`Var: ${audit.progressVariancePct >= 0 ? '+' : ''}${audit.progressVariancePct.toFixed(1)}% (${audit.scheduleStatusText})`, g1W),
+        ...doc.splitTextToSize(ctrMo ? `Mo(${ctrMo.monthLabel}): ${ctrMo.actualAccomplishment.toFixed(1)}/${ctrMo.contractorPlan.toFixed(1)} ${ctrMo.unit} (${ctrMo.contractorScorePct.toFixed(0)}%)` : 'Mo: N/A', g1W),
+        ...doc.splitTextToSize(layerCompact, g1W)
+      ];
+      const g1ScoreStr = g1 ? `Score: ${g1.earnedPoints.toFixed(2)}/${g1.maxWeight.toFixed(0)} (${g1.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
-      // 3. EVM Lines
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10.5);
-      const evmW = (colWidths.evm ?? 88) - 10;
-      const evmLine1 = doc.splitTextToSize(`CPI Index: ${audit.CPI.toFixed(3)}`, evmW);
-      const evmLine2 = doc.splitTextToSize(`SPI Index: ${audit.SPI.toFixed(3)}`, evmW);
-      const evmLine3 = doc.splitTextToSize(audit.CPI >= 1.0 ? 'Under Budget' : 'Overspending', evmW);
-      const evmLine4 = doc.splitTextToSize(audit.SPI >= 1.0 ? 'Ahead Sched.' : 'Behind Sched.', evmW);
+      // Col 3: G2 EVM (CPI, SPI, CSI, Score)
+      const g2W = (colWidths as any).g2 - 8;
+      const csiVal = Math.max(0, audit.CPI * audit.SPI);
+      const g2Lines = [
+        ...doc.splitTextToSize(`CPI: ${audit.CPI.toFixed(3)} (${audit.CPI >= 1.0 ? 'OK' : 'Over'})`, g2W),
+        ...doc.splitTextToSize(`SPI: ${audit.SPI.toFixed(3)} (${audit.SPI >= 1.0 ? 'OK' : 'Lag'})`, g2W),
+        ...doc.splitTextToSize(`CSI: ${csiVal.toFixed(3)}`, g2W)
+      ];
+      const g2ScoreStr = g2 ? `Score: ${g2.earnedPoints.toFixed(2)}/${g2.maxWeight.toFixed(0)} (${g2.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
-      // 4. Specific Pavement Layers Lines (Completion % only on Part I summary matrix)
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      const linearW = (colWidths.linear ?? 115) - 10;
-      const linLine1 = doc.splitTextToSize(`Subgrade: ${Math.round(audit.sgRatio)}%`, linearW);
-      const linLine2 = doc.splitTextToSize(
-        audit.hasCappingLayer
-          ? `Capping: ${Math.round(audit.capRatio)}%`
-          : `Capping: N/A`,
-        linearW
-      );
-      const linLine3 = doc.splitTextToSize(`Subbase: ${Math.round(audit.sbRatio)}%`, linearW);
-      const linLine4 = doc.splitTextToSize(`Basecourse: ${Math.round(audit.bcRatio)}%`, linearW);
-      const linLineDbm = audit.hasDbmLayer
-        ? doc.splitTextToSize(`DBM: ${Math.round(audit.dbmRatio)}%`, linearW)
-        : [];
-      const linLine5 = doc.splitTextToSize(`Asphalt: ${Math.round(audit.acRatio)}%`, linearW);
+      // Col 4: G3 Resource Mobilization
+      const g3W = (colWidths as any).g3 - 8;
+      const g3Eq = g3?.subCriteria?.[0];
+      const g3Pers = g3?.subCriteria?.[1];
+      const g3Mat = g3?.subCriteria?.[2];
+      const g3Lines = [
+        ...doc.splitTextToSize(`Fleet: ${g3Eq ? `${g3Eq.scorePct.toFixed(0)}%` : `${audit.resourceScorePct}%`}`, g3W),
+        ...doc.splitTextToSize(`Staff: ${g3Pers ? `${g3Pers.scorePct.toFixed(0)}%` : 'N/A'}`, g3W),
+        ...doc.splitTextToSize(`Mat/Prod: ${g3Mat ? `${g3Mat.scorePct.toFixed(0)}%` : 'N/A'}`, g3W),
+        ...doc.splitTextToSize(`Mob: ${audit.resourceScorePct}% Site`, g3W)
+      ];
+      const g3ScoreStr = g3 ? `Score: ${g3.earnedPoints.toFixed(2)}/${g3.maxWeight.toFixed(0)} (${g3.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
-      // 5. Guarantees, QA, RFIs & Mobilization Lines
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      const bondsRisksW = (colWidths.bonds_risks ?? 90) - 10;
-      const grLine1 = doc.splitTextToSize(`Guarantees: ${audit.totalBonds - audit.expiredBondsCount}/${audit.totalBonds} Valid`, bondsRisksW);
-      const grLine2 = doc.splitTextToSize(`Risks: ${audit.activeRisksCount} (${audit.criticalRisksCount} Crit.)`, bondsRisksW);
-      const grLine3 = doc.splitTextToSize(`RFIs: ${audit.approvedRfiCount}/${audit.totalRfiCount} (${audit.rfiScorePct}%)`, bondsRisksW);
-      const grLine4 = doc.splitTextToSize(`Materials: ${audit.approvedMatCount}/${audit.totalMatCount} (${audit.materialScorePct}%)`, bondsRisksW);
-      const grLine5 = doc.splitTextToSize(`Quality/WIR: ${audit.wirScorePct}% Pass`, bondsRisksW);
-      const grLine6 = doc.splitTextToSize(`Mobil.: ${audit.resourceScorePct}% Site`, bondsRisksW);
+      // Col 5: G4 QA/QC (KPI Page G5 + WIR + RFIs)
+      const g4W = (colWidths as any).g4 - 8;
+      const g4Sys = g4?.subCriteria?.[0];
+      const g4Ncr = g4?.subCriteria?.[1];
+      const g4Mat = g4?.subCriteria?.[2];
+      const g4Lines = [
+        ...doc.splitTextToSize(`Sys/Test: ${g4Sys ? `${g4Sys.scorePct.toFixed(0)}%` : 'N/A'}`, g4W),
+        ...doc.splitTextToSize(`NCR: ${g4Ncr ? `${g4Ncr.scorePct.toFixed(0)}%` : 'N/A'}`, g4W),
+        ...doc.splitTextToSize(`Mat/Proc: ${g4Mat ? `${g4Mat.scorePct.toFixed(0)}%` : 'N/A'}`, g4W),
+        ...doc.splitTextToSize(`WIR: ${audit.wirScorePct}% | RFI: ${audit.rfiScorePct}%`, g4W)
+      ];
+      const g4ScoreStr = g4 ? `Score: ${g4.earnedPoints.toFixed(2)}/${g4.maxWeight.toFixed(0)} (${g4.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
-      // 6. Compliance Score, Weightage Points & Grade Lines
-      doc.setFont('times', 'bold');
-      doc.setFontSize(11);
-      const scoreLine = doc.splitTextToSize(`Score: ${audit.complianceScore}%`, colWidths.score_rating - 10);
-      const wtPointsLine = doc.splitTextToSize(`Wt: ${audit.totalEarnedPoints.toFixed(2)}/${audit.totalWeightsSum.toFixed(0)} pts`, colWidths.score_rating - 10);
-      const gradeLine = doc.splitTextToSize(`Grade ${audit.ratingCode}`, colWidths.score_rating - 10);
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      const classLine = doc.splitTextToSize(audit.ratingClass, colWidths.score_rating - 10);
+      // Col 6: G5 Performance Overrun Criteria (Time, Cost, Progress vs Elapsed)
+      const g5W = (colWidths as any).g5 - 8;
+      const g5Time = g5?.subCriteria?.[0];
+      const g5Cost = g5?.subCriteria?.[1];
+      const g5Elap = g5?.subCriteria?.[2];
+      const g5Lines = [
+        ...doc.splitTextToSize(`Time: ${g5Time ? `${g5Time.evidenceMetrics?.[0]?.value ?? ''} (${g5Time.scorePct.toFixed(0)}%)` : 'N/A'}`, g5W),
+        ...doc.splitTextToSize(`Cost: ${g5Cost ? `${g5Cost.evidenceMetrics?.[0]?.value ?? ''} (${g5Cost.scorePct.toFixed(0)}%)` : 'N/A'}`, g5W),
+        ...doc.splitTextToSize(`Prog/Elap: ${g5Elap ? `${g5Elap.scorePct.toFixed(1)}%` : 'N/A'}`, g5W)
+      ];
+      const g5ScoreStr = g5 ? `Score: ${g5.earnedPoints.toFixed(2)}/${g5.maxWeight.toFixed(0)} (${g5.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
-      // Pre-calculate heights matching exact rendering font sizes
-      const nameHeight = titleLines.length * 15 + 14;
-      const cDetailsHeight = cDetailsLines.length * 13.5 + 14;
-      const scheduleHeight = (sLine1.length + sLine2.length + sLine3.length + sLine4.length + sLine5.length + sLine6.length) * 12.5 + 14;
-      const evmHeight = (evmLine1.length + evmLine2.length + evmLine3.length + evmLine4.length) * 13.5 + 14;
-      const linearHeight = (linLine1.length + linLine2.length + linLine3.length + linLine4.length + linLineDbm.length + linLine5.length) * 12.5 + 14;
-      const bondsHeight = (grLine1.length + grLine2.length + grLine3.length + grLine4.length + grLine5.length + grLine6.length) * 12.5 + 14;
-      const scoreHeight = (scoreLine.length + wtPointsLine.length + gradeLine.length + classLine.length) * 13.5 + 14;
+      // Col 7: G6 Key Performance Indicators (6 requested items + Bonds count)
+      const g6W = (colWidths as any).g6 - 8;
+      const g6Adv = g6?.subCriteria?.[0];
+      const g6Des = g6?.subCriteria?.[1];
+      const g6Sub = g6?.subCriteria?.[2];
+      const g6Bnd = g6?.subCriteria?.[3];
+      const g6Fac = g6?.subCriteria?.[4];
+      const g6Eohs = g6?.subCriteria?.[5];
+      const g6Lines = [
+        ...doc.splitTextToSize(`Adv.Rec: ${g6Adv ? `${g6Adv.scorePct.toFixed(0)}%` : 'N/A'} | Design: ${g6Des ? `${g6Des.scorePct.toFixed(0)}%` : 'N/A'}`, g6W),
+        ...doc.splitTextToSize(`Subcon: ${g6Sub ? `${g6Sub.scorePct.toFixed(0)}%` : 'N/A'} | Fac.: ${g6Fac ? `${g6Fac.scorePct.toFixed(0)}%` : 'N/A'}`, g6W),
+        ...doc.splitTextToSize(`Bonds: ${audit.totalBonds - audit.expiredBondsCount}/${audit.totalBonds} (${g6Bnd ? `${g6Bnd.scorePct.toFixed(0)}%` : 'N/A'})`, g6W),
+        ...doc.splitTextToSize(`EOHS(G9): ${g6Eohs ? `${g6Eohs.scorePct.toFixed(0)}%` : 'N/A'} | Risks: ${audit.criticalRisksCount}C`, g6W)
+      ];
+      const g6ScoreStr = g6 ? `Score: ${g6.earnedPoints.toFixed(2)}/${g6.maxWeight.toFixed(0)} (${g6.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
-      const rowHeight = Math.max(nameHeight, cDetailsHeight, scheduleHeight, evmHeight, linearHeight, bondsHeight, scoreHeight, 76);
+      // Col 8: Total Weighted Score & Grade
+      const scW = (colWidths as any).score_rating - 8;
+      const totalScoreLine = doc.splitTextToSize(`Score: ${audit.complianceScore}%`, scW);
+      const gradeLine = doc.splitTextToSize(`Grade ${audit.ratingCode}`, scW);
+      const classLine = doc.splitTextToSize(audit.ratingClass, scW);
 
-      // Prevent overflow, add new page with header
+      const hCol1 = nameLines.length * 10.2 + contractorLines.length * LH + cDetLines.length * LH + 12;
+      const hCol2 = g1Lines.length * LH + 20;
+      const hCol3 = g2Lines.length * LH + 20;
+      const hCol4 = g3Lines.length * LH + 20;
+      const hCol5 = g4Lines.length * LH + 20;
+      const hCol6 = g5Lines.length * LH + 20;
+      const hCol7 = g6Lines.length * LH + 20;
+      const hCol8 = (totalScoreLine.length + gradeLine.length + classLine.length) * 10.2 + 12;
+
+      const rowHeight = Math.max(hCol1, hCol2, hCol3, hCol4, hCol5, hCol6, hCol7, hCol8, 60);
+
       if (curY + rowHeight > pageHeight - 55) {
         doc.addPage();
         pageCount++;
@@ -5437,215 +5467,81 @@ export default function GroupReportGenerator({
         curY += headerH;
       }
 
-      // Zebra striping background
-      if (idx % 2 === 0) {
+      const hasCriticalBreach = audit.expiredBondsCount > 0 || (sp?.groups || []).some(gr => gr.subCriteria.some(sc => sc.scorePct === 0 || sc.deductionJustification.includes('BREACH')));
+      if (hasCriticalBreach) {
+        doc.setFillColor(254, 246, 246);
+      } else if (idx % 2 === 0) {
         doc.setFillColor(248, 250, 252);
       } else {
         doc.setFillColor(255, 255, 255);
       }
       doc.rect(40, curY, pageWidth - 80, rowHeight, 'F');
-      
-      // Cells outer border
-      doc.setDrawColor(203, 213, 225); // slate-300
-      doc.setLineWidth(1);
+
+      // Outer border & vertical separators
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.75);
       doc.rect(40, curY, pageWidth - 80, rowHeight, 'S');
+      [(colX as any).g1, (colX as any).g2, (colX as any).g3, (colX as any).g4, (colX as any).g5, (colX as any).g6, (colX as any).score_rating].forEach((vx: number) => {
+        doc.line(vx, curY, vx, curY + rowHeight);
+      });
 
-      // Grid vertical separators
-      doc.line(colX.contract_details, curY, colX.contract_details, curY + rowHeight);
-      doc.line(colX.schedule, curY, colX.schedule, curY + rowHeight);
-      doc.line(colX.evm, curY, colX.evm, curY + rowHeight);
-      doc.line(colX.linear, curY, colX.linear, curY + rowHeight);
-      doc.line(colX.bonds_risks, curY, colX.bonds_risks, curY + rowHeight);
-      doc.line(colX.score_rating, curY, colX.score_rating, curY + rowHeight);
-
-      // 1. Render Project Identifier & Title
+      // Render Col 1: Project Name, Contractor Name & Contract Details
+      let y1 = curY + 11;
       doc.setFont('times', 'bold');
-      doc.setFontSize(12);
+      doc.setFontSize(8.2);
       doc.setTextColor(15, 23, 42);
-      let yOffsetN = curY + 17;
-      titleLines.forEach((line: string) => {
-        doc.text(line, colX.name + 5, yOffsetN);
-        yOffsetN += 15;
-      });
-
-      // 1.5 Render Contract Details
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10.5);
-      doc.setTextColor(71, 85, 105);
-      let yOffsetC = curY + 16;
-      cDetailsLines.forEach((line: string) => {
-        doc.text(line, colX.contract_details + 5, yOffsetC);
-        yOffsetC += 13.5;
-      });
-
-      // 2. Render Schedule Audit & Contractor Monthly Plan Score
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      doc.setTextColor(71, 85, 105);
-      let yOffsetS = curY + 15;
-
-      sLine1.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
-      sLine2.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
-      
-      if (audit.scheduleStatus === 'Critical') {
-        doc.setFont('times', 'bold');
-        doc.setTextColor(220, 38, 38);
-      } else if (audit.scheduleStatus === 'Warning') {
-        doc.setFont('times', 'bold');
-        doc.setTextColor(217, 119, 6);
-      } else {
-        doc.setFont('times', 'bold');
-        doc.setTextColor(22, 163, 74);
-      }
-      sLine3.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
-
-      doc.setFont('times', 'normal');
+      nameLines.forEach((l: string) => { doc.text(l, (colX as any).name + 4, y1); y1 += 10.2; });
+      doc.setFont('times', 'bold');
+      doc.setFontSize(fSize);
       doc.setTextColor(30, 58, 138);
-      sLine4.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
-
-      doc.setFont('times', 'bold');
-      if (ctrMo && ctrMo.contractorScorePct >= 85) doc.setTextColor(22, 163, 74);
-      else if (ctrMo && ctrMo.contractorScorePct >= 65) doc.setTextColor(217, 119, 6);
-      else doc.setTextColor(220, 38, 38);
-      sLine5.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
-
+      contractorLines.forEach((l: string) => { doc.text(l, (colX as any).name + 4, y1); y1 += LH; });
       doc.setFont('times', 'normal');
+      doc.setFontSize(fSize);
       doc.setTextColor(71, 85, 105);
-      sLine6.forEach((line: string) => { doc.text(line, colX.schedule + 5, yOffsetS); yOffsetS += 12.5; });
+      cDetLines.forEach((l: string) => { doc.text(l, (colX as any).name + 4, y1); y1 += LH; });
 
-      // 3. Render EVM Indices
-      let yOffsetE = curY + 16;
-      doc.setFont('times', 'bold');
-      doc.setFontSize(10.5);
-      doc.setTextColor(15, 23, 42);
-      evmLine1.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
-      evmLine2.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
-
-      doc.setFont('times', 'normal');
-      doc.setTextColor(audit.CPI >= 1.0 ? 22 : 220, audit.CPI >= 1.0 ? 163 : 38, audit.CPI >= 1.0 ? 74 : 38);
-      evmLine3.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
-
-      doc.setTextColor(audit.SPI >= 1.0 ? 22 : 220, audit.SPI >= 1.0 ? 163 : 38, audit.SPI >= 1.0 ? 74 : 38);
-      evmLine4.forEach((line: string) => { doc.text(line, colX.evm + 5, yOffsetE); yOffsetE += 13.5; });
-
-      // 4. Render Linear Progress (completion % only)
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      doc.setTextColor(51, 65, 85);
-      let yOffsetL = curY + 15;
-      linLine1.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
-      linLine2.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
-      linLine3.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
-      linLine4.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
-      linLineDbm.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
-      linLine5.forEach((line: string) => { doc.text(line, colX.linear + 5, yOffsetL); yOffsetL += 12.5; });
-
-      // 5. Render Guarantees, QA, RFIs & Mobilization
-      let yOffsetB = curY + 15;
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      doc.setTextColor(71, 85, 105);
-      grLine1.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
-
-      if (audit.expiredBondsCount > 0) {
-        doc.setFont('times', 'bold');
-        doc.setTextColor(220, 38, 38);
-      } else {
+      // Helper to render Group Columns G1–G6 with pinned score footer line
+      const drawGroupCell = (x: number, w: number, detailLines: string[], scoreText: string, pct: number) => {
+        let yy = curY + 11;
         doc.setFont('times', 'normal');
-        doc.setTextColor(22, 163, 74);
-      }
-      grLine2.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
+        doc.setFontSize(fSize);
+        doc.setTextColor(51, 65, 85);
+        detailLines.forEach((l: string) => { doc.text(l, x + 4, yy); yy += LH; });
 
-      doc.setFont('times', 'normal');
-      doc.setTextColor(71, 85, 105);
-      grLine3.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
-      grLine4.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
-      grLine5.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
-      grLine6.forEach((line: string) => { doc.text(line, colX.bonds_risks + 5, yOffsetB); yOffsetB += 12.5; });
+        // Bottom score bar inside cell
+        const barY = curY + rowHeight - 13;
+        doc.setFillColor(241, 245, 249);
+        doc.rect(x + 1, barY - 2, w - 2, 14, 'F');
+        doc.setFont('times', 'bold');
+        doc.setFontSize(6.9);
+        const [r, gCol, b] = scoreColor(pct);
+        doc.setTextColor(r, gCol, b);
+        doc.text(scoreText, x + 4, barY + 7.5);
+      };
 
-      // 6. Render Compliance Score, Weightage Points & Grade
-      let yOffsetSc = curY + 16;
+      drawGroupCell((colX as any).g1, (colWidths as any).g1, g1Lines, g1ScoreStr, g1?.scorePct ?? 0);
+      drawGroupCell((colX as any).g2, (colWidths as any).g2, g2Lines, g2ScoreStr, g2?.scorePct ?? 0);
+      drawGroupCell((colX as any).g3, (colWidths as any).g3, g3Lines, g3ScoreStr, g3?.scorePct ?? 0);
+      drawGroupCell((colX as any).g4, (colWidths as any).g4, g4Lines, g4ScoreStr, g4?.scorePct ?? 0);
+      drawGroupCell((colX as any).g5, (colWidths as any).g5, g5Lines, g5ScoreStr, g5?.scorePct ?? 0);
+      drawGroupCell((colX as any).g6, (colWidths as any).g6, g6Lines, g6ScoreStr, g6?.scorePct ?? 0);
+
+      // Render Col 8: Total Score & Grade
+      let ySc = curY + 12;
       doc.setFont('times', 'bold');
-      doc.setFontSize(11);
+      doc.setFontSize(8.8);
       doc.setTextColor(15, 23, 42);
-      scoreLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
-
-      doc.setTextColor(30, 58, 138);
-      wtPointsLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
-
-      if (audit.complianceScore >= 85) {
-        doc.setTextColor(22, 163, 74);
-      } else if (audit.complianceScore >= 70) {
-        doc.setTextColor(13, 148, 136);
-      } else if (audit.complianceScore >= 50) {
-        doc.setTextColor(217, 119, 6);
-      } else {
-        doc.setTextColor(220, 38, 38);
-      }
-      gradeLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
-
+      totalScoreLine.forEach((l: string) => { doc.text(l, (colX as any).score_rating + 4, ySc); ySc += 11; });
+      doc.setFontSize(7.6);
+      const [gr, gg, gb] = scoreColor(audit.complianceScore);
+      doc.setTextColor(gr, gg, gb);
+      gradeLine.forEach((l: string) => { doc.text(l, (colX as any).score_rating + 4, ySc); ySc += 10; });
       doc.setFont('times', 'normal');
-      doc.setFontSize(10);
+      doc.setFontSize(6.8);
       doc.setTextColor(100, 116, 139);
-      classLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
+      classLine.forEach((l: string) => { doc.text(l, (colX as any).score_rating + 4, ySc); ySc += 8.8; });
 
       curY += rowHeight;
-
-      // Exact 6-Group Criteria Score & Breach Deduction Strip directly beneath each Contractor project row
-      if (audit.specialistAudit) {
-        const sp = audit.specialistAudit;
-        const g1 = sp.groups[0];
-        const g2 = sp.groups[1];
-        const g3 = sp.groups[2];
-        const g4 = sp.groups[3];
-        const g5 = sp.groups[4];
-        const g6 = sp.groups[5];
-        const g5SubSummary = (g5?.subCriteria || [])
-          .map((sc) => `${sc.id === 'G5-1' ? 'Time' : sc.id === 'G5-2' ? 'Cost' : 'Prog/Elap'} ${sc.earnedPoints.toFixed(1)}/${sc.maxPoints.toFixed(1)} (${sc.scorePct.toFixed(0)}%)`)
-          .join(' • ');
-        const g6SubSummary = (g6?.subCriteria || [])
-          .map((sc) => {
-            const shortName =
-              sc.id === 'G6-1' ? 'Adv.Rec' :
-              sc.id === 'G6-2' ? 'Design' :
-              sc.id === 'G6-3' ? 'Subcon' :
-              sc.id === 'G6-4' ? 'Bonds/Ins' :
-              sc.id === 'G6-5' ? 'Eng.Fac' : 'EOHS';
-            return `${shortName} ${sc.scorePct.toFixed(0)}%`;
-          })
-          .join(' • ');
-        const lineA = `CRITERIA SCORES:  G1 Linear ${g1?.earnedPoints.toFixed(1) ?? 0}/${g1?.maxWeight.toFixed(0) ?? 0} (${g1?.scorePct.toFixed(0) ?? 0}%)  |  G2 EVM ${g2?.earnedPoints.toFixed(1) ?? 0}/${g2?.maxWeight.toFixed(0) ?? 0} (${g2?.scorePct.toFixed(0) ?? 0}%)  |  G3 Resource ${g3?.earnedPoints.toFixed(1) ?? 0}/${g3?.maxWeight.toFixed(0) ?? 0} (${g3?.scorePct.toFixed(0) ?? 0}%)  |  G4 QA/QC ${g4?.earnedPoints.toFixed(1) ?? 0}/${g4?.maxWeight.toFixed(0) ?? 0} (${g4?.scorePct.toFixed(0) ?? 0}%)  |  G5 Overruns ${g5?.earnedPoints.toFixed(1) ?? 0}/${g5?.maxWeight.toFixed(0) ?? 0} (${g5?.scorePct.toFixed(0) ?? 0}%)  |  G6 KPIs ${g6?.earnedPoints.toFixed(1) ?? 0}/${g6?.maxWeight.toFixed(0) ?? 0} (${g6?.scorePct.toFixed(0) ?? 0}%)`;
-        const lineB = `G5 Overruns [${g5SubSummary}]   |   G6 KPIs [${g6SubSummary}]   |   TOTAL BREACH/DEFICIT DEDUCTIONS: -${sp.finalScore.totalDeductions.toFixed(2)} pts`;
-        const stripLinesA = doc.splitTextToSize(lineA, pageWidth - 92);
-        const stripLinesB = doc.splitTextToSize(lineB, pageWidth - 92);
-        const stripH = (stripLinesA.length + stripLinesB.length) * 8.5 + 8;
-
-        if (curY + stripH > pageHeight - 55) {
-          doc.addPage();
-          pageCount++;
-          curY = 60;
-          drawHeaderFooter();
-          const headerH = drawTableHeader(curY);
-          curY += headerH;
-        }
-
-        const hasCriticalBreach = audit.expiredBondsCount > 0 || (sp.groups || []).some(gr => gr.subCriteria.some(sc => sc.scorePct === 0 || sc.deductionJustification.startsWith('BREACH')));
-        doc.setFillColor(hasCriticalBreach ? 254 : 238, hasCriticalBreach ? 242 : 242, hasCriticalBreach ? 242 : 255);
-        doc.rect(40, curY, pageWidth - 80, stripH, 'F');
-        doc.setDrawColor(hasCriticalBreach ? 252 : 199, hasCriticalBreach ? 165 : 210, hasCriticalBreach ? 165 : 254);
-        doc.rect(40, curY, pageWidth - 80, stripH, 'S');
-
-        let sy = curY + 9.5;
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.5);
-        doc.setTextColor(15, 23, 42);
-        stripLinesA.forEach((l: string) => { doc.text(l, 46, sy); sy += 8.5; });
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(hasCriticalBreach ? 153 : 51, hasCriticalBreach ? 27 : 65, hasCriticalBreach ? 27 : 85);
-        stripLinesB.forEach((l: string) => { doc.text(l, 46, sy); sy += 8.5; });
-
-        curY += stripH;
-      }
     });
     }
 

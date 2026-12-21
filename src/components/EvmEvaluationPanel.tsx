@@ -41,12 +41,12 @@ function toneText(tone: EvalTone): string {
 }
 
 function formatShortBr(value: number): string {
-  const abs = Math.abs(value);
+  if (!Number.isFinite(value)) return 'Br. 0';
   const sign = value < 0 ? '-' : '';
-  if (abs >= 1_000_000_000) return `${sign}Br. ${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${sign}Br. ${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}Br. ${(abs / 1_000).toFixed(0)}K`;
-  return `${sign}Br. ${abs.toFixed(0)}`;
+  const absRounded = Math.round(Math.abs(value));
+  return `${sign}Br. ${absRounded.toLocaleString('en-US', {
+    maximumFractionDigits: 0,
+  })}`;
 }
 
 export default function EvmEvaluationPanel({
@@ -517,7 +517,7 @@ export default function EvmEvaluationPanel({
                   <div className="font-medium text-slate-800 dark:text-slate-200">{row.label}</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">{row.sub}</div>
                 </div>
-                <span className={`font-mono font-bold whitespace-nowrap ${row.tone || 'text-slate-900 dark:text-white'}`}>
+                <span className={`font-mono font-bold text-right ${row.tone || 'text-slate-900 dark:text-white'}`}>
                   {row.val}
                 </span>
               </div>

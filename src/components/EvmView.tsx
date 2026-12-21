@@ -46,12 +46,11 @@ const SCENARIO_SHORT_LABELS: Record<EacScenarioId, string> = {
 
 function formatShortBr(value: number): string {
   if (!Number.isFinite(value)) return 'Br. 0';
-  const abs = Math.abs(value);
   const sign = value < 0 ? '-' : '';
-  if (abs >= 1_000_000_000) return `${sign}Br. ${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${sign}Br. ${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}Br. ${(abs / 1_000).toFixed(0)}K`;
-  return `${sign}Br. ${abs.toFixed(0)}`;
+  const absRounded = Math.round(Math.abs(value));
+  return `${sign}Br. ${absRounded.toLocaleString('en-US', {
+    maximumFractionDigits: 0,
+  })}`;
 }
 
 function getIndexTone(v: number) {
@@ -338,7 +337,7 @@ export default function EvmView({
 
             <div className="p-4 sm:p-5">
               <div className="text-xs text-slate-500 dark:text-slate-400">Forecast Final (EAC)</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+              <div className="text-lg xl:text-xl leading-tight font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 break-words">
                 {formatShortBr(EAC)}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 truncate">
@@ -349,7 +348,7 @@ export default function EvmView({
             <div className="p-4 sm:p-5">
               <div className="text-xs text-slate-500 dark:text-slate-400">Variance at Finish (VAC)</div>
               <div
-                className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                className={`text-lg xl:text-xl leading-tight font-bold font-mono tabular-nums mt-1.5 break-words ${
                   VAC >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                 }`}
               >
@@ -396,11 +395,11 @@ export default function EvmView({
                       tickLine={false}
                     />
                     <YAxis
-                      tickFormatter={(val: number) => formatShortBr(val).replace('Br. ', '')}
-                      tick={{ fill: '#64748b', fontSize: 11 }}
+                      tickFormatter={(val: number) => Math.round(val).toLocaleString('en-US')}
+                      tick={{ fill: '#64748b', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
-                      width={62}
+                      width={108}
                     />
                     <Tooltip
                       formatter={(val: unknown, _name: unknown, props: { payload?: { fullLabel?: string } }) => [
@@ -465,7 +464,7 @@ export default function EvmView({
                       title={`Planned: ${plannedPct.toFixed(1)}%`}
                     />
                   </div>
-                  <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     <span>vs. {formatShortBr(PV)} planned</span>
                     <span className={SV >= 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-700 dark:text-rose-400 font-semibold'}>
                       {SV >= 0 ? '+' : ''}{formatShortBr(SV)} SV
@@ -474,7 +473,7 @@ export default function EvmView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="flex items-baseline justify-between text-xs">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
                     <span className="font-medium text-slate-700 dark:text-slate-200">Spent (AC)</span>
                     <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                       {formatShortBr(AC)}
@@ -486,7 +485,7 @@ export default function EvmView({
                       style={{ width: `${Math.min(100, spendRatio * 100)}%` }}
                     />
                   </div>
-                  <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     <span>{spendCeiling > 0 ? ((AC / spendCeiling) * 100).toFixed(1) : '0.0'}% of {isOriginalBudgetExhausted ? '120% cap' : 'BAC'}</span>
                     <span className={CV >= 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-700 dark:text-rose-400 font-semibold'}>
                       {CV >= 0 ? '+' : ''}{formatShortBr(CV)} CV
@@ -495,7 +494,7 @@ export default function EvmView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="flex items-baseline justify-between text-xs">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
                     <span className="font-medium text-slate-700 dark:text-slate-200">Remaining Cost (ETC)</span>
                     <span className="font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-400">
                       {formatShortBr(ETC)}
@@ -509,7 +508,7 @@ export default function EvmView({
                       style={{ width: `${Math.min(100, forecastRatio * 100)}%` }}
                     />
                   </div>
-                  <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     <span>Original Budget: {formatShortBr(BAC)}</span>
                     <span>Revised: {formatShortBr(revisedBudget)}</span>
                   </div>
