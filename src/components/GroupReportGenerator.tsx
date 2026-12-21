@@ -73,7 +73,7 @@ import {
   setStoredEfyYear, 
   subscribeEfyYearChange 
 } from '../lib/dateUtils';
-import { Project, User, formatAccounting, isProjectClosed, ContractorScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, CONTRACTOR_AUDIT_GROUP_META, normalizeContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONSULTANT_SCORING_WEIGHTS, CustomScoringCriterion, SupervisionConsultantInfo, ProgressPlan, ProgressPlanHistoryItem, ConsultantInvoice } from '../types';
+import { Project, User, formatAccounting, isProjectClosed, ContractorScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, CONTRACTOR_AUDIT_GROUP_META, normalizeContractorScoringWeights, DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS, normalizeContractorGroup3SubWeights, ConsultantScoringWeights, DEFAULT_CONSULTANT_SCORING_WEIGHTS, CONSULTANT_AUDIT_GROUP_META, normalizeConsultantScoringWeights, CustomScoringCriterion, SupervisionConsultantInfo, ProgressPlan, ProgressPlanHistoryItem, ConsultantInvoice } from '../types';
 import { getProgressHealth, getHealthBadgeClass } from '../lib/healthUtils';
 import { sortProgressPlanHistoryDescending } from './DashboardView';
 import { getCanonicalProgressPlanMonthKey, parseProgressPlanMonthRank } from '../lib/monthlySync';
@@ -104,7 +104,7 @@ import {
 } from '../data/consultantEvaluationMatrix';
 import { ColumnResizer } from './ColumnResizer';
 import { ThemeSettings } from '../types';
-import { evaluateContractorProjectAudit } from '../lib/contractorEvaluationEngine';
+import { evaluateContractorProjectAudit, computeTieredOverrunScorePct } from '../lib/contractorEvaluationEngine';
 import SpecialistContractorAuditPanel from './SpecialistContractorAuditPanel';
 
 const getLengthClass = (text: string) => {
@@ -496,6 +496,19 @@ export default function GroupReportGenerator({
   const [isInstitutesModalOpen, setIsInstitutesModalOpen] = useState(false);
   const [institutesModalTab, setInstitutesModalTab] = useState<'institutes' | 'guaranties'>('guaranties');
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
+  const [isAuditPdfModalOpen, setIsAuditPdfModalOpen] = useState(false);
+  const [auditPdfSections, setAuditPdfSections] = useState({
+    kpiSummary: true,
+    methodology: true,
+    summaryMatrix: true,
+    consultantDossier: true,
+    dossierExecutiveSummary: true,
+    dossierMonthlyPlan: true,
+    dossierLinearLayers: true,
+    dossierCriteriaBreakdown: true,
+    dossierActionPlan: true,
+    signatureBlock: true
+  });
 
   useEffect(() => {
     if (!isAuthorizedAuditAdmin && auditPerspective !== 'contractor') {
@@ -1401,16 +1414,12 @@ export default function GroupReportGenerator({
     try {
       const saved = localStorage.getItem('era_consultant_scoring_weights');
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (typeof parsed.sla === 'number' && typeof parsed.staff === 'number' &&
-            typeof parsed.ipc === 'number' && typeof parsed.claims === 'number' && typeof parsed.quality === 'number') {
-          return parsed;
-        }
+        return normalizeConsultantScoringWeights(JSON.parse(saved));
       }
     } catch (e) {
       console.warn('Failed to parse consultant weights', e);
     }
-    return DEFAULT_CONSULTANT_SCORING_WEIGHTS;
+    return normalizeConsultantScoringWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS);
   });
 
   const [isEditingWeightsModalOpen, setIsEditingWeightsModalOpen] = useState(false);
@@ -1432,8 +1441,9 @@ export default function GroupReportGenerator({
             safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(normalized));
           }
           if (data && data.consultantWeights) {
-            setConsultantWeights(data.consultantWeights);
-            safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(data.consultantWeights));
+            const normalizedCons = normalizeConsultantScoringWeights(data.consultantWeights);
+            setConsultantWeights(normalizedCons);
+            safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(normalizedCons));
           }
         }
       }, (err) => {
@@ -1732,9 +1742,9 @@ export default function GroupReportGenerator({
     const wFidic = Number(normalizedWeights.costTimeCompliance ?? 20);
     const wPm = Number(normalizedWeights.scheduleProgress ?? 20);
     const wEvm = Number(normalizedWeights.evmPerformance ?? 15);
-    const wKpi = Number(normalizedWeights.kpisGovernance ?? 10);
+    const wKpi = Number(normalizedWeights.kpisGovernance ?? 15);
     const wLinear = Number(normalizedWeights.scheduleProgress ?? 20);
-    const wRfi = Number(normalizedWeights.qaQc ?? 20);
+    const wRfi = Number(normalizedWeights.qaQc ?? 15);
     const wResourceMobilization = Number(normalizedWeights.resourceRisk ?? 15);
 
     // Dimension 1: FIDIC Contract Compliance (Bonds, Securities & Risk Register Obligations)
@@ -2512,9 +2522,131 @@ export default function GroupReportGenerator({
     // The Submittal Log SLA score is the evaluation score of the Submittal log & operational SLA turnaround (0-100%)
     const slaScore = fiveDimEval.slaTurnaroundScore;
 
+    // Consultant FIDIC Clauses Evaluation
+    const clauses: Array<{ id: string; title: string; score: number; rating: 'Compliant' | 'Minor Deficiency' | 'Critical Breach'; details: string }> = [
+      {
+        id: 'Cl_3_1',
+        title: isDB ? 'FIDIC YB Cl. 3.1 / 3.2: Engineer’s Duties, Authority & Delegation' : 'FIDIC RB Cl. 3.1 / 3.2: Engineer’s Authority & Delegation',
+        score: staffingScore >= 16 ? 95 : staffingScore >= 12 ? 75 : 45,
+        rating: staffingScore >= 16 ? 'Compliant' : staffingScore >= 12 ? 'Minor Deficiency' : 'Critical Breach',
+        details: `${residentEngineer ? `Resident Engineer (${residentEngineer}) actively delegated on site.` : 'Resident Engineer delegation missing or informal.'} Key expert mobilization rate: ${mobilizationRatePct}%.`
+      },
+      {
+        id: 'Cl_3_7',
+        title: isDB ? 'FIDIC YB Cl. 3.7: Agreement & Determinations (Claims & EOT)' : 'FIDIC RB Cl. 3.7 / 3.5: Consultations & Determinations',
+        score: contractAdminScoreVal >= 16 ? 92 : contractAdminScoreVal >= 12 ? 70 : 40,
+        rating: contractAdminScoreVal >= 16 ? 'Compliant' : contractAdminScoreVal >= 12 ? 'Minor Deficiency' : 'Critical Breach',
+        details: `Assessment diligence on contractor claims & EOT notices. Active claim disputes: ${activeClaimsCount}. Status: ${eotAnalysisStatus}.`
+      },
+      {
+        id: 'Cl_5_2',
+        title: isDB ? 'FIDIC YB Cl. 5.1/5.2: Review of Contractor’s Documents & Design' : 'FIDIC RB Cl. 5.1: Review of Contractor Submittals & Shop Drawings',
+        score: slaComplianceRatePct >= 85 ? 96 : slaComplianceRatePct >= 70 ? 75 : 50,
+        rating: slaComplianceRatePct >= 85 ? 'Compliant' : slaComplianceRatePct >= 70 ? 'Minor Deficiency' : 'Critical Breach',
+        details: `Submittal SLA turnaround rate: ${slaComplianceRatePct}% on-time. Avg RFI response: ${avgRfiDays} days (target: ${targetOverrides['RFI'] || 7}d). Overdue count: ${overdueSubmittalsCount}.`
+      },
+      {
+        id: 'Cl_14_6',
+        title: 'FIDIC Cl. 14.6: Interim Payment Certificate (IPC) Timeliness & Audit',
+        score: ipcScore >= 18 ? 95 : ipcScore >= 12 ? 70 : 45,
+        rating: ipcScore >= 18 ? 'Compliant' : ipcScore >= 12 ? 'Minor Deficiency' : 'Critical Breach',
+        details: `IPC certification score: ${ipcScore}/20 pts. Matured claims (>56d): ${maturedIpcCount}. Verification status: ${ipcStatusText}.`
+      },
+      {
+        id: 'Cl_7_3',
+        title: 'FIDIC Cl. 7.3 / 7.4: Quality Assurance, Testing & Inspection Hold Points',
+        score: qualityScoreVal >= 13 ? 94 : qualityScoreVal >= 10 ? 75 : 50,
+        rating: qualityScoreVal >= 13 ? 'Compliant' : qualityScoreVal >= 10 ? 'Minor Deficiency' : 'Critical Breach',
+        details: `Works Inspection Requests (WIR) turnaround: ${avgWirDays} days (target: 2d). Material approval turnaround: ${avgMaterialDays} days.`
+      }
+    ];
+
+    // Explicit Overrun, Elapsed Time & FIDIC Compliance Parameters (aligned with Contractor model)
+    const nwCons = normalizeConsultantScoringWeights(consultantWeights);
+    const consEvm = calculateProjectEvm(p);
+    const consOrigAmtEtb = Number(p.origAmount || 0) * 1_000_000;
+    const consRevAmtEtb = Number(p.revisedContractAmountEtb || 0) > 0
+      ? Number(p.revisedContractAmountEtb)
+      : (consOrigAmtEtb > 0 ? consOrigAmtEtb : consEvm.BAC);
+    const consActualPa = (p.ipcTracker || []).reduce(
+      (sum, ipc) => sum + (Number((ipc as any).priceAdjustmentEtb || (ipc as any).priceAdjustment) || 0),
+      0
+    );
+    const consNetBaseAc = Math.max(0, (consEvm.AC || 0) - consActualPa);
+    const consCostOverrunVsEvPct = consEvm.EV > 0 && consNetBaseAc > consEvm.EV
+      ? ((consNetBaseAc - consEvm.EV) / consEvm.EV) * 100
+      : 0;
+    const consCostExcessRevPct = consRevAmtEtb > 0 && consNetBaseAc > consRevAmtEtb
+      ? ((consNetBaseAc - consRevAmtEtb) / consRevAmtEtb) * 100
+      : 0;
+    const costOverrunPct = Number(Math.max(0, consCostOverrunVsEvPct, consCostExcessRevPct).toFixed(2));
+    const costOverrunScorePct = Number(computeTieredOverrunScorePct(costOverrunPct).toFixed(1));
+
+    const consElapsedDays = audit.elapsedDays || 0;
+    const consTotalDays = audit.totalDays || 0;
+    const consOrigDays = p.origDays || consTotalDays || 0;
+    const elapsedTimePct = Number((audit.timeElapsedPct || 0).toFixed(1));
+    const consProgressVal = audit.progressVal || 0;
+    const consElapsedPastRevPct = consTotalDays > 0 && consElapsedDays > consTotalDays
+      ? ((consElapsedDays - consTotalDays) / (consOrigDays || consTotalDays)) * 100
+      : 0;
+    const consExpectedPlanPct = consEvm.revisedPlannedPct || consEvm.originalPlannedPct || audit.plannedProgressPct || 0;
+    const consPlanLagPct = consProgressVal >= 99.5
+      ? 0
+      : Math.max(0, consExpectedPlanPct - consProgressVal);
+    const timeOverrunPct = Number(Math.max(consElapsedPastRevPct, consPlanLagPct).toFixed(2));
+    const timeOverrunScorePct = Number(computeTieredOverrunScorePct(timeOverrunPct).toFixed(1));
+
+    const elapsedPaceRatioPct = Number((
+      consProgressVal >= 99.5
+        ? 100
+        : (elapsedTimePct > 0 ? Math.min(100, Math.max(0, (consProgressVal / elapsedTimePct) * 100)) : 100)
+    ).toFixed(1));
+
+    const clausesAvgPct = clauses.length > 0
+      ? clauses.reduce((sum, c) => sum + c.score, 0) / clauses.length
+      : 100;
+    const fidicComplianceScore = Number(
+      Math.min(100, Math.max(0, (fiveDimEval.fiveDimScore * 0.60) + (clausesAvgPct * 0.40))).toFixed(1)
+    );
+
+    const slaScorePct = Math.min(100, Math.max(0, slaScore));
+    const staffScorePct = Math.min(100, Math.max(0, (staffingScore / 20) * 100));
+    const ipcScorePct = Math.min(100, Math.max(0, (ipcScore / 20) * 100));
+    const claimsScorePct = Math.min(100, Math.max(0, (contractAdminScore / 20) * 100));
+    const qualityScorePct = Math.min(100, Math.max(0, (qualitySupervisionScore / 15) * 100));
+
+    const consCustomItems = (nwCons.customCriteria || []).filter(c => (Number(c.weight) || 0) > 0);
+    const consCustomWt = consCustomItems.reduce((sum, c) => sum + (Number(c.weight) || 0), 0);
+    const consTotalWt =
+      nwCons.sla +
+      nwCons.staff +
+      nwCons.ipc +
+      nwCons.claims +
+      nwCons.quality +
+      nwCons.costOverrun +
+      nwCons.timeOverrun +
+      nwCons.elapsedTime +
+      nwCons.fidicCompliance +
+      consCustomWt;
+
     const scRecord = sc as any;
-    // Total Weighted Score (0 to 100) — Composite score from 50% 5-Dim Matrix + 50% SLA turnaround score
-    let totalWeightedScore = fiveDimEval.overallScore;
+    let totalWeightedScore = consTotalWt > 0
+      ? Number((
+          (
+            (slaScorePct * nwCons.sla) +
+            (staffScorePct * nwCons.staff) +
+            (ipcScorePct * nwCons.ipc) +
+            (claimsScorePct * nwCons.claims) +
+            (qualityScorePct * nwCons.quality) +
+            (costOverrunScorePct * nwCons.costOverrun) +
+            (timeOverrunScorePct * nwCons.timeOverrun) +
+            (elapsedPaceRatioPct * nwCons.elapsedTime) +
+            (fidicComplianceScore * nwCons.fidicCompliance) +
+            (100 * consCustomWt)
+          ) / consTotalWt
+        ).toFixed(1))
+      : fiveDimEval.overallScore;
 
     if (isHistorical && selectedHist?.evaluationScore) {
       totalWeightedScore = selectedHist.evaluationScore;
@@ -2560,45 +2692,6 @@ export default function GroupReportGenerator({
       badgeBgColor = 'bg-rose-50 border-rose-200 dark:bg-rose-950/40 dark:border-rose-800';
       hexColor = '#dc2626';
     }
-
-    // Consultant FIDIC Clauses Evaluation
-    const clauses: Array<{ id: string; title: string; score: number; rating: 'Compliant' | 'Minor Deficiency' | 'Critical Breach'; details: string }> = [
-      {
-        id: 'Cl_3_1',
-        title: isDB ? 'FIDIC YB Cl. 3.1 / 3.2: Engineer’s Duties, Authority & Delegation' : 'FIDIC RB Cl. 3.1 / 3.2: Engineer’s Authority & Delegation',
-        score: staffingScore >= 16 ? 95 : staffingScore >= 12 ? 75 : 45,
-        rating: staffingScore >= 16 ? 'Compliant' : staffingScore >= 12 ? 'Minor Deficiency' : 'Critical Breach',
-        details: `${residentEngineer ? `Resident Engineer (${residentEngineer}) actively delegated on site.` : 'Resident Engineer delegation missing or informal.'} Key expert mobilization rate: ${mobilizationRatePct}%.`
-      },
-      {
-        id: 'Cl_3_7',
-        title: isDB ? 'FIDIC YB Cl. 3.7: Agreement & Determinations (Claims & EOT)' : 'FIDIC RB Cl. 3.7 / 3.5: Consultations & Determinations',
-        score: contractAdminScoreVal >= 16 ? 92 : contractAdminScoreVal >= 12 ? 70 : 40,
-        rating: contractAdminScoreVal >= 16 ? 'Compliant' : contractAdminScoreVal >= 12 ? 'Minor Deficiency' : 'Critical Breach',
-        details: `Assessment diligence on contractor claims & EOT notices. Active claim disputes: ${activeClaimsCount}. Status: ${eotAnalysisStatus}.`
-      },
-      {
-        id: 'Cl_5_2',
-        title: isDB ? 'FIDIC YB Cl. 5.1/5.2: Review of Contractor’s Documents & Design' : 'FIDIC RB Cl. 5.1: Review of Contractor Submittals & Shop Drawings',
-        score: slaComplianceRatePct >= 85 ? 96 : slaComplianceRatePct >= 70 ? 75 : 50,
-        rating: slaComplianceRatePct >= 85 ? 'Compliant' : slaComplianceRatePct >= 70 ? 'Minor Deficiency' : 'Critical Breach',
-        details: `Submittal SLA turnaround rate: ${slaComplianceRatePct}% on-time. Avg RFI response: ${avgRfiDays} days (target: ${targetOverrides['RFI'] || 7}d). Overdue count: ${overdueSubmittalsCount}.`
-      },
-      {
-        id: 'Cl_14_6',
-        title: 'FIDIC Cl. 14.6: Interim Payment Certificate (IPC) Timeliness & Audit',
-        score: ipcScore >= 18 ? 95 : ipcScore >= 12 ? 70 : 45,
-        rating: ipcScore >= 18 ? 'Compliant' : ipcScore >= 12 ? 'Minor Deficiency' : 'Critical Breach',
-        details: `IPC certification score: ${ipcScore}/20 pts. Matured claims (>56d): ${maturedIpcCount}. Verification status: ${ipcStatusText}.`
-      },
-      {
-        id: 'Cl_7_3',
-        title: 'FIDIC Cl. 7.3 / 7.4: Quality Assurance, Testing & Inspection Hold Points',
-        score: qualityScoreVal >= 13 ? 94 : qualityScoreVal >= 10 ? 75 : 50,
-        rating: qualityScoreVal >= 13 ? 'Compliant' : qualityScoreVal >= 10 ? 'Minor Deficiency' : 'Critical Breach',
-        details: `Works Inspection Requests (WIR) turnaround: ${avgWirDays} days (target: 2d). Material approval turnaround: ${avgMaterialDays} days.`
-      }
-    ];
 
     return {
       consultantFirm,
@@ -2647,6 +2740,14 @@ export default function GroupReportGenerator({
       contractAdminScore,
       // Quality
       qualitySupervisionScore,
+      // Overrun, Elapsed Time & FIDIC Oversight
+      costOverrunPct,
+      costOverrunScorePct,
+      timeOverrunPct,
+      timeOverrunScorePct,
+      elapsedTimePct,
+      elapsedPaceRatioPct,
+      fidicComplianceScore,
       // Weighted Scores
       slaScore,
       staffingScore,
@@ -3312,7 +3413,7 @@ export default function GroupReportGenerator({
       cohort: consultantCohortFilter,
       cohortCount: totalCount
     };
-  }, [rawGroupProjects, consultantCohortFilter, reportMode, groupType, auditPerspective]);
+  }, [rawGroupProjects, consultantCohortFilter, reportMode, groupType, auditPerspective, consultantWeights, contractorWeights]);
 
   // Search filter and sorting
   const processedProjects = useMemo(() => {
@@ -4678,7 +4779,8 @@ export default function GroupReportGenerator({
   };
 
   // Export beautiful Project Compliance & Performance Audit Report (PDF)
-  const handleExportAuditPDF = () => {
+  const handleExportAuditPDF = (sectionsOverride?: typeof auditPdfSections) => {
+    const pdfSections = sectionsOverride || auditPdfSections;
     const doc = new jsPDF('l', 'pt', 'a4'); // Landscape A4 (841.89 pt x 595.28 pt)
     
     // Redirect helvetica to times for Times New Roman font support
@@ -4691,8 +4793,9 @@ export default function GroupReportGenerator({
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
     const isConsultantAudit = groupType === 'consultant' || auditPerspective === 'consultant';
+    const hasPartIContent = Boolean(pdfSections.kpiSummary || pdfSections.methodology || pdfSections.summaryMatrix);
     
-    let curY = 115;
+    let curY = 110;
     let pageCount = 1;
 
     const drawHeaderFooter = () => {
@@ -4794,9 +4897,10 @@ export default function GroupReportGenerator({
 
     // Top Compliance KPI Summary Blocks
     const cardWidth = (pageWidth - 80 - 30) / 4; 
-    const cardY = 110;
+    const cardY = curY;
     const cardHeight = 52;
 
+    if (pdfSections.kpiSummary) {
     if (isConsultantAudit) {
       // Consultant KPI Card 1: Audited Projects Count
       doc.setFillColor(238, 242, 255); // soft indigo
@@ -4926,8 +5030,10 @@ export default function GroupReportGenerator({
     }
 
     curY = cardY + cardHeight + 20;
+    }
 
     // Render Compliance Rating Weightage Explanation Box
+    if (pdfSections.methodology) {
     doc.setFillColor(248, 250, 252);
     doc.rect(40, curY, pageWidth - 80, 28, 'F');
     doc.setDrawColor(203, 213, 225);
@@ -4948,25 +5054,29 @@ export default function GroupReportGenerator({
     doc.setFontSize(6.5);
     doc.setTextColor(71, 85, 105);
     if (isConsultantAudit) {
+      const nc = normalizeConsultantScoringWeights(consultantWeights);
       doc.text(
-        "• Submittal SLA & RFI Turnaround (50%): Operational Turnaround vs Contract SLA Targets   • 5-Dimension Technical Audit (50%): 105 FIDIC/ERA Evaluation Criteria", 48, curY + 18
+        `• SLA (${nc.sla}%) • Staff (${nc.staff}%) • IPC (${nc.ipc}%) • Claims (${nc.claims}%) • Quality/WIR (${nc.quality}%) • Cost Overrun (${nc.costOverrun}%) • Time Overrun (${nc.timeOverrun}%) • Elapsed Time (${nc.elapsedTime}%) • FIDIC (${nc.fidicCompliance}%)`, 48, curY + 18
       );
       doc.text(
-        "• Combined Overall Score: 50% SLA + 50% Technical Audit   • Rating Scale: Grade A (90-100%) | Grade B (75-89%) | Grade C (60-74%) | Grade D (50-59%) | Grade Failed (<50%)", 48, curY + 24
+        "• Cost/Time overruns exclude VAT, statutory PA, approved VOs & EOT; FIDIC blends 5-Dim Matrix (60%) + Cl. 3/5/7/14/20 checks (40%)   • Scale: A(90-100%) | B(75-89%) | C(60-74%) | D(50-59%) | Failed(<50%)", 48, curY + 24
       );
     } else {
       const nw = normalizeContractorScoringWeights(contractorWeights);
+      const g3s = normalizeContractorGroup3SubWeights(nw.group3SubWeights);
       doc.text(
-        `• Group 1: Schedule & Progress (${nw.scheduleProgress}%) — Plan vs Actual, Amendments & Look-Ahead   • Group 2: Earned Value Management (${nw.evmPerformance}%) — SPI/SV, CPI/CV & EAC   • Group 3: Cost/Time Overruns & Compliance (${nw.costTimeCompliance}%)`, 48, curY + 18
+        `• G1 Linear Progress (${nw.scheduleProgress}%) • G2 EVM: CPI/SPI (${nw.evmPerformance}%) • G3 Resource Mob. (${nw.resourceRisk}%) • G4 QA/QC KPI (${nw.qaQc}%)`, 48, curY + 18
       );
       doc.text(
-        `• Group 4: Resource Mobilization & Risk (${nw.resourceRisk}%) — Risk <50% full marks   • Group 5: QA/QC (${nw.qaQc}%) — Specs, ITP, Zero Critical NCRs   • Group 6: KPIs & Governance (${nw.kpisGovernance}%)   • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)`, 48, curY + 24
+        `• G5 Perf. Overrun (${nw.costTimeCompliance}%: Time ${g3s.timeOverrun}% / Cost ${g3s.costOverrun}% / Elapsed ${g3s.elapsedTime}%) • G6 KPIs (${nw.kpisGovernance}%)   • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)`, 48, curY + 24
       );
     }
 
     curY += 38;
+    }
 
     // Detailed Projects Grid title
+    if (pdfSections.summaryMatrix) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(30, 41, 59);
@@ -5479,15 +5589,19 @@ export default function GroupReportGenerator({
 
       curY += rowHeight;
     });
+    }
 
     // =========================================================================
     // PART II: SUPERVISION CONSULTANT COMPREHENSIVE EVALUATION CRITERIA AUDIT MATRIX
     // =========================================================================
     if (isConsultantAudit) {
-      doc.addPage();
-      pageCount++;
-      curY = 60;
-      drawHeaderFooter();
+      if (pdfSections.consultantDossier) {
+      if (hasPartIContent) {
+        doc.addPage();
+        pageCount++;
+        curY = 60;
+        drawHeaderFooter();
+      }
 
       // Section 2 Title Banner
       doc.setFillColor(30, 23, 42); // slate-900 / navy
@@ -5807,19 +5921,32 @@ export default function GroupReportGenerator({
         });
         curY += recH + 12;
       });
+      }
     } else {
       // =========================================================================
       // PART II: PROJECT CONTROLS & CONTRACT ADMINISTRATION SPECIALIST DOSSIER
       // =========================================================================
+      const includeAnyContractorDossier =
+        pdfSections.dossierExecutiveSummary ||
+        pdfSections.dossierMonthlyPlan ||
+        pdfSections.dossierLinearLayers ||
+        pdfSections.dossierCriteriaBreakdown ||
+        pdfSections.dossierActionPlan;
+
+      if (includeAnyContractorDossier) {
+      let wrotePartIIPage = false;
       processedProjects.forEach((p) => {
         const audit = getAuditMetrics(p);
         const spec = audit.specialistAudit;
         if (!spec) return;
 
-        doc.addPage();
-        pageCount++;
-        curY = 60;
-        drawHeaderFooter();
+        if (hasPartIContent || wrotePartIIPage) {
+          doc.addPage();
+          pageCount++;
+          curY = 60;
+          drawHeaderFooter();
+        }
+        wrotePartIIPage = true;
 
         // Project Banner
         doc.setFillColor(30, 23, 42);
@@ -5835,6 +5962,7 @@ export default function GroupReportGenerator({
         curY += 30;
 
         // 1. Executive Summary Box
+        if (pdfSections.dossierExecutiveSummary) {
         const execText = `Executive Summary (${spec.executiveSummary.overallMonthlyRating}): ${spec.executiveSummary.narrative} Highlights: ${spec.executiveSummary.highlights.slice(0, 2).join('; ')} | Red Flags: ${spec.executiveSummary.redFlags.slice(0, 2).join('; ')}`;
         doc.setFont('times', 'normal');
         doc.setFontSize(8);
@@ -5848,8 +5976,10 @@ export default function GroupReportGenerator({
         let ey = curY + 11;
         execLines.forEach((l: string) => { doc.text(l, 48, ey); ey += 10; });
         curY += execH + 8;
+        }
 
         // 1B. Contractor Monthly Physical Accomplishment vs. Contractor Plan Score Box
+        if (pdfSections.dossierMonthlyPlan) {
         const ctrComp = spec.monthlyPhysicalPlanComparison;
         if (ctrComp) {
           const boxH = 34;
@@ -5895,8 +6025,10 @@ export default function GroupReportGenerator({
 
           curY += boxH + 8;
         }
+        }
 
         // 1C. Specific Pavement Layers Linear Progress (km Description) Table
+        if (pdfSections.dossierLinearLayers) {
         const layerRows = [
           {
             name: 'Subgrade',
@@ -6082,8 +6214,10 @@ export default function GroupReportGenerator({
           curY + 11
         );
         curY += totLayerH + 10;
+        }
 
         // 2. Group Breakdown & Specific Criteria Weightage Score Table
+        if (pdfSections.dossierCriteriaBreakdown) {
         const gColW = { group: 175, maxW: 56, earned: 66, deduct: 52, pct: 46, justification: 366.89 };
         const gColX = {
           group: 40,
@@ -6252,8 +6386,10 @@ export default function GroupReportGenerator({
           curY + 13
         );
         curY += grandRowH + 4;
+        }
 
         // 3. Action Plan & 4. Final Weighted Score Footer Box
+        if (pdfSections.dossierActionPlan) {
         const actSummary = spec.actionPlan.slice(0, 4).map(a => `[${a.priority} • Due ${a.deadline}] ${a.area}: ${a.requiredAction}`).join(' | ');
         const finalText = `FINAL WEIGHTED SCORE: ${spec.finalScore.totalEarnedPoints.toFixed(2)} / ${spec.finalScore.totalMaxWeight.toFixed(0)} pts (${spec.finalScore.compositeScorePct.toFixed(1)}%) — ${spec.finalScore.classification} (Scale ${spec.finalScore.scaleValue.toFixed(2)}/5.00, Deductions: -${spec.finalScore.totalDeductions.toFixed(2)} pts) | ACTION PLAN: ${actSummary}`;
         doc.setFont('times', 'bold');
@@ -6271,19 +6407,23 @@ export default function GroupReportGenerator({
         let fy = curY + 15;
         finalLines.forEach((l: string) => { doc.text(l, 48, fy); fy += 9.5; });
         curY += finalH + 14;
+        }
       });
+      }
     }
 
 
     // Final Page Sign-off section
-    if (curY + 90 > pageHeight - 55) {
-      doc.addPage();
-      pageCount++;
-      curY = 75;
-      drawHeaderFooter();
-    }
+    if (pdfSections.signatureBlock) {
+      if (curY + 90 > pageHeight - 55) {
+        doc.addPage();
+        pageCount++;
+        curY = 75;
+        drawHeaderFooter();
+      }
 
-    curY = drawUniversalSignatureBlock(doc, curY, 'p');
+      curY = drawUniversalSignatureBlock(doc, curY, 'p');
+    }
 
     // Ensure page counts are correct in footer for all pages
     for (let j = 1; j <= pageCount; j++) {
@@ -11757,7 +11897,7 @@ export default function GroupReportGenerator({
               <>
                 {isAuthorizedAuditAdmin && (
                   <button
-                    onClick={handleExportAuditPDF}
+                    onClick={() => setIsAuditPdfModalOpen(true)}
                     id="btn-export-audit-pdf"
                     disabled={processedProjects.length === 0}
                     className="w-full flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white py-2 rounded-lg text-xs font-extrabold shadow-2xs transition cursor-pointer"
@@ -12061,7 +12201,10 @@ export default function GroupReportGenerator({
                       </span>
                     </div>
                     <div className="text-[8.5px] text-slate-500 dark:text-slate-400 font-mono">
-                      [ 5-Dim Matrix: {consultantAuditStats.avgFiveDimScore.toFixed(1)}% (50%) + SLA On-Time: {consultantAuditStats.avgSlaRate.toFixed(1)}% (50%) ]
+                      {(() => {
+                        const nc = normalizeConsultantScoringWeights(consultantWeights);
+                        return `[ Weighted: SLA ${nc.sla}% • Staff ${nc.staff}% • IPC ${nc.ipc}% • Claims ${nc.claims}% • QA ${nc.quality}% • Cost ${nc.costOverrun}% • Time ${nc.timeOverrun}% • Elapsed ${nc.elapsedTime}% • FIDIC ${nc.fidicCompliance}% ]`;
+                      })()}
                     </div>
                   </div>
 
@@ -12480,6 +12623,65 @@ export default function GroupReportGenerator({
                       })()}
                     </div>
                   </div>
+                  );
+                })()}
+
+                {auditPerspective === 'consultant' && (() => {
+                  const nc = normalizeConsultantScoringWeights(consultantWeights);
+                  const customConsList = (nc.customCriteria || []).filter(c => (Number(c.weight) || 0) > 0);
+                  return (
+                    <div className="bg-slate-50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 p-2.5 rounded-xl text-2xs space-y-1.5 text-slate-600 dark:text-slate-400">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 font-black uppercase text-slate-700 dark:text-zinc-200 tracking-wider text-[10px]">
+                          <span>👥 SUPERVISION CONSULTANT SCORING MODEL — {CONSULTANT_AUDIT_GROUP_META.length + (customConsList.length > 0 ? 1 : 0)} WEIGHTED PARAMETERS</span>
+                        </div>
+                        {isMasterAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTempContractorWeights(normalizeContractorScoringWeights(contractorWeights));
+                              setTempConsultantWeights(normalizeConsultantScoringWeights(consultantWeights));
+                              setIsEditingWeightsModalOpen(true);
+                            }}
+                            className="px-2 py-0.5 text-[9.5px] font-extrabold text-amber-800 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 rounded-md transition-all flex items-center gap-1 cursor-pointer shadow-2xs group"
+                            title="Master Admin Permission: View or configure scoring weightages"
+                          >
+                            <Sliders className="w-3 h-3 text-amber-600 dark:text-amber-400 group-hover:rotate-45 transition-transform" />
+                            <span>⚙️ Edit Weightages</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 text-center text-[10px]">
+                        {CONSULTANT_AUDIT_GROUP_META.map((item) => {
+                          const wt = Number(nc[item.key] ?? item.defaultWeight);
+                          const lbl = nc.labels?.[item.key] ?? item.defaultLabel;
+                          const desc = nc.descriptions?.[item.key] ?? item.defaultDesc;
+                          return (
+                            <div
+                              key={item.key}
+                              title={desc}
+                              className={`bg-white dark:bg-slate-900/50 p-1.5 rounded-lg border shadow-2xs ${
+                                item.highlight
+                                  ? 'border-indigo-300/80 dark:border-indigo-700/60'
+                                  : 'border-slate-200/80 dark:border-slate-800'
+                              }`}
+                            >
+                              <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{wt}% WEIGHT</span>
+                              <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">{lbl}</span>
+                            </div>
+                          );
+                        })}
+                        {customConsList.length > 0 && (() => {
+                          const customWt = customConsList.reduce((s, c) => s + (Number(c.weight) || 0), 0);
+                          return (
+                            <div className="bg-indigo-50/60 dark:bg-indigo-950/30 p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 shadow-2xs">
+                              <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block mb-0.5 text-[11px]">{customWt}% WEIGHT</span>
+                              <span className="text-[9px] font-semibold text-slate-700 dark:text-slate-300 block">Custom Criteria ({customConsList.length})</span>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
                   );
                 })()}
               </div>
@@ -13862,10 +14064,46 @@ export default function GroupReportGenerator({
                                               <div className="bg-blue-500 h-full" style={{ width: `${cAudit.dimensionBreakdown?.E?.percentage || 0}%` }} />
                                             </div>
                                           </div>
+                                          </div>
                                         </div>
-                                      </div>
 
-                                      {/* Detailed Cards: FIDIC Obligations & Submittal Performance Breakdown */}
+                                        {/* Overrun, Elapsed Time & FIDIC Oversight Strip */}
+                                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                                          <div className="bg-white dark:bg-slate-900 p-2 rounded-xl border border-indigo-200/70 dark:border-indigo-900/50 space-y-0.5">
+                                            <span className="text-[8px] font-bold text-slate-400 uppercase block">Cost Overrun Oversight</span>
+                                            <div className="flex items-baseline justify-between font-mono">
+                                              <span className="text-xs font-black text-slate-800 dark:text-zinc-100">+{cAudit.costOverrunPct.toFixed(1)}%</span>
+                                              <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400">{cAudit.costOverrunScorePct}% score</span>
+                                            </div>
+                                            <div className="text-[8px] text-slate-400">Ex-VAT, PA &amp; approved VOs</div>
+                                          </div>
+                                          <div className="bg-white dark:bg-slate-900 p-2 rounded-xl border border-indigo-200/70 dark:border-indigo-900/50 space-y-0.5">
+                                            <span className="text-[8px] font-bold text-slate-400 uppercase block">Time Overrun Control</span>
+                                            <div className="flex items-baseline justify-between font-mono">
+                                              <span className="text-xs font-black text-slate-800 dark:text-zinc-100">+{cAudit.timeOverrunPct.toFixed(1)}%</span>
+                                              <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400">{cAudit.timeOverrunScorePct}% score</span>
+                                            </div>
+                                            <div className="text-[8px] text-slate-400">Approved EOT excluded</div>
+                                          </div>
+                                          <div className="bg-white dark:bg-slate-900 p-2 rounded-xl border border-indigo-200/70 dark:border-indigo-900/50 space-y-0.5">
+                                            <span className="text-[8px] font-bold text-slate-400 uppercase block">Elapsed Time vs Progress</span>
+                                            <div className="flex items-baseline justify-between font-mono">
+                                              <span className="text-xs font-black text-slate-800 dark:text-zinc-100">{cAudit.elapsedTimePct.toFixed(1)}%</span>
+                                              <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400">{cAudit.elapsedPaceRatioPct}% pace</span>
+                                            </div>
+                                            <div className="text-[8px] text-slate-400">Progress / elapsed rev. dur.</div>
+                                          </div>
+                                          <div className="bg-white dark:bg-slate-900 p-2 rounded-xl border border-indigo-200/70 dark:border-indigo-900/50 space-y-0.5">
+                                            <span className="text-[8px] font-bold text-slate-400 uppercase block">FIDIC Compliance Index</span>
+                                            <div className="flex items-baseline justify-between font-mono">
+                                              <span className="text-xs font-black text-slate-800 dark:text-zinc-100">{cAudit.fidicComplianceScore.toFixed(1)}%</span>
+                                              <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400">60% 5-Dim / 40% Cl.</span>
+                                            </div>
+                                            <div className="text-[8px] text-slate-400">Cl. 3, 5.2, 7.3, 14.6 &amp; 20.1</div>
+                                          </div>
+                                        </div>
+
+                                        {/* Detailed Cards: FIDIC Obligations & Submittal Performance Breakdown */}
                                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                         {/* FIDIC Consultant Obligations Matrix */}
                                         <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 shadow-2xs space-y-2.5">
@@ -15095,25 +15333,29 @@ export default function GroupReportGenerator({
                   ? (
                       Number(tempContractorWeights.scheduleProgress ?? 20) +
                       Number(tempContractorWeights.evmPerformance ?? 15) +
-                      Number(tempContractorWeights.costTimeCompliance ?? 20) +
                       Number(tempContractorWeights.resourceRisk ?? 15) +
-                      Number(tempContractorWeights.qaQc ?? 20) +
-                      Number(tempContractorWeights.kpisGovernance ?? 10) +
+                      Number(tempContractorWeights.qaQc ?? 15) +
+                      Number(tempContractorWeights.costTimeCompliance ?? 20) +
+                      Number(tempContractorWeights.kpisGovernance ?? 15) +
                       (tempContractorWeights.customCriteria || []).reduce((s, c) => s + (Number(c.weight) || 0), 0)
                     )
                   : (
-                      Number(tempConsultantWeights.sla || 0) +
-                      Number(tempConsultantWeights.staff || 0) +
-                      Number(tempConsultantWeights.ipc || 0) +
-                      Number(tempConsultantWeights.claims || 0) +
-                      Number(tempConsultantWeights.quality || 0) +
+                      Number(tempConsultantWeights.sla ?? 15) +
+                      Number(tempConsultantWeights.staff ?? 15) +
+                      Number(tempConsultantWeights.ipc ?? 10) +
+                      Number(tempConsultantWeights.claims ?? 10) +
+                      Number(tempConsultantWeights.quality ?? 10) +
+                      Number(tempConsultantWeights.costOverrun ?? 10) +
+                      Number(tempConsultantWeights.timeOverrun ?? 10) +
+                      Number(tempConsultantWeights.elapsedTime ?? 5) +
+                      Number(tempConsultantWeights.fidicCompliance ?? 15) +
                       (tempConsultantWeights.customCriteria || []).reduce((s, c) => s + (Number(c.weight) || 0), 0)
                     );
                 const isBalanced = currentSum === 100;
 
                 const autoBalance = () => {
                   if (auditPerspective === 'contractor') {
-                    const keys = ['scheduleProgress', 'evmPerformance', 'costTimeCompliance', 'resourceRisk', 'qaQc', 'kpisGovernance'] as const;
+                    const keys = ['scheduleProgress', 'evmPerformance', 'resourceRisk', 'qaQc', 'costTimeCompliance', 'kpisGovernance'] as const;
                     const customList = tempContractorWeights.customCriteria || [];
                     const items: { key?: string; customIndex?: number; val: number }[] = [];
                     keys.forEach((k) => items.push({ key: k, val: Number(tempContractorWeights[k] ?? (DEFAULT_CONTRACTOR_SCORING_WEIGHTS as any)[k] ?? 0) }));
@@ -15141,7 +15383,7 @@ export default function GroupReportGenerator({
                     updated.customCriteria = updatedCustom;
                     setTempContractorWeights(updated);
                   } else {
-                    const keys = ['sla', 'staff', 'ipc', 'claims', 'quality'] as const;
+                    const keys = ['sla', 'staff', 'ipc', 'claims', 'quality', 'costOverrun', 'timeOverrun', 'elapsedTime', 'fidicCompliance'] as const;
                     const customList = tempConsultantWeights.customCriteria || [];
                     const items: { key?: string; customIndex?: number; val: number }[] = [];
                     keys.forEach((k) => items.push({ key: k, val: Number(tempConsultantWeights[k] ?? (DEFAULT_CONSULTANT_SCORING_WEIGHTS as any)[k] ?? 0) }));
@@ -15393,6 +15635,78 @@ export default function GroupReportGenerator({
                       </div>
                     ))}
                   </div>
+
+                  {/* Group 5: Performance Overrun Criteria Weights (% of Group 5) */}
+                  {(() => {
+                    const g3Sub = normalizeContractorGroup3SubWeights(tempContractorWeights.group3SubWeights);
+                    const g3SubSum = g3Sub.timeOverrun + g3Sub.costOverrun + g3Sub.elapsedTime;
+                    const g3Items: Array<{ key: 'timeOverrun' | 'costOverrun' | 'elapsedTime'; label: string; hint: string }> = [
+                      { key: 'timeOverrun', label: 'Time Overrun', hint: 'Excl. approved EOT' },
+                      { key: 'costOverrun', label: 'Cost Overrun', hint: 'Excl. VAT, PA & VOs' },
+                      { key: 'elapsedTime', label: 'Progress vs. Elapsed Time', hint: 'PT-1 / rev. duration' }
+                    ];
+                    return (
+                      <div className="bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800/70 rounded-xl p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h5 className="text-[11px] font-black uppercase tracking-wider text-indigo-900 dark:text-indigo-200">
+                              Group 5: Performance Overrun Criteria Weights (% of Group 5)
+                            </h5>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Allocate Group 5 ({tempContractorWeights.costTimeCompliance ?? 20}% of total score) across Time Overrun, Cost Overrun &amp; Progress vs. Elapsed Time.
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className={`font-mono text-[10.5px] font-black px-2 py-0.5 rounded border ${
+                              g3SubSum === 100
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                                : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                            }`}>
+                              Sum: {g3SubSum}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setTempContractorWeights({
+                                ...tempContractorWeights,
+                                group3SubWeights: { ...DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS }
+                              })}
+                              className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {g3Items.map((gi) => (
+                            <div key={gi.key} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 space-y-1">
+                              <span className="text-[10px] font-bold text-slate-800 dark:text-slate-100 block leading-tight">{gi.label}</span>
+                              <span className="text-[9px] text-slate-400 block">{gi.hint}</span>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  value={g3Sub[gi.key]}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, Math.min(100, parseInt(e.target.value) || 0));
+                                    setTempContractorWeights({
+                                      ...tempContractorWeights,
+                                      group3SubWeights: {
+                                        ...g3Sub,
+                                        [gi.key]: val
+                                      }
+                                    });
+                                  }}
+                                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-0.5 font-mono font-bold text-xs text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500"
+                                />
+                                <span className="text-[10px] font-bold text-slate-500">%</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 /* Supervision Consultant Weights Grid */
@@ -15423,7 +15737,7 @@ export default function GroupReportGenerator({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setTempConsultantWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS)}
+                        onClick={() => setTempConsultantWeights(normalizeConsultantScoringWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS))}
                         className="text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 font-bold text-xs cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -15433,13 +15747,7 @@ export default function GroupReportGenerator({
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {[
-                      { key: 'sla', defaultLabel: '1. Submittal SLA & RFI Turnaround', defaultDesc: 'Response time on contractor submittals and technical RFIs against SLA targets', defaultWeight: 25 },
-                      { key: 'staff', defaultLabel: '2. Key Staff Mobilization', defaultDesc: 'Resident Engineer and active key personnel presence against allocated MM', defaultWeight: 20 },
-                      { key: 'ipc', defaultLabel: '3. IPC Verification Timeliness', defaultDesc: 'Interim Payment Certificate verification turnaround within contract window', defaultWeight: 20 },
-                      { key: 'claims', defaultLabel: '4. Claims & Determinations', defaultDesc: 'Contract administration, timely claim assessments, and dispute mitigations', defaultWeight: 20 },
-                      { key: 'quality', defaultLabel: '5. Quality Assurance & WIR', defaultDesc: 'Inspection hold points, material approvals, and site test approvals', defaultWeight: 15 }
-                    ].map((item) => {
+                    {CONSULTANT_AUDIT_GROUP_META.map((item) => {
                       const currentLabel = tempConsultantWeights.labels?.[item.key] ?? item.defaultLabel;
                       const currentDesc = tempConsultantWeights.descriptions?.[item.key] ?? item.defaultDesc;
                       const currentWeight = tempConsultantWeights[item.key] ?? item.defaultWeight;
@@ -15578,7 +15886,7 @@ export default function GroupReportGenerator({
                   if (auditPerspective === 'contractor') {
                     setTempContractorWeights(normalizeContractorScoringWeights());
                   } else {
-                    setTempConsultantWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS);
+                    setTempConsultantWeights(normalizeConsultantScoringWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS));
                   }
                 }}
                 className="px-3.5 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-200/80 dark:bg-slate-700/80 rounded-xl transition flex items-center gap-1.5 cursor-pointer"
@@ -15601,18 +15909,22 @@ export default function GroupReportGenerator({
                     ? (
                         Number(tempContractorWeights.scheduleProgress ?? 20) +
                         Number(tempContractorWeights.evmPerformance ?? 15) +
-                        Number(tempContractorWeights.costTimeCompliance ?? 20) +
                         Number(tempContractorWeights.resourceRisk ?? 15) +
-                        Number(tempContractorWeights.qaQc ?? 20) +
-                        Number(tempContractorWeights.kpisGovernance ?? 10) +
+                        Number(tempContractorWeights.qaQc ?? 15) +
+                        Number(tempContractorWeights.costTimeCompliance ?? 20) +
+                        Number(tempContractorWeights.kpisGovernance ?? 15) +
                         (tempContractorWeights.customCriteria || []).reduce((s, c) => s + (Number(c.weight) || 0), 0)
                       )
                     : (
-                        Number(tempConsultantWeights.sla || 0) +
-                        Number(tempConsultantWeights.staff || 0) +
-                        Number(tempConsultantWeights.ipc || 0) +
-                        Number(tempConsultantWeights.claims || 0) +
-                        Number(tempConsultantWeights.quality || 0) +
+                        Number(tempConsultantWeights.sla ?? 15) +
+                        Number(tempConsultantWeights.staff ?? 15) +
+                        Number(tempConsultantWeights.ipc ?? 10) +
+                        Number(tempConsultantWeights.claims ?? 10) +
+                        Number(tempConsultantWeights.quality ?? 10) +
+                        Number(tempConsultantWeights.costOverrun ?? 10) +
+                        Number(tempConsultantWeights.timeOverrun ?? 10) +
+                        Number(tempConsultantWeights.elapsedTime ?? 5) +
+                        Number(tempConsultantWeights.fidicCompliance ?? 15) +
                         (tempConsultantWeights.customCriteria || []).reduce((s, c) => s + (Number(c.weight) || 0), 0)
                       );
                   const isValid = currentSum === 100;
@@ -15624,11 +15936,12 @@ export default function GroupReportGenerator({
                       onClick={async () => {
                         if (!isValid) return;
                         const cleanContractor = normalizeContractorScoringWeights(tempContractorWeights);
+                        const cleanConsultant = normalizeConsultantScoringWeights(tempConsultantWeights);
                         safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(cleanContractor));
-                        safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(tempConsultantWeights));
+                        safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(cleanConsultant));
                         setContractorWeights(cleanContractor);
-                        setConsultantWeights(tempConsultantWeights);
-                        await safeSyncScoringWeights(cleanContractor, tempConsultantWeights, currentUserObj?.username);
+                        setConsultantWeights(cleanConsultant);
+                        await safeSyncScoringWeights(cleanContractor, cleanConsultant, currentUserObj?.username);
                         setIsEditingWeightsModalOpen(false);
                         setWeightsSaveToast(
                           `Master Admin update saved: ${auditPerspective === 'contractor' ? 'Project Contractor' : 'Supervision Consultant'} scoring model weight distribution applied across all reports.`
@@ -15928,6 +16241,148 @@ export default function GroupReportGenerator({
           </div>
         </div>
       )}
+
+      {/* Compliance Audit PDF Section Selector Modal */}
+      {isAuditPdfModalOpen && (() => {
+        const isConsultantMode = groupType === 'consultant' || auditPerspective === 'consultant';
+        const sectionOptions: Array<{
+          key: keyof typeof auditPdfSections;
+          title: string;
+          desc: string;
+        }> = isConsultantMode
+          ? [
+              { key: 'kpiSummary', title: 'KPI Summary Cards', desc: 'Supervised contracts, avg score, SLA rate, and staff mobilization.' },
+              { key: 'methodology', title: 'Scoring Weights & Rating Scale', desc: '50% SLA / 50% technical audit methodology and A–F grading scale.' },
+              { key: 'summaryMatrix', title: 'Consultant Summary Matrix Table', desc: 'Side-by-side overview table of all evaluated consultants.' },
+              { key: 'consultantDossier', title: 'Part II: Evaluation Criteria Matrix', desc: 'Detailed 5-dimension audit, FIDIC clauses, and directives per project.' },
+              { key: 'signatureBlock', title: 'Review & Signature Block', desc: 'Official sign-off lines at the end of the report.' }
+            ]
+          : [
+              { key: 'kpiSummary', title: 'KPI Summary Cards', desc: 'Audited projects, avg score, schedule slippage, and guarantee/risk counts.' },
+              { key: 'methodology', title: 'Scoring Weights & Rating Scale', desc: '6-group weight distribution and A–F performance scale.' },
+              { key: 'summaryMatrix', title: 'Contractor Summary Matrix Table', desc: 'Part I overview table comparing all audited projects.' },
+              { key: 'dossierExecutiveSummary', title: 'Dossier: Executive Summary', desc: 'Overall rating, narrative, highlights, and red flags per project.' },
+              { key: 'dossierMonthlyPlan', title: 'Dossier: Monthly Physical Plan vs. Actual', desc: 'Contractor monthly plan accomplishment and weighted score box.' },
+              { key: 'dossierLinearLayers', title: 'Dossier: Specific Pavement Layers (km)', desc: 'Layer-by-layer linear execution vs. planned kilometres.' },
+              { key: 'dossierCriteriaBreakdown', title: 'Dossier: 6-Group Criteria & Deductions', desc: 'Itemized sub-criteria weights, deductions, and supporting metrics.' },
+              { key: 'dossierActionPlan', title: 'Dossier: Final Score & Action Plan', desc: 'Final weighted classification box with prioritized corrective actions.' },
+              { key: 'signatureBlock', title: 'Review & Signature Block', desc: 'Official sign-off lines at the end of the report.' }
+            ];
+
+        const selectedCount = sectionOptions.filter(opt => auditPdfSections[opt.key]).length;
+        const setAllVisible = (checked: boolean) => {
+          setAuditPdfSections(prev => {
+            const next = { ...prev };
+            sectionOptions.forEach(opt => { next[opt.key] = checked; });
+            return next;
+          });
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                    <Download className="w-4 h-4 text-red-600" />
+                    Select Compliance Audit PDF Sections
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Choose which sections to include in the {isConsultantMode ? 'Consultant' : 'Contractor'} audit PDF.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAuditPdfModalOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:hover:text-white dark:hover:bg-slate-700 transition cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-5 py-3 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 text-[11px]">
+                <span className="font-bold text-slate-600 dark:text-slate-300">
+                  {selectedCount} of {sectionOptions.length} sections selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAllVisible(true)}
+                    className="font-bold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 cursor-pointer"
+                  >
+                    Select All
+                  </button>
+                  <span className="text-slate-300 dark:text-slate-600">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setAllVisible(false)}
+                    className="font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-5 py-3 max-h-[55vh] overflow-y-auto space-y-2">
+                {sectionOptions.map(opt => {
+                  const checked = auditPdfSections[opt.key];
+                  return (
+                    <label
+                      key={opt.key}
+                      className={`flex items-start gap-3 p-2.5 rounded-xl border cursor-pointer transition ${
+                        checked
+                          ? 'bg-red-50/40 dark:bg-red-950/20 border-red-200 dark:border-red-900/60'
+                          : 'bg-slate-50/50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setAuditPdfSections(prev => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                        }
+                        className="mt-0.5 w-4 h-4 rounded accent-red-600 cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          {opt.title}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {opt.desc}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAuditPdfModalOpen(false)}
+                  className="px-3.5 py-2 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedCount === 0}
+                  onClick={() => {
+                    const chosen = { ...auditPdfSections };
+                    setIsAuditPdfModalOpen(false);
+                    handleExportAuditPDF(chosen);
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs font-extrabold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Audit PDF
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </motion.div>
   );
 }

@@ -1910,13 +1910,43 @@ export interface CustomScoringCriterion {
   weight: number;
 }
 
+export interface ContractorGroup3SubWeights {
+  timeOverrun: number;      // Default: 35% of Performance Overrun group (7.0 / 20 pts)
+  costOverrun: number;      // Default: 35% of Performance Overrun group (7.0 / 20 pts)
+  elapsedTime: number;      // Default: 30% of Performance Overrun group (6.0 / 20 pts)
+  // Legacy optional fields retained for backward compatibility
+  fidicSecurities?: number;
+  fidicOther?: number;
+}
+
+export const DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS: ContractorGroup3SubWeights = {
+  timeOverrun: 35,
+  costOverrun: 35,
+  elapsedTime: 30
+};
+
+export function normalizeContractorGroup3SubWeights(raw?: Partial<ContractorGroup3SubWeights> | null): ContractorGroup3SubWeights {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS };
+  }
+  const timeOverrun = Math.max(0, Number(raw.timeOverrun ?? DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS.timeOverrun) || 0);
+  const costOverrun = Math.max(0, Number(raw.costOverrun ?? DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS.costOverrun) || 0);
+  const elapsedTime = Math.max(0, Number(raw.elapsedTime ?? DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS.elapsedTime) || 0);
+  const sum = timeOverrun + costOverrun + elapsedTime;
+  if (sum <= 0) {
+    return { ...DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS };
+  }
+  return { timeOverrun, costOverrun, elapsedTime };
+}
+
 export interface ContractorScoringWeights {
-  scheduleProgress: number;      // 1. Schedule & Progress Performance (Default: 20%)
-  evmPerformance: number;        // 2. Earned Value Management (EVM) (Default: 15%)
-  costTimeCompliance: number;    // 3. Cost, Time Overruns & Compliance (Default: 20%)
-  resourceRisk: number;          // 4. Resource Mobilization & Risk Management (Default: 15%)
-  qaQc: number;                  // 5. Quality Assurance & Control (QA/QC) (Default: 20%)
-  kpisGovernance: number;        // 6. Key Performance Indicators (KPIs) & Governance (Default: 10%)
+  scheduleProgress: number;      // 1. Linear Progress: Plan vs. Actual (Default: 20%)
+  evmPerformance: number;        // 2. Earned Value Management (EVM): CPI & SPI (Default: 15%)
+  resourceRisk: number;          // 3. Resource Mobilization (Default: 15%)
+  qaQc: number;                  // 4. Quality Assurance and Control (KPI page) (Default: 15%)
+  costTimeCompliance: number;    // 5. Performance Overrun Criteria (Default: 20%)
+  kpisGovernance: number;        // 6. Key Performance Indicators (KPIs) (KPI page) (Default: 15%)
+  group3SubWeights?: ContractorGroup3SubWeights; // Explicit shares (%) within Performance Overrun group (sum = 100%)
   // Legacy optional fields retained for backwards migration compatibility
   fidic?: number;
   projectMgmt?: number;
@@ -1936,15 +1966,15 @@ export interface ContractorScoringWeights {
 export type ContractorAuditWeightKey =
   | 'scheduleProgress'
   | 'evmPerformance'
-  | 'costTimeCompliance'
   | 'resourceRisk'
   | 'qaQc'
+  | 'costTimeCompliance'
   | 'kpisGovernance';
 
 export const CONTRACTOR_AUDIT_GROUP_META: Array<{
   key: ContractorAuditWeightKey;
   groupNumber: 1 | 2 | 3 | 4 | 5 | 6;
-  specialistGroupId: 'schedule_progress' | 'evm_performance' | 'cost_time_compliance' | 'resource_risk' | 'qa_qc' | 'kpis_governance';
+  specialistGroupId: 'schedule_progress' | 'evm_performance' | 'resource_risk' | 'qa_qc' | 'cost_time_compliance' | 'kpis_governance';
   defaultLabel: string;
   defaultDesc: string;
   defaultWeight: number;
@@ -1953,74 +1983,75 @@ export const CONTRACTOR_AUDIT_GROUP_META: Array<{
     key: 'scheduleProgress',
     groupNumber: 1,
     specialistGroupId: 'schedule_progress',
-    defaultLabel: '1. Schedule & Progress Performance',
-    defaultDesc: 'Monthly & linear plan vs actual, cumulative plan variance, amendments log incorporation, recovery & look-ahead',
+    defaultLabel: '1. Linear Progress: Plan vs. Actual',
+    defaultDesc: 'Linear layer progress (Subgrade, Capping, Subbase, Basecourse, DBM, Asphalt), monthly & cumulative plan vs. actual, amendments & recovery',
     defaultWeight: 20
   },
   {
     key: 'evmPerformance',
     groupNumber: 2,
     specialistGroupId: 'evm_performance',
-    defaultLabel: '2. Earned Value Management (EVM)',
-    defaultDesc: 'Schedule Performance Index (SPI >= 1.0) & SV, Cost Performance Index (CPI >= 1.0) & CV, Earned Value realization & EAC forecasting',
+    defaultLabel: '2. Earned Value Management (EVM): CPI & SPI',
+    defaultDesc: 'Cost Performance Index (CPI & CV), Schedule Performance Index (SPI & SV), CSI, EV realization & EAC forecasting',
     defaultWeight: 15
   },
   {
-    key: 'costTimeCompliance',
-    groupNumber: 3,
-    specialistGroupId: 'cost_time_compliance',
-    defaultLabel: '3. Cost, Time Overruns & Compliance',
-    defaultDesc: 'Cost & time overrun tiered penalties (0% / 0-10% / 10-20% / >20%), cash flow & IPC accuracy, valid bonds & insurance, claims & variations',
-    defaultWeight: 20
-  },
-  {
     key: 'resourceRisk',
-    groupNumber: 4,
+    groupNumber: 3,
     specialistGroupId: 'resource_risk',
-    defaultLabel: '4. Resource Mobilization & Risk Management',
-    defaultDesc: 'Monthly resource deployment vs plan, project risk exposure (<50% full marks), risk register mitigation & HSE exposure',
+    defaultLabel: '3. Resource Mobilization',
+    defaultDesc: 'Equipment/plant deployment, key personnel & manpower presence, and material production/supply vs. monthly plan',
     defaultWeight: 15
   },
   {
     key: 'qaQc',
-    groupNumber: 5,
+    groupNumber: 4,
     specialistGroupId: 'qa_qc',
-    defaultLabel: '5. Quality Assurance & Control (QA/QC)',
-    defaultDesc: 'Specification & workmanship compliance, ITP & lab testing, NCR closure (zero critical NCRs), QA/QC records & as-builts',
+    defaultLabel: '4. Quality Assurance & Control (KPI Page)',
+    defaultDesc: 'Live G5 Quality Management KPIs: QA/QC system, testing compliance, NCR closure, material/process control, lab & supplier QA',
+    defaultWeight: 15
+  },
+  {
+    key: 'costTimeCompliance',
+    groupNumber: 5,
+    specialistGroupId: 'cost_time_compliance',
+    defaultLabel: '5. Performance Overrun Criteria',
+    defaultDesc: 'Time overrun (excl. approved EOT), Cost overrun (excl. VAT, PA & approved VOs), and Progress vs. elapsed time',
     defaultWeight: 20
   },
   {
     key: 'kpisGovernance',
     groupNumber: 6,
     specialistGroupId: 'kpis_governance',
-    defaultLabel: '6. Key Performance Indicators (KPIs) & Governance',
-    defaultDesc: 'Core KPI scorecard (milestones, quality, HSE), reporting & EVM data accuracy, responsiveness & RFI turnaround',
-    defaultWeight: 10
+    defaultLabel: '6. Key Performance Indicators (KPIs)',
+    defaultDesc: 'Advance recovery, Design management (G6), Subcontractor assessment (SC12.2), Guarantee & Insurance validity (SC12.3), Engineer’s facility (SC12.4) & EOHS (G9)',
+    defaultWeight: 15
   }
 ];
 
 export const DEFAULT_CONTRACTOR_SCORING_WEIGHTS: ContractorScoringWeights = {
   scheduleProgress: 20,
   evmPerformance: 15,
-  costTimeCompliance: 20,
   resourceRisk: 15,
-  qaQc: 20,
-  kpisGovernance: 10,
+  qaQc: 15,
+  costTimeCompliance: 20,
+  kpisGovernance: 15,
+  group3SubWeights: { ...DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS },
   labels: {
-    scheduleProgress: '1. Schedule & Progress Performance',
-    evmPerformance: '2. Earned Value Management (EVM)',
-    costTimeCompliance: '3. Cost, Time Overruns & Compliance',
-    resourceRisk: '4. Resource Mobilization & Risk Management',
-    qaQc: '5. Quality Assurance & Control (QA/QC)',
-    kpisGovernance: '6. Key Performance Indicators (KPIs) & Governance'
+    scheduleProgress: '1. Linear Progress: Plan vs. Actual',
+    evmPerformance: '2. Earned Value Management (EVM): CPI & SPI',
+    resourceRisk: '3. Resource Mobilization',
+    qaQc: '4. Quality Assurance & Control (KPI Page)',
+    costTimeCompliance: '5. Performance Overrun Criteria',
+    kpisGovernance: '6. Key Performance Indicators (KPIs)'
   },
   descriptions: {
-    scheduleProgress: 'Monthly & linear plan vs actual, cumulative plan variance, amendments log incorporation, recovery & look-ahead',
-    evmPerformance: 'Schedule Performance Index (SPI >= 1.0) & SV, Cost Performance Index (CPI >= 1.0) & CV, Earned Value realization & EAC forecasting',
-    costTimeCompliance: 'Cost & time overrun tiered penalties (0% / 0-10% / 10-20% / >20%), cash flow & IPC accuracy, valid bonds & insurance, claims & variations',
-    resourceRisk: 'Monthly resource deployment vs plan, project risk exposure (<50% full marks), risk register mitigation & HSE exposure',
-    qaQc: 'Specification & workmanship compliance, ITP & lab testing, NCR closure (zero critical NCRs), QA/QC records & as-builts',
-    kpisGovernance: 'Core KPI scorecard (milestones, quality, HSE), reporting & EVM data accuracy, responsiveness & RFI turnaround'
+    scheduleProgress: 'Linear layer progress (Subgrade, Capping, Subbase, Basecourse, DBM, Asphalt), monthly & cumulative plan vs. actual, amendments & recovery',
+    evmPerformance: 'Cost Performance Index (CPI & CV), Schedule Performance Index (SPI & SV), CSI, EV realization & EAC forecasting',
+    resourceRisk: 'Equipment/plant deployment, key personnel & manpower presence, and material production/supply vs. monthly plan',
+    qaQc: 'Live G5 Quality Management KPIs: QA/QC system, testing compliance, NCR closure, material/process control, lab & supplier QA',
+    costTimeCompliance: 'Time overrun (excl. approved EOT), Cost overrun (excl. VAT, PA & approved VOs), and Progress vs. elapsed time',
+    kpisGovernance: 'Advance recovery, Design management (G6), Subcontractor assessment (SC12.2), Guarantee & Insurance validity (SC12.3), Engineer’s facility (SC12.4) & EOHS (G9)'
   },
   customCriteria: []
 };
@@ -2043,6 +2074,7 @@ export function normalizeContractorScoringWeights(raw?: any): ContractorScoringW
       resourceRisk: raw.resourceRisk,
       qaQc: raw.qaQc,
       kpisGovernance: raw.kpisGovernance,
+      group3SubWeights: normalizeContractorGroup3SubWeights(raw.group3SubWeights),
       labels: {
         ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.labels,
         ...(raw.labels || {})
@@ -2056,46 +2088,184 @@ export function normalizeContractorScoringWeights(raw?: any): ContractorScoringW
   }
   return {
     ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS,
+    group3SubWeights: { ...DEFAULT_CONTRACTOR_GROUP3_SUBWEIGHTS },
     labels: { ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.labels },
     descriptions: { ...DEFAULT_CONTRACTOR_SCORING_WEIGHTS.descriptions },
     customCriteria: []
   };
 }
 
+export type ConsultantAuditWeightKey =
+  | 'sla'
+  | 'staff'
+  | 'ipc'
+  | 'claims'
+  | 'quality'
+  | 'costOverrun'
+  | 'timeOverrun'
+  | 'elapsedTime'
+  | 'fidicCompliance';
+
 export interface ConsultantScoringWeights {
-  sla: number;     // Default 25: Submittal SLA & RFI Turnaround
-  staff: number;   // Default 20: Key Staff Mobilization
-  ipc: number;     // Default 20: IPC Verification Timeliness
-  claims: number;  // Default 20: Claims & Determinations
-  quality: number; // Default 15: Quality Assurance & WIR
+  sla: number;             // Default 15: Submittal SLA & RFI Turnaround
+  staff: number;           // Default 15: Key Staff Mobilization
+  ipc: number;             // Default 10: IPC Verification Timeliness
+  claims: number;          // Default 10: Claims & Determinations
+  quality: number;         // Default 10: Quality Assurance & WIR
+  costOverrun: number;     // Default 10: Cost Overrun Control
+  timeOverrun: number;     // Default 10: Time Overrun Control
+  elapsedTime: number;     // Default 5: Elapsed Time vs. Progress Oversight
+  fidicCompliance: number; // Default 15: FIDIC Compliance & Governance
   labels?: Record<string, string>; // Custom editable labels for consultant criteria
   descriptions?: Record<string, string>; // Custom editable descriptions for consultant criteria
   customCriteria?: CustomScoringCriterion[];
   [key: string]: any;
 }
 
+export const CONSULTANT_AUDIT_GROUP_META: Array<{
+  key: ConsultantAuditWeightKey;
+  defaultLabel: string;
+  defaultDesc: string;
+  defaultWeight: number;
+  highlight?: boolean;
+}> = [
+  {
+    key: 'sla',
+    defaultLabel: '1. Submittal SLA & RFI Turnaround',
+    defaultDesc: 'Response time on contractor submittals and technical RFIs against contract SLA targets',
+    defaultWeight: 15
+  },
+  {
+    key: 'staff',
+    defaultLabel: '2. Key Staff Mobilization',
+    defaultDesc: 'Resident Engineer and active key personnel presence against allocated man-months',
+    defaultWeight: 15
+  },
+  {
+    key: 'ipc',
+    defaultLabel: '3. IPC Verification Timeliness',
+    defaultDesc: 'Interim Payment Certificate verification turnaround within FIDIC Clause 14.6/14.7',
+    defaultWeight: 10
+  },
+  {
+    key: 'claims',
+    defaultLabel: '4. Claims & Determinations',
+    defaultDesc: 'Objective claim assessments, variation reviews, and dispute mitigation under Cl. 3.7',
+    defaultWeight: 10
+  },
+  {
+    key: 'quality',
+    defaultLabel: '5. Quality Assurance & WIR',
+    defaultDesc: 'Inspection hold points, WIR turnaround, material approvals, and lab testing oversight',
+    defaultWeight: 10
+  },
+  {
+    key: 'costOverrun',
+    defaultLabel: '6. Cost Overrun Control',
+    defaultDesc: 'Oversight of cost overrun vs. Earned Value & revised sum (excludes statutory PA & approved VOs)',
+    defaultWeight: 10,
+    highlight: true
+  },
+  {
+    key: 'timeOverrun',
+    defaultLabel: '7. Time Overrun Control',
+    defaultDesc: 'Mitigation of unexcused delays & slippage past revised completion date (excludes approved EOT)',
+    defaultWeight: 10,
+    highlight: true
+  },
+  {
+    key: 'elapsedTime',
+    defaultLabel: '8. Elapsed Time vs. Progress Oversight',
+    defaultDesc: 'Alignment of achieved physical progress against elapsed revised contract duration',
+    defaultWeight: 5,
+    highlight: true
+  },
+  {
+    key: 'fidicCompliance',
+    defaultLabel: '9. FIDIC Compliance & Governance',
+    defaultDesc: '5-Dimension Matrix (105 FIDIC/ERA criteria) and statutory clauses (Cl. 3, 5.2, 7.3, 14.6, 20.1)',
+    defaultWeight: 15,
+    highlight: true
+  }
+];
+
 export const DEFAULT_CONSULTANT_SCORING_WEIGHTS: ConsultantScoringWeights = {
-  sla: 25,
-  staff: 20,
-  ipc: 20,
-  claims: 20,
-  quality: 15,
+  sla: 15,
+  staff: 15,
+  ipc: 10,
+  claims: 10,
+  quality: 10,
+  costOverrun: 10,
+  timeOverrun: 10,
+  elapsedTime: 5,
+  fidicCompliance: 15,
   labels: {
     sla: '1. Submittal SLA & RFI Turnaround',
     staff: '2. Key Staff Mobilization',
     ipc: '3. IPC Verification Timeliness',
     claims: '4. Claims & Determinations',
-    quality: '5. Quality Assurance & WIR'
+    quality: '5. Quality Assurance & WIR',
+    costOverrun: '6. Cost Overrun Control',
+    timeOverrun: '7. Time Overrun Control',
+    elapsedTime: '8. Elapsed Time vs. Progress Oversight',
+    fidicCompliance: '9. FIDIC Compliance & Governance'
   },
   descriptions: {
-    sla: 'Response time on contractor submittals and technical RFIs against SLA targets',
-    staff: 'Resident Engineer and active key personnel presence against allocated MM',
-    ipc: 'Interim Payment Certificate verification turnaround within contract window',
-    claims: 'Contract administration, timely claim assessments, and dispute mitigations',
-    quality: 'Inspection hold points, material approvals, and site test approvals'
+    sla: 'Response time on contractor submittals and technical RFIs against contract SLA targets',
+    staff: 'Resident Engineer and active key personnel presence against allocated man-months',
+    ipc: 'Interim Payment Certificate verification turnaround within FIDIC Clause 14.6/14.7',
+    claims: 'Objective claim assessments, variation reviews, and dispute mitigation under Cl. 3.7',
+    quality: 'Inspection hold points, WIR turnaround, material approvals, and lab testing oversight',
+    costOverrun: 'Oversight of cost overrun vs. Earned Value & revised sum (excludes statutory PA & approved VOs)',
+    timeOverrun: 'Mitigation of unexcused delays & slippage past revised completion date (excludes approved EOT)',
+    elapsedTime: 'Alignment of achieved physical progress against elapsed revised contract duration',
+    fidicCompliance: '5-Dimension Matrix (105 FIDIC/ERA criteria) and statutory clauses (Cl. 3, 5.2, 7.3, 14.6, 20.1)'
   },
   customCriteria: []
 };
+
+export function normalizeConsultantScoringWeights(raw?: any): ConsultantScoringWeights {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    typeof raw.sla === 'number' &&
+    typeof raw.staff === 'number' &&
+    typeof raw.ipc === 'number' &&
+    typeof raw.claims === 'number' &&
+    typeof raw.quality === 'number' &&
+    typeof raw.costOverrun === 'number' &&
+    typeof raw.timeOverrun === 'number' &&
+    typeof raw.elapsedTime === 'number' &&
+    typeof raw.fidicCompliance === 'number'
+  ) {
+    return {
+      sla: raw.sla,
+      staff: raw.staff,
+      ipc: raw.ipc,
+      claims: raw.claims,
+      quality: raw.quality,
+      costOverrun: raw.costOverrun,
+      timeOverrun: raw.timeOverrun,
+      elapsedTime: raw.elapsedTime,
+      fidicCompliance: raw.fidicCompliance,
+      labels: {
+        ...DEFAULT_CONSULTANT_SCORING_WEIGHTS.labels,
+        ...(raw.labels || {})
+      },
+      descriptions: {
+        ...DEFAULT_CONSULTANT_SCORING_WEIGHTS.descriptions,
+        ...(raw.descriptions || {})
+      },
+      customCriteria: Array.isArray(raw.customCriteria) ? raw.customCriteria : []
+    };
+  }
+  return {
+    ...DEFAULT_CONSULTANT_SCORING_WEIGHTS,
+    labels: { ...DEFAULT_CONSULTANT_SCORING_WEIGHTS.labels },
+    descriptions: { ...DEFAULT_CONSULTANT_SCORING_WEIGHTS.descriptions },
+    customCriteria: Array.isArray(raw?.customCriteria) ? raw.customCriteria : []
+  };
+}
 
 export type DimensionId = 'A' | 'B' | 'C' | 'D' | 'E';
 

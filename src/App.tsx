@@ -39,7 +39,7 @@ import {
   Unlock
 } from 'lucide-react';
 
-import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, normalizeContractorScoringWeights, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
+import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, normalizeContractorScoringWeights, normalizeConsultantScoringWeights, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
 import { createProjectHistoryEntry } from './lib/projectAuditDiff';
 import { getProjectDlpInfo } from './lib/dlpUtils';
 import { syncProjectQuantitiesAndLinear } from './utils/quantityLinearSync';
@@ -1196,16 +1196,12 @@ export default function App() {
     try {
       const saved = localStorage.getItem('era_consultant_scoring_weights');
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (typeof parsed.sla === 'number' && typeof parsed.staff === 'number' &&
-            typeof parsed.ipc === 'number' && typeof parsed.claims === 'number' && typeof parsed.quality === 'number') {
-          return parsed;
-        }
+        return normalizeConsultantScoringWeights(JSON.parse(saved));
       }
     } catch (e) {
       console.warn('Failed to parse consultant weights', e);
     }
-    return DEFAULT_CONSULTANT_SCORING_WEIGHTS;
+    return normalizeConsultantScoringWeights(DEFAULT_CONSULTANT_SCORING_WEIGHTS);
   });
 
   const [standardRiskWeights, setStandardRiskWeights] = useState<Record<string, number>>(() =>
@@ -2323,8 +2319,9 @@ let isBatchSyncRunning = false;
               safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(normalized));
             }
             if (data && data.consultantWeights) {
-              setConsultantWeights(data.consultantWeights);
-              safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(data.consultantWeights));
+              const normalizedCons = normalizeConsultantScoringWeights(data.consultantWeights);
+              setConsultantWeights(normalizedCons);
+              safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(normalizedCons));
             }
           }
         }, handleListenerError);

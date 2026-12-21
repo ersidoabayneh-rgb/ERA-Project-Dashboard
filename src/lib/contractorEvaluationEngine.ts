@@ -4,7 +4,8 @@ import {
   MonthlyResourceRecord,
   ContractorScoringWeights,
   DEFAULT_CONTRACTOR_SCORING_WEIGHTS,
-  normalizeContractorScoringWeights
+  normalizeContractorScoringWeights,
+  normalizeContractorGroup3SubWeights
 } from '../types';
 import { ProgressKpiCalculationResult, calculateProgressKpiScores } from './kpiProgressCalculator';
 import { EvmMetrics, calculateProjectEvm } from './evmCalculations';
@@ -769,17 +770,21 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const priceAdjItem = (project.payment || []).find(p => p.item.toLowerCase().includes('price adjustment'));
   const advPayItem = (project.payment || []).find(p => p.item.toLowerCase().includes('advance payment') && !p.item.toLowerCase().includes('repayment'));
   const advRepayItem = (project.payment || []).find(p => p.item.toLowerCase().includes('advance repayment'));
-  const advRecoveryPct = advPayItem && advPayItem.amount > 0 && advRepayItem
-    ? Math.min(100, (advRepayItem.amount / advPayItem.amount) * 100)
-    : 0;
-  const unamortizedAdvanceEtb = Math.max(0, (advPayItem?.amount || 0) - (advRepayItem?.amount || 0));
 
   const ipcList = project.ipcTracker || [];
   const ipcCertifiedSum = ipcList.reduce((s, x) => s + (x.certifiedEtb || 0), 0);
   const ipcGrossSum = ipcList.reduce((s, x) => s + (x.grossBillEtb || x.certifiedEtb || 0), 0);
   const ipcPriceAdjSum = ipcList.reduce((s, x) => s + (x.priceAdjustmentEtb || 0), 0);
+  const ipcAdvRepaySum = ipcList.reduce((s, x) => s + (x.advanceRepaymentEtb || 0), 0);
   const livePriceAdjEtb = priceAdjItem?.amount && priceAdjItem.amount > 0 ? priceAdjItem.amount : ipcPriceAdjSum;
   const paidIpcCount = ipcList.filter(x => x.status === 'Paid').length;
+
+  const advancePaidEtb = Math.max(0, advPayItem?.amount || 0);
+  const advanceRepaidEtb = Math.max(0, advRepayItem?.amount || 0, ipcAdvRepaySum);
+  const advRecoveryPct = advancePaidEtb > 0
+    ? Math.min(100, (advanceRepaidEtb / advancePaidEtb) * 100)
+    : 100;
+  const unamortizedAdvanceEtb = Math.max(0, advancePaidEtb - advanceRepaidEtb);
 
   const dedupSubs = deduplicateSubmittals(project.supervisionConsultant?.submittalKpis || []);
   const rfiList = dedupSubs.filter(isRfiRecord);
@@ -1204,48 +1209,250 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const group2Grade = getPerformanceAuditGrade(group2ScorePct);
 
   // =========================================================================
-  // GROUP 3: COST, TIME OVERRUNS & CONTRACTUAL COMPLIANCE (Max Weight: 20 pts)
-  // Specifically isolates Contractor-Attributable performance from Employer/
-  // External factors (Approved Variations, Price Adjustment, VAT, Approved EOT)
+  // Shared Risks, HSE, Bonds & Inspection Telemetry
   // =========================================================================
-  // 3.1 Contractor-Attributable Cost Overrun (4.0 pts)
-  const netBaseOverrunVsEvPct = evmMetrics.EV > 0 && netBaseAcExVatPa > evmMetrics.EV
-    ? ((netBaseAcExVatPa - evmMetrics.EV) / evmMetrics.EV) * 100
-    : 0;
-  const unapprovedExcessOverRevPct = revContractVal > 0 && netBaseAcExVatPa > revContractVal
-    ? ((netBaseAcExVatPa - revContractVal) / revContractVal) * 100
-    : 0;
-  const effectiveCostOverrunPct = Math.max(0, netBaseOverrunVsEvPct, unapprovedExcessOverRevPct);
-  const g3_1CostScorePct = computeTieredOverrunScorePct(effectiveCostOverrunPct);
-  const costOverrunTierLabel = effectiveCostOverrunPct <= 0
-    ? '0% Overrun (Full Marks)'
-    : effectiveCostOverrunPct <= 10
-      ? '0–10% Tier (Proportional)'
-      : effectiveCostOverrunPct <= 20
-        ? '10–20% Tier (Proportional)'
-        : '>20% Overrun (Zero Marks)';
-  const g3_1CostSub = buildSubCriterion({
+  const eotOverrunPct = origDays > 0 ? ((eotDays + interimEotDays) / origDays) * 100 : 0;
+  const risksList = project.risks || [];
+  const activeRisks = risksList.filter(r => r.status === 'Active');
+  const criticalRisks = activeRisks.filter(r => r.probability * r.impact >= 12);
+  const rk4Raw = getKpiScorePct(kpis.find(k => k.itemId === 'RK-4'));
+  const computedActiveExposurePct = activeRisks.length > 0
+    ? (activeRisks.reduce((s, r) => s + ((r.probability * r.impact) / 25) * 100, 0) / activeRisks.length)
+    : (rk4Raw >= 0 ? Math.max(0, 100 - rk4Raw) : 25);
+  const projectRiskExposurePct = clampPct(computedActiveExposurePct);
+  const gRiskScorePct = computeRiskExposureScorePct(projectRiskExposurePct);
+
+  const mitigatedRisks = risksList.filter(r => r.status === 'Mitigated' || r.status === 'Retired');
+  const documentedMitigations = risksList.filter(r => Boolean((r.mitigation || r.mitigationAction || '').trim()));
+  const hseIssues = issuesList.filter(i => {
+    const cat = String(i.category || '').toLowerCase();
+    return cat.includes('safety') || cat.includes('environmental') || cat.includes('ehs') || cat.includes('esosh');
+  });
+  const openHseIssues = hseIssues.filter(i => i.currentStatus !== 'Resolved / Approved' && i.currentStatus !== 'Rejected / Closed');
+  const hseScore = clampPct((g9Score * 0.75) + (g11Score * 0.25));
+  const wirPassRate = wirList.length > 0 ? (wirApprovedCount / wirList.length) * 100 : g5Score;
+  const dailyQcPassRate = dailyQcEval.length > 0 ? (dailyQcPass.length / dailyQcEval.length) * 100 : wirPassRate;
+  const matCertPassRate = matList.length > 0 ? (matApprovedCount / matList.length) * 100 : g5Score;
+  const monthlyLoggedCount = (project.monthly || []).filter(m => m.actual !== null && m.actual !== undefined && String(m.actual) !== '').length;
+
+  // =========================================================================
+  // GROUP 3: RESOURCE MOBILIZATION (Max Weight: 15 pts base)
+  // =========================================================================
+  const resSummary = computeResourceMobSummary(project, selectedMonth);
+  const eqIdleUnits = dailySiteLogs.reduce(
+    (s, d) => s + (d.equipmentFleet || []).reduce((es, eq) => es + (eq.standbyCount || 0) + (eq.breakdownCount || 0), 0),
+    0
+  );
+  const eqOpUnits = dailySiteLogs.reduce(
+    (s, d) => s + (d.equipmentFleet || []).reduce((es, eq) => es + (eq.operatingCount || 0), 0),
+    0
+  );
+  const idleRatioPct = (eqOpUnits + eqIdleUnits) > 0 ? (eqIdleUnits / (eqOpUnits + eqIdleUnits)) * 100 : 0;
+  const idlePenaltyPct = idleRatioPct > 25 ? 8 : 0;
+  const cc4Fallback = Math.max(0, getKpiScorePct(kpis.find(k => k.itemId === 'CC-4')));
+
+  // 3.1 Equipment & Plant Mobilization (5.5 pts)
+  const g3_1EquipBasePct = resSummary.equipmentPlanned > 0 ? resSummary.equipmentRatioPct : cc4Fallback;
+  const g3_1EquipScorePct = clampPct(g3_1EquipBasePct - idlePenaltyPct);
+  const g3_1EquipSub = buildSubCriterion({
     id: 'G3-1',
-    name: 'Contractor-Attributable Cost Overrun',
-    maxPoints: 4.0,
-    scorePct: g3_1CostScorePct,
+    name: `Equipment & Plant Mobilization (${selectedMonth})`,
+    maxPoints: 5.5,
+    scorePct: g3_1EquipScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: 'Isolates contractor cost inefficiency (Net Base Cost ex-VAT & ex-Price Adjustment vs Earned Value / Revised Sum). Employer-approved VOs & statutory escalation are excluded and shown as neutral context.',
-    deductionJustification: effectiveCostOverrunPct <= 0
-      ? `No deduction: Contractor-attributable cost overrun is 0.00% (Base AC ETB ${(netBaseAcExVatPa / 1e6).toFixed(2)}M <= EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M). Neutral context: Approved VO ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}%, PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M.`
-      : effectiveCostOverrunPct > 20
-        ? `Full deduction (-4.00 pts): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds the 20% threshold (excludes approved VOs ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% and PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M).`
-        : `Deducted ${round2(4.0 * (1 - g3_1CostScorePct / 100)).toFixed(2)} pts: Contractor-attributable overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in ${costOverrunTierLabel} (Approved VOs & PA excluded).`,
+    ruleApplied: 'Compares deployed plant/equipment units vs monthly plan; applies -8% penalty if idle/breakdown ratio exceeds 25%.',
+    deductionJustification: g3_1EquipScorePct >= 99.5
+      ? `No deduction: Equipment fleet fully mobilized (${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned} units, idle/breakdown ${idleRatioPct.toFixed(0)}%).`
+      : `Deducted ${round2(5.5 * (1 - g3_1EquipScorePct / 100)).toFixed(2)} pts: Fleet at ${resSummary.equipmentRatioPct.toFixed(1)}% (${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned}, ${resSummary.equipmentDeficit} deficit)${idlePenaltyPct > 0 ? `; -8% idle/breakdown penalty (${idleRatioPct.toFixed(0)}%)` : ''}.`,
     evidenceMetrics: [
-      { label: 'Ctr Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct <= 0 ? 'positive' : effectiveCostOverrunPct <= 10 ? 'warning' : 'critical' },
-      { label: 'Base AC (ex-VAT/PA) vs EV', value: `ETB ${(netBaseAcExVatPa / 1e6).toFixed(1)}M / ${(evmMetrics.EV / 1e6).toFixed(1)}M`, status: netBaseAcExVatPa <= evmMetrics.EV ? 'positive' : 'warning' },
-      { label: 'Excluded: Approved VO', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%`, status: 'neutral' },
-      { label: 'Excluded: Price Adj.', value: `ETB ${(actualPaToDate / 1e6).toFixed(2)}M`, status: 'neutral' }
+      { label: 'Source Cycle', value: resSummary.selectedMonthMatched ? `${selectedMonth} Record` : (resSummary.monthLabels[0] || 'Snapshot'), status: resSummary.selectedMonthMatched ? 'positive' : 'neutral' },
+      { label: 'Equipment Deployed', value: `${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned} (${resSummary.equipmentRatioPct.toFixed(1)}%)`, status: resSummary.equipmentRatioPct >= 85 ? 'positive' : 'warning' },
+      { label: 'Idle / Breakdown Ratio', value: (eqOpUnits + eqIdleUnits) > 0 ? `${idleRatioPct.toFixed(0)}%` : 'N/A', status: idlePenaltyPct > 0 ? 'warning' : 'positive' }
     ]
   });
 
-  // 3.2 Contractor-Attributable Time Overrun (4.0 pts)
-  const eotOverrunPct = origDays > 0 ? ((eotDays + interimEotDays) / origDays) * 100 : 0;
+  // 3.2 Key Personnel & Manpower Mobilization (4.5 pts)
+  const g3_2PersScorePct = clampPct(resSummary.personnelPlanned > 0 ? resSummary.personnelRatioPct : cc4Fallback);
+  const g3_2PersSub = buildSubCriterion({
+    id: 'G3-2',
+    name: `Key Personnel & Manpower Mobilization (${selectedMonth})`,
+    maxPoints: 4.5,
+    scorePct: g3_2PersScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Compares deployed key personnel and site staff against monthly mobilization requirements.',
+    deductionJustification: g3_2PersScorePct >= 99.5
+      ? `No deduction: Full key personnel mobilization achieved (${resSummary.personnelPresent}/${resSummary.personnelPlanned}).`
+      : `Deducted ${round2(4.5 * (1 - g3_2PersScorePct / 100)).toFixed(2)} pts: Key personnel at ${resSummary.personnelRatioPct.toFixed(1)}% (${resSummary.personnelPresent}/${resSummary.personnelPlanned} present).`,
+    evidenceMetrics: [
+      { label: 'Key Personnel Present', value: `${resSummary.personnelPresent}/${resSummary.personnelPlanned} (${resSummary.personnelRatioPct.toFixed(1)}%)`, status: resSummary.personnelRatioPct >= 90 ? 'positive' : 'warning' },
+      { label: 'CC-4 Facility/Mob. Ref', value: `${cc4Fallback.toFixed(0)}%`, status: cc4Fallback >= 80 ? 'positive' : 'neutral' }
+    ]
+  });
+
+  // 3.3 Material Production & Supply Mobilization (5.0 pts)
+  const matMobParts: Array<{ pct: number; wt: number }> = [];
+  if (resSummary.productionTarget > 0) matMobParts.push({ pct: resSummary.productionRatioPct, wt: 0.55 });
+  if (resSummary.supplyTarget > 0) matMobParts.push({ pct: resSummary.supplyRatioPct, wt: 0.45 });
+  const matMobWtSum = matMobParts.reduce((s, x) => s + x.wt, 0);
+  const g3_3MatScorePct = clampPct(
+    matMobWtSum > 0
+      ? matMobParts.reduce((s, x) => s + x.pct * x.wt, 0) / matMobWtSum
+      : (resSummary.equipmentPlanned > 0 ? resSummary.equipmentRatioPct : cc4Fallback)
+  );
+  const g3_3MatSub = buildSubCriterion({
+    id: 'G3-3',
+    name: `Material Production & Supply (${selectedMonth})`,
+    maxPoints: 5.0,
+    scorePct: g3_3MatScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Weighted blend of plant material production vs target (55%) and site material supply vs target (45%).',
+    deductionJustification: g3_3MatScorePct >= 99.5
+      ? `No deduction: Material production (${resSummary.productionRatioPct.toFixed(1)}%) and supply (${resSummary.supplyRatioPct.toFixed(1)}%) meet monthly targets.`
+      : `Deducted ${round2(5.0 * (1 - g3_3MatScorePct / 100)).toFixed(2)} pts: Production ${resSummary.productionRatioPct.toFixed(1)}% / Supply ${resSummary.supplyRatioPct.toFixed(1)}%.`,
+    evidenceMetrics: [
+      { label: 'Plant Production', value: resSummary.productionTarget > 0 ? `${resSummary.productionRatioPct.toFixed(1)}% of target` : 'No target logged', status: resSummary.productionRatioPct >= 85 ? 'positive' : resSummary.productionTarget > 0 ? 'warning' : 'neutral' },
+      { label: 'Material Supply', value: resSummary.supplyTarget > 0 ? `${resSummary.supplyRatioPct.toFixed(1)}% of target` : 'No target logged', status: resSummary.supplyRatioPct >= 85 ? 'positive' : resSummary.supplyTarget > 0 ? 'warning' : 'neutral' }
+    ]
+  });
+
+  const group3Subs = [g3_1EquipSub, g3_2PersSub, g3_3MatSub];
+  const group3Earned = round2(group3Subs.reduce((s, x) => s + x.earnedPoints, 0));
+  const group3ScorePct = clampPct((group3Earned / 15) * 100);
+  const group3Grade = getPerformanceAuditGrade(group3ScorePct);
+
+  // Preserve composite mobilization ratio for legacy pillar
+  const resParts: Array<{ pct: number; wt: number }> = [];
+  if (resSummary.personnelPlanned > 0) resParts.push({ pct: resSummary.personnelRatioPct, wt: 0.30 });
+  if (resSummary.equipmentPlanned > 0) resParts.push({ pct: resSummary.equipmentRatioPct, wt: 0.35 });
+  if (resSummary.productionTarget > 0) resParts.push({ pct: resSummary.productionRatioPct, wt: 0.20 });
+  if (resSummary.supplyTarget > 0) resParts.push({ pct: resSummary.supplyRatioPct, wt: 0.15 });
+  const resWtSum = resParts.reduce((s, x) => s + x.wt, 0);
+  const g4_1ResScorePct = clampPct((resWtSum > 0 ? resParts.reduce((s, x) => s + x.pct * x.wt, 0) / resWtSum : cc4Fallback) - idlePenaltyPct);
+
+  // =========================================================================
+  // GROUP 4: QUALITY ASSURANCE & CONTROL (QA/QC — FROM KPI PAGE G5) (15 pts base)
+  // Uses exact KPI G5 sub-criteria weights:
+  //   SC5.1 (15%) + SC5.2 (15%) = 30% -> 4.50 pts
+  //   SC5.3 (15%)               = 15% -> 2.25 pts
+  //   SC5.5 (15%) + SC5.6 (15%) = 30% -> 4.50 pts
+  //   SC5.4 (10%) + SC5.7 (10%) + SC5.8 (5%) = 25% -> 3.75 pts
+  // =========================================================================
+  const sc51Raw = getSscScore('SC5.1');
+  const sc52Raw = getSscScore('SC5.2');
+  const sc53Raw = getSscScore('SC5.3');
+  const sc54Raw = getSscScore('SC5.4');
+  const sc55Raw = getSscScore('SC5.5');
+  const sc56Raw = getSscScore('SC5.6');
+  const sc57Raw = getSscScore('SC5.7');
+  const sc58Raw = getSscScore('SC5.8');
+
+  const safeSsc = (raw: number, fallback: number) => (raw >= 0 ? raw : fallback);
+  const sc51Val = safeSsc(sc51Raw, g5Score);
+  const sc52Val = safeSsc(sc52Raw, g5Score);
+  const sc53Val = safeSsc(sc53Raw, g5Score);
+  const sc54Val = safeSsc(sc54Raw, g5Score);
+  const sc55Val = safeSsc(sc55Raw, g5Score);
+  const sc56Val = safeSsc(sc56Raw, g5Score);
+  const sc57Val = safeSsc(sc57Raw, g5Score);
+  const sc58Val = safeSsc(sc58Raw, g5Score);
+
+  // 4.1 QA/QC System & Testing Compliance — SC5.1 & SC5.2 (4.50 pts)
+  const g4_1QaSysScorePct = clampPct((sc51Val * 0.50) + (sc52Val * 0.50));
+  const g4_1QaSysSub = buildSubCriterion({
+    id: 'G4-1',
+    name: 'QA/QC System & Testing Compliance (SC5.1 & SC5.2)',
+    maxPoints: 4.5,
+    scorePct: g4_1QaSysScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page Goal G5: QA/QC System (SC5.1, 50%) & Testing Compliance (SC5.2, 50%).',
+    deductionJustification: g4_1QaSysScorePct >= 99.5
+      ? `No deduction: Full KPI compliance on QA/QC System (SC5.1: ${sc51Val.toFixed(0)}%) and Testing Compliance (SC5.2: ${sc52Val.toFixed(0)}%).`
+      : `Deducted ${round2(4.5 * (1 - g4_1QaSysScorePct / 100)).toFixed(2)} pts: SC5.1 QA/QC System at ${sc51Val.toFixed(1)}%, SC5.2 Testing Compliance at ${sc52Val.toFixed(1)}% (WIR pass ${wirPassRate.toFixed(0)}%).`,
+    evidenceMetrics: [
+      { label: 'SC5.1 QA/QC System', value: `${sc51Val.toFixed(1)}%`, status: sc51Val >= 85 ? 'positive' : 'warning' },
+      { label: 'SC5.2 Testing Compliance', value: `${sc52Val.toFixed(1)}%`, status: sc52Val >= 85 ? 'positive' : 'warning' },
+      { label: 'WIR Pass Rate (Ref)', value: wirList.length > 0 ? `${wirApprovedCount}/${wirList.length} (${wirPassRate.toFixed(0)}%)` : 'No WIRs', status: wirPassRate >= 85 ? 'positive' : 'neutral' }
+    ]
+  });
+
+  // 4.2 NCR Closure & Rework — SC5.3 (2.25 pts)
+  const g4_2NcrScorePct = clampPct(
+    sc53Raw >= 0
+      ? sc53Raw
+      : Math.max(0, 100 - (criticalNcrCount * 35) - (highNcrCount * 15) - (overdueNcrCount * 12) - (wirRejectedCount * 6))
+  );
+  const g4_2NcrSub = buildSubCriterion({
+    id: 'G4-2',
+    name: 'NCR Closure & Rework Control (SC5.3)',
+    maxPoints: 2.25,
+    scorePct: g4_2NcrScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page SC5.3 (NCR Closure); falls back to live open/critical/overdue NCR & rework counts if unrated.',
+    deductionJustification: g4_2NcrScorePct >= 99.5
+      ? `No deduction: Full NCR closure compliance (SC5.3: ${g4_2NcrScorePct.toFixed(0)}%, ${dlpClosed}/${dlpList.length} closed, 0 critical open).`
+      : `Deducted ${round2(2.25 * (1 - g4_2NcrScorePct / 100)).toFixed(2)} pts: SC5.3 NCR Closure at ${g4_2NcrScorePct.toFixed(1)}% (${criticalNcrCount} critical, ${dlpOpen.length} open, ${overdueNcrCount} overdue).`,
+    evidenceMetrics: [
+      { label: 'SC5.3 NCR Closure (KPI)', value: `${g4_2NcrScorePct.toFixed(1)}%`, status: g4_2NcrScorePct >= 85 ? 'positive' : g4_2NcrScorePct >= 60 ? 'warning' : 'critical' },
+      { label: 'Critical / Open NCRs', value: `${criticalNcrCount} Crit / ${dlpOpen.length} Open`, status: criticalNcrCount === 0 && dlpOpen.length === 0 ? 'positive' : 'critical' },
+      { label: 'Defects Closed / Rework', value: `${dlpClosed}/${dlpList.length} (ETB ${(reworkCostEtb / 1000).toFixed(0)}k)`, status: 'neutral' }
+    ]
+  });
+
+  // 4.3 Material & Process Control — SC5.5 & SC5.6 (4.50 pts)
+  const g4_3MatProcScorePct = clampPct((sc55Val * 0.50) + (sc56Val * 0.50));
+  const g4_3MatProcSub = buildSubCriterion({
+    id: 'G4-3',
+    name: 'Material Quality & Process Control (SC5.5 & SC5.6)',
+    maxPoints: 4.5,
+    scorePct: g4_3MatProcScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page Goal G5: Material Quality Control (SC5.5, 50%) & Process Control (SC5.6, 50%).',
+    deductionJustification: g4_3MatProcScorePct >= 99.5
+      ? `No deduction: Full compliance on Material Quality (SC5.5: ${sc55Val.toFixed(0)}%) and Process Control (SC5.6: ${sc56Val.toFixed(0)}%).`
+      : `Deducted ${round2(4.5 * (1 - g4_3MatProcScorePct / 100)).toFixed(2)} pts: SC5.5 Material Control at ${sc55Val.toFixed(1)}%, SC5.6 Process Control at ${sc56Val.toFixed(1)}% (Mat certs ${matCertPassRate.toFixed(0)}%).`,
+    evidenceMetrics: [
+      { label: 'SC5.5 Material Quality', value: `${sc55Val.toFixed(1)}%`, status: sc55Val >= 85 ? 'positive' : 'warning' },
+      { label: 'SC5.6 Process Control', value: `${sc56Val.toFixed(1)}%`, status: sc56Val >= 85 ? 'positive' : 'warning' },
+      { label: 'Material Certs / QC (Ref)', value: `${matCertPassRate.toFixed(0)}% / ${dailyQcPassRate.toFixed(0)}%`, status: 'neutral' }
+    ]
+  });
+
+  // 4.4 Laboratory, RFI & Supplier Management — SC5.4, SC5.7 & SC5.8 (3.75 pts)
+  const g4_4LabRfiScorePct = clampPct((sc54Val * 0.40) + (sc57Val * 0.40) + (sc58Val * 0.20));
+  const g4_4LabRfiSub = buildSubCriterion({
+    id: 'G4-4',
+    name: 'Laboratory, RFI & Supplier Mgmt (SC5.4, SC5.7 & SC5.8)',
+    maxPoints: 3.75,
+    scorePct: g4_4LabRfiScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page Goal G5: RFI Management (SC5.4, 40%), Laboratory Management (SC5.7, 40%), and Supplier & Subcontractor (SC5.8, 20%).',
+    deductionJustification: g4_4LabRfiScorePct >= 99.5
+      ? `No deduction: Full KPI compliance across RFI (SC5.4: ${sc54Val.toFixed(0)}%), Lab (SC5.7: ${sc57Val.toFixed(0)}%), and Supplier QA (SC5.8: ${sc58Val.toFixed(0)}%).`
+      : `Deducted ${round2(3.75 * (1 - g4_4LabRfiScorePct / 100)).toFixed(2)} pts: SC5.4 RFI ${sc54Val.toFixed(1)}%, SC5.7 Lab ${sc57Val.toFixed(1)}%, SC5.8 Supplier ${sc58Val.toFixed(1)}%.`,
+    evidenceMetrics: [
+      { label: 'SC5.4 RFI Management', value: `${sc54Val.toFixed(1)}%`, status: sc54Val >= 85 ? 'positive' : 'warning' },
+      { label: 'SC5.7 Laboratory Mgmt', value: `${sc57Val.toFixed(1)}%`, status: sc57Val >= 85 ? 'positive' : 'warning' },
+      { label: 'SC5.8 Supplier QA', value: `${sc58Val.toFixed(1)}%`, status: sc58Val >= 85 ? 'positive' : 'warning' }
+    ]
+  });
+
+  const group4Subs = [g4_1QaSysSub, g4_2NcrSub, g4_3MatProcSub, g4_4LabRfiSub];
+  const group4Earned = round2(group4Subs.reduce((s, x) => s + x.earnedPoints, 0));
+  const group4ScorePct = clampPct((group4Earned / 15) * 100);
+  const group4Grade = getPerformanceAuditGrade(group4ScorePct);
+
+  // =========================================================================
+  // GROUP 5: PERFORMANCE OVERRUN CRITERIA (Max Weight: 20 pts base)
+  // Explicitly weighed: (1) Time Overrun (35%), (2) Cost Overrun (35%),
+  // (3) Progress vs. Elapsed Time (30%)
+  // =========================================================================
+  const g3SubW = normalizeContractorGroup3SubWeights(activeWeights.group3SubWeights);
+  const g5SubSum = g3SubW.timeOverrun + g3SubW.costOverrun + g3SubW.elapsedTime;
+  const g5TimePts = round2((g3SubW.timeOverrun / g5SubSum) * 20);
+  const g5CostPts = round2((g3SubW.costOverrun / g5SubSum) * 20);
+  const g5ElapsedPts = round2(Math.max(0, 20 - g5TimePts - g5CostPts));
+
+  // 5.1 Time Overrun (default 35% of G5 = 7.0 pts) — unexcused delay excluding approved EOT
   const elapsedPastRevPct = totalContractDays > 0 && elapsedDays > totalContractDays
     ? ((elapsedDays - totalContractDays) / (origDays || totalContractDays)) * 100
     : 0;
@@ -1256,7 +1463,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     ? 0
     : Math.max(0, effectiveExpectedPlan - actualProgressVal);
   const effectiveTimeOverrunPct = Math.max(elapsedPastRevPct, contractorDelayPct);
-  const g3_2TimeScorePct = computeTieredOverrunScorePct(effectiveTimeOverrunPct);
+  const g5_1TimeOverrunScorePct = computeTieredOverrunScorePct(effectiveTimeOverrunPct);
   const timeTierLabel = effectiveTimeOverrunPct <= 0
     ? '0% Overrun (Full Marks)'
     : effectiveTimeOverrunPct <= 10
@@ -1264,47 +1471,177 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       : effectiveTimeOverrunPct <= 20
         ? '10–20% Tier (Proportional)'
         : '>20% Overrun (Zero Marks)';
-  const g3_2TimeSub = buildSubCriterion({
-    id: 'G3-2',
-    name: 'Contractor-Attributable Time Overrun',
-    maxPoints: 4.0,
-    scorePct: g3_2TimeScorePct,
+  const g5_1TimeSub = buildSubCriterion({
+    id: 'G5-1',
+    name: 'Time Overrun (Excl. Approved EOT)',
+    maxPoints: g5TimePts,
+    scorePct: g5_1TimeOverrunScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: 'Isolates unexcused overrun past Revised Completion Date and lag behind Revised/Baseline Plan. Employer-approved/excusable EOT (FIDIC 8.4/8.5) is excluded as neutral context.',
+    ruleApplied: `Weight: ${((g3SubW.timeOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5TimePts.toFixed(1)} base pts). Tiered deduction (0% full, 0–10% & 10–20% proportional, >20% zero) on unexcused time overrun past Revised Completion Date / lag vs active plan; approved & interim EOT excluded.`,
     deductionJustification: effectiveTimeOverrunPct <= 0
-      ? `No deduction: Contractor-attributable time overrun is 0.00% (unexcused past revised date: ${elapsedPastRevPct.toFixed(1)}%, plan lag: ${contractorDelayPct.toFixed(1)}%). Excusable EOT (${eotDays + interimEotDays}d) excluded.`
+      ? `No deduction: Unexcused contractor time overrun is 0.00%. Neutral context: Approved EOT ${eotDays}d (+${interimEotDays}d interim, ${eotOverrunPct.toFixed(1)}% of original duration) excluded.`
       : effectiveTimeOverrunPct > 20
-        ? `Full deduction (-4.00 pts): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds 20% threshold (past revised end: ${elapsedPastRevPct.toFixed(1)}%; lag behind plan: ${contractorDelayPct.toFixed(1)}%; excusable EOT ${eotDays + interimEotDays}d excluded).`
-        : `Deducted ${round2(4.0 * (1 - g3_2TimeScorePct / 100)).toFixed(2)} pts: Contractor-attributable overrun/lag is +${effectiveTimeOverrunPct.toFixed(2)}% (${timeTierLabel}; excusable EOT ${eotDays + interimEotDays}d excluded).`,
+        ? `Full deduction (-${g5TimePts.toFixed(2)} pts): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds the 20% threshold (Approved EOT ${eotDays + interimEotDays}d excluded).`
+        : `Deducted ${round2(g5TimePts * (1 - g5_1TimeOverrunScorePct / 100)).toFixed(2)} pts: Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% falls in ${timeTierLabel} (Approved EOT ${eotDays + interimEotDays}d excluded).`,
     evidenceMetrics: [
       { label: 'Ctr Time Overrun / Lag', value: `${effectiveTimeOverrunPct.toFixed(2)}%`, status: effectiveTimeOverrunPct <= 0 ? 'positive' : effectiveTimeOverrunPct <= 10 ? 'warning' : 'critical' },
-      { label: 'Unexcused Past Rev. End', value: `${elapsedPastRevPct.toFixed(1)}% (${Math.round(elapsedDays)}/${totalContractDays}d)`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
-      { label: 'Lag vs Active Plan', value: `${contractorDelayPct.toFixed(1)}% (vs ${effectiveExpectedPlan.toFixed(1)}%)`, status: contractorDelayPct <= 5 ? 'positive' : 'warning' },
+      { label: 'Days Past Rev. Completion', value: `${Math.max(0, Math.round(elapsedDays - totalContractDays))}d`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
+      { label: 'Plan vs Actual Lag', value: `${contractorDelayPct.toFixed(1)}%`, status: contractorDelayPct <= 0 ? 'positive' : contractorDelayPct <= 10 ? 'warning' : 'critical' },
       { label: 'Excluded: Approved EOT', value: `${eotDays}d + ${interimEotDays}d interim`, status: 'neutral' }
     ]
   });
 
-  // 3.3 Cash Flow, IPC Certification Accuracy & Budget Control (4.0 pts)
-  const ipcAccuracyPct = ipcGrossSum > 0 ? clampPct(Math.min(100, (ipcCertifiedSum / ipcGrossSum) * 100)) : 90;
-  const g3_3CashScorePct = clampPct((ipcAccuracyPct * 0.55) + (Math.max(0, g3Score) * 0.45));
-  const g3_3CashSub = buildSubCriterion({
-    id: 'G3-3',
-    name: 'IPC Billing Accuracy & Cash Flow Discipline',
-    maxPoints: 4.0,
-    scorePct: g3_3CashScorePct,
+  // 5.2 Cost Overrun (default 35% of G5 = 7.0 pts) — contractor-attributable (ex-VAT/PA/approved VOs)
+  const netBaseOverrunVsEvPct = evmMetrics.EV > 0 && netBaseAcExVatPa > evmMetrics.EV
+    ? ((netBaseAcExVatPa - evmMetrics.EV) / evmMetrics.EV) * 100
+    : 0;
+  const unapprovedExcessOverRevPct = revContractVal > 0 && netBaseAcExVatPa > revContractVal
+    ? ((netBaseAcExVatPa - revContractVal) / revContractVal) * 100
+    : 0;
+  const effectiveCostOverrunPct = Math.max(0, netBaseOverrunVsEvPct, unapprovedExcessOverRevPct);
+  const g5_2CostScorePct = computeTieredOverrunScorePct(effectiveCostOverrunPct);
+  const costOverrunTierLabel = effectiveCostOverrunPct <= 0
+    ? '0% Overrun (Full Marks)'
+    : effectiveCostOverrunPct <= 10
+      ? '0–10% Tier (Proportional)'
+      : effectiveCostOverrunPct <= 20
+        ? '10–20% Tier (Proportional)'
+        : '>20% Overrun (Zero Marks)';
+  const g5_2CostSub = buildSubCriterion({
+    id: 'G5-2',
+    name: 'Cost Overrun (Excl. VAT, PA & Approved VOs)',
+    maxPoints: g5CostPts,
+    scorePct: g5_2CostScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: 'Evaluates contractor billing accuracy (certified vs gross submitted IPCs) and G3 cost management compliance.',
-    deductionJustification: g3_3CashScorePct >= 99.5
-      ? `No deduction: ${paidIpcCount}/${ipcList.length} IPCs verified with ${ipcAccuracyPct.toFixed(1)}% certification accuracy and ${g3Score.toFixed(1)}% G3 cost control.`
-      : `Deducted ${round2(4.0 * (1 - g3_3CashScorePct / 100)).toFixed(2)} pts: IPC certification accuracy ${ipcAccuracyPct.toFixed(1)}% (${paidIpcCount}/${ipcList.length} paid) and G3 cost control ${g3Score.toFixed(1)}%.`,
+    ruleApplied: `Weight: ${((g3SubW.costOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5CostPts.toFixed(1)} base pts). 0% overrun = Full marks; 0–10% & 10–20% = proportional deduction; >20% = Zero marks. Evaluates net base cost (ex-VAT & ex-Price Adjustment) vs Earned Value / Revised Sum; approved VOs & statutory escalation excluded.`,
+    deductionJustification: effectiveCostOverrunPct <= 0
+      ? `No deduction: Contractor-attributable cost overrun is 0.00% (Base AC ETB ${(netBaseAcExVatPa / 1e6).toFixed(2)}M <= EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M). Neutral context: Approved VO ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}%, PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M.`
+      : effectiveCostOverrunPct > 20
+        ? `Full deduction (-${g5CostPts.toFixed(2)} pts): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds the 20% threshold (excludes approved VOs ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% and PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M).`
+        : `Deducted ${round2(g5CostPts * (1 - g5_2CostScorePct / 100)).toFixed(2)} pts: Contractor-attributable overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in ${costOverrunTierLabel} (Approved VOs & PA excluded).`,
     evidenceMetrics: [
-      { label: 'IPC Cert / Gross Ratio', value: `${ipcAccuracyPct.toFixed(1)}% (${paidIpcCount}/${ipcList.length} paid)`, status: ipcAccuracyPct >= 85 ? 'positive' : 'warning' },
-      { label: 'G3 Cost Management', value: `${g3Score.toFixed(1)}%`, status: g3Score >= 80 ? 'positive' : 'warning' },
-      { label: 'Certified IPC Sum', value: `ETB ${(ipcCertifiedSum / 1e6).toFixed(2)}M`, status: 'neutral' }
+      { label: 'Ctr Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct <= 0 ? 'positive' : effectiveCostOverrunPct <= 10 ? 'warning' : 'critical' },
+      { label: 'Base AC (ex-VAT/PA) vs EV', value: `ETB ${(netBaseAcExVatPa / 1e6).toFixed(1)}M / ${(evmMetrics.EV / 1e6).toFixed(1)}M`, status: netBaseAcExVatPa <= evmMetrics.EV ? 'positive' : 'warning' },
+      { label: 'Excluded: Approved VO', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%`, status: 'neutral' },
+      { label: 'Excluded: Price Adj.', value: `ETB ${(actualPaToDate / 1e6).toFixed(2)}M`, status: 'neutral' }
     ]
   });
 
-  // 3.4 Valid Bond Value & Insurance (4.0 pts)
+  // 5.3 Progress vs. Elapsed Time (default 30% of G5 = 6.0 pts)
+  const pt1ScoreRaw = getKpiScorePct(kpis.find(k => k.itemId === 'PT-1'));
+  const liveElapsedPaceRatioPct = actualProgressVal >= 99.5
+    ? 100
+    : (timeElapsedVsRevPct > 0
+      ? clampPct((actualProgressVal / timeElapsedVsRevPct) * 100)
+      : 100);
+  const elapsedPaceRatioPct = pt1ScoreRaw >= 0 && Math.abs(pt1ScoreRaw - liveElapsedPaceRatioPct) > 0.01
+    ? clampPct((liveElapsedPaceRatioPct * 0.65) + (pt1ScoreRaw * 0.35))
+    : liveElapsedPaceRatioPct;
+  const g5_3ElapsedSub = buildSubCriterion({
+    id: 'G5-3',
+    name: 'Progress vs. Elapsed Time (PT-1 / G2)',
+    maxPoints: g5ElapsedPts,
+    scorePct: elapsedPaceRatioPct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: `Weight: ${((g3SubW.elapsedTime / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5ElapsedPts.toFixed(1)} base pts). Evaluates Physical Progress % ÷ Elapsed Revised Contract Duration % (cross-checked with KPI page PT-1 / G2; capped at 100%).`,
+    deductionJustification: elapsedPaceRatioPct >= 99.5
+      ? `No deduction: Physical progress (${actualProgressVal.toFixed(1)}%) keeps pace with elapsed revised duration (${timeElapsedVsRevPct.toFixed(1)}%, ${Math.round(elapsedDays)}/${totalContractDays}d).`
+      : `Deducted ${round2(g5ElapsedPts * (1 - elapsedPaceRatioPct / 100)).toFixed(2)} pts: Physical progress (${actualProgressVal.toFixed(1)}%) vs elapsed time (${timeElapsedVsRevPct.toFixed(1)}%, ${Math.round(elapsedDays)}/${totalContractDays}d) gives a ${elapsedPaceRatioPct.toFixed(1)}% pace ratio (PT-1: ${pt1ScoreRaw >= 0 ? pt1ScoreRaw.toFixed(1) + '%' : 'live'}).`,
+    evidenceMetrics: [
+      { label: 'Elapsed Time vs Rev. Dur.', value: `${timeElapsedVsRevPct.toFixed(1)}% (${Math.round(elapsedDays)}/${totalContractDays}d)`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
+      { label: 'Physical Progress', value: `${actualProgressVal.toFixed(1)}%`, status: actualProgressVal >= timeElapsedVsRevPct * 0.9 ? 'positive' : 'warning' },
+      { label: 'Progress / Elapsed Ratio', value: `${elapsedPaceRatioPct.toFixed(1)}%`, status: elapsedPaceRatioPct >= 90 ? 'positive' : elapsedPaceRatioPct >= 75 ? 'warning' : 'critical' },
+      { label: 'Schedule Slip Gap', value: `${(actualProgressVal - timeElapsedVsRevPct).toFixed(1)}%`, status: actualProgressVal >= timeElapsedVsRevPct ? 'positive' : 'warning' }
+    ]
+  });
+
+  const group5Subs = [g5_1TimeSub, g5_2CostSub, g5_3ElapsedSub];
+  const group5Earned = round2(group5Subs.reduce((s, x) => s + x.earnedPoints, 0));
+  const group5ScorePct = clampPct((group5Earned / 20) * 100);
+  const group5Grade = getPerformanceAuditGrade(group5ScorePct);
+
+  // =========================================================================
+  // GROUP 6: KEY PERFORMANCE INDICATORS (KPIs) — FROM KPI PAGE (15 pts base)
+  // Exact 6 sub-criteria requested:
+  //   6.1 Advance recovery (2.5 pts)
+  //   6.2 Design management — G6 (2.5 pts)
+  //   6.3 Subcontractor assessment — SC12.2 (2.0 pts)
+  //   6.4 Guarantee & Insurance validity — SC12.3 + Bonds Register (3.0 pts)
+  //   6.5 Engineer’s facility — SC12.4 (2.0 pts)
+  //   6.6 EOHS (Environment, OHS & Traffic) — G9 (3.0 pts)
+  // =========================================================================
+  // 6.1 Advance Recovery (2.5 pts) — FIDIC Cl. 14.2 progress-relative recovery curve
+  const expectedAdvRecoveryPct = advancePaidEtb <= 0
+    ? 0
+    : actualProgressVal <= 15
+      ? 0
+      : Math.min(100, ((actualProgressVal - 15) / 65) * 100);
+  const g6_1AdvScorePct = advancePaidEtb <= 0
+    ? 100
+    : advRecoveryPct >= 99.5
+      ? 100
+      : expectedAdvRecoveryPct <= 0
+        ? 100
+        : advRecoveryPct >= expectedAdvRecoveryPct
+          ? 100
+          : clampPct((advRecoveryPct / expectedAdvRecoveryPct) * 100);
+  const g6_1AdvSub = buildSubCriterion({
+    id: 'G6-1',
+    name: 'Advance Recovery (FIDIC Cl. 14.2)',
+    maxPoints: 2.5,
+    scorePct: g6_1AdvScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Compares cumulative advance repayment % against FIDIC Cl. 14.2 expected recovery curve (begins after 15% progress, 100% amortized by 80% progress). No advance liability = Full marks.',
+    deductionJustification: advancePaidEtb <= 0
+      ? 'No deduction: Zero advance payment drawn / no outstanding advance liability.'
+      : g6_1AdvScorePct >= 99.5
+        ? `No deduction: Advance recovery (${advRecoveryPct.toFixed(1)}%) meets/exceeds expected FIDIC Cl. 14.2 recovery (${expectedAdvRecoveryPct.toFixed(1)}% at ${actualProgressVal.toFixed(1)}% progress).`
+        : `Deducted ${round2(2.5 * (1 - g6_1AdvScorePct / 100)).toFixed(2)} pts: Recovered ${advRecoveryPct.toFixed(1)}% (ETB ${(advanceRepaidEtb / 1e6).toFixed(2)}M / ${(advancePaidEtb / 1e6).toFixed(2)}M) vs expected ${expectedAdvRecoveryPct.toFixed(1)}% at ${actualProgressVal.toFixed(1)}% progress.`,
+    evidenceMetrics: [
+      { label: 'Advance Recovered %', value: advancePaidEtb > 0 ? `${advRecoveryPct.toFixed(1)}%` : 'N/A (No Advance)', status: g6_1AdvScorePct >= 90 ? 'positive' : g6_1AdvScorePct >= 70 ? 'warning' : 'critical' },
+      { label: 'Expected Recovery %', value: `${expectedAdvRecoveryPct.toFixed(1)}%`, status: 'neutral' },
+      { label: 'Unamortized Balance', value: `ETB ${(unamortizedAdvanceEtb / 1e6).toFixed(2)}M`, status: unamortizedAdvanceEtb <= 0 || advRecoveryPct >= expectedAdvRecoveryPct ? 'positive' : 'warning' }
+    ]
+  });
+
+  // 6.2 Design Management — KPI Page G6 (2.5 pts)
+  const g6_2DesignScorePct = clampPct(g6Score);
+  const g6_2DesignSub = buildSubCriterion({
+    id: 'G6-2',
+    name: 'Design Management (KPI Page G6)',
+    maxPoints: 2.5,
+    scorePct: g6_2DesignScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page Goal G6 (Design Management — DB or DBB sub-criteria as applicable to contract type).',
+    deductionJustification: g6_2DesignScorePct >= 99.5
+      ? `No deduction: Full KPI score achieved on Design Management (G6: ${g6_2DesignScorePct.toFixed(1)}%).`
+      : `Deducted ${round2(2.5 * (1 - g6_2DesignScorePct / 100)).toFixed(2)} pts: KPI Goal G6 (Design Management) scored ${g6_2DesignScorePct.toFixed(1)}%.`,
+    evidenceMetrics: [
+      { label: 'KPI G6 Design Score', value: `${g6_2DesignScorePct.toFixed(1)}%`, status: g6_2DesignScorePct >= 85 ? 'positive' : g6_2DesignScorePct >= 65 ? 'warning' : 'critical' },
+      { label: 'Contract Type', value: project.contractType || 'DBB', status: 'neutral' }
+    ]
+  });
+
+  // 6.3 Subcontractor Assessment — KPI Page SC12.2 (2.0 pts)
+  const sc122Raw = getSscScore('SC12.2');
+  const g6_3SubScorePct = clampPct(sc122Raw >= 0 ? sc122Raw : Math.max(0, g12Score));
+  const g6_3SubSub = buildSubCriterion({
+    id: 'G6-3',
+    name: 'Subcontractor Assessment (KPI SC12.2)',
+    maxPoints: 2.0,
+    scorePct: g6_3SubScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page SC12.2 (Mandatory sub-contractors engaged CC-2A 60% & competitive selection CC-2B 40%).',
+    deductionJustification: g6_3SubScorePct >= 99.5
+      ? `No deduction: Full subcontractor compliance achieved (SC12.2: ${g6_3SubScorePct.toFixed(1)}%).`
+      : `Deducted ${round2(2.0 * (1 - g6_3SubScorePct / 100)).toFixed(2)} pts: KPI SC12.2 Subcontractor Assessment scored ${g6_3SubScorePct.toFixed(1)}%.`,
+    evidenceMetrics: [
+      { label: 'SC12.2 Subcontractor KPI', value: `${g6_3SubScorePct.toFixed(1)}%`, status: g6_3SubScorePct >= 85 ? 'positive' : g6_3SubScorePct >= 65 ? 'warning' : 'critical' },
+      { label: 'G12 Contract Ref', value: `${g12Score.toFixed(1)}%`, status: 'neutral' }
+    ]
+  });
+
+  // 6.4 Guarantee & Insurance Validity — KPI Page SC12.3 + Bonds Register (3.0 pts)
   const bondsList = (project.bonds || []).filter(b => b.status !== 'N/A');
   const expiredBonds = bondsList.filter(b => !isBondNeutralStatus(b.status) && getBondEvaluation(b).isExpired);
   const perfBonds = bondsList.filter(b => b.type.toLowerCase().includes('performance'));
@@ -1314,362 +1651,107 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const requiredPerfVal = origContractVal * 0.10;
   const validPerfBondSum = perfBonds.filter(b => !getBondEvaluation(b).isExpired).reduce((s, b) => s + (b.amount || 0), 0);
   const expiredPerfCount = expiredBonds.filter(b => perfBonds.includes(b)).length;
-  const expiredAdvCount = expiredBonds.filter(b => advBonds.includes(b)).length;
   const expiredInsCount = expiredBonds.filter(b => insPolicies.includes(b)).length;
-  const otherExpiredCount = Math.max(0, expiredBonds.length - expiredPerfCount - expiredAdvCount - expiredInsCount);
+  const otherExpiredCount = Math.max(0, expiredBonds.length - expiredPerfCount - expiredBonds.filter(b => advBonds.includes(b)).length - expiredInsCount);
 
   const perfAdequate = perfBonds.length > 0 && expiredPerfCount === 0 && (requiredPerfVal <= 0 || validPerfBondSum <= 0 || validPerfBondSum >= requiredPerfVal * 0.95);
   const advAdequate = advBonds.length === 0
     ? unamortizedAdvanceEtb <= 0
     : advBonds.every(b => isBondNeutralStatus(b.status) || !getBondEvaluation(b).isExpired);
   const insValidCount = insPolicies.filter(b => isBondNeutralStatus(b.status) || !getBondEvaluation(b).isExpired).length;
-  const sc123ScoreVal = Math.max(0, getSscScore('SC12.3'));
+  const sc123Raw = getSscScore('SC12.3');
 
-  let secScorePct = 100;
+  let bondsRegScorePct = 100;
   if (bondsList.length > 0) {
-    if (!perfAdequate) secScorePct -= 30;
-    if (!advAdequate) secScorePct -= 25;
-    if (expiredInsCount > 0) secScorePct -= Math.min(30, expiredInsCount * 15);
-    if (otherExpiredCount > 0) secScorePct -= Math.min(20, otherExpiredCount * 10);
+    if (!perfAdequate) bondsRegScorePct -= 30;
+    if (!advAdequate) bondsRegScorePct -= 25;
+    if (expiredInsCount > 0) bondsRegScorePct -= Math.min(30, expiredInsCount * 15);
+    if (otherExpiredCount > 0) bondsRegScorePct -= Math.min(20, otherExpiredCount * 10);
   }
-  const g3_4BondScorePct = bondsList.length > 0 ? clampPct(secScorePct) : sc123ScoreVal;
-  const g3_4BondSub = buildSubCriterion({
-    id: 'G3-4',
-    name: 'Valid Bond Value & Insurance',
-    maxPoints: 4.0,
-    scorePct: g3_4BondScorePct,
+  bondsRegScorePct = clampPct(bondsRegScorePct);
+
+  const g6_4BondScorePct = bondsList.length > 0
+    ? (sc123Raw >= 0 ? clampPct((bondsRegScorePct * 0.60) + (sc123Raw * 0.40)) : bondsRegScorePct)
+    : Math.max(0, sc123Raw >= 0 ? sc123Raw : g12Score);
+  const g6_4BondSub = buildSubCriterion({
+    id: 'G6-4',
+    name: 'Guarantee & Insurance Validity (KPI SC12.3)',
+    maxPoints: 3.0,
+    scorePct: g6_4BondScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: 'Critical instrument deductions: Perf. Bond expired/inadequate (-30%), Advance Guarantee expired/missing while unamortized (-25%), expired Insurance (-15% ea, max -30%), other expired securities (-10% ea, max -20%).',
-    deductionJustification: expiredBonds.length === 0 && perfAdequate && advAdequate
-      ? `No deduction: All ${bondsList.length} securities & insurance policies (${insPolicies.length} insurance) are active/recovered and meet contractual coverage.`
-      : `Deducted ${round2(4.0 * (1 - g3_4BondScorePct / 100)).toFixed(2)} pts: ${expiredBonds.length} expired instrument(s) (${expiredBonds.map(b => b.type).join(', ') || 'none'}); Perf Bond ${perfAdequate ? 'adequate' : 'deficient/expired'}; Adv Guarantee ${advAdequate ? 'valid' : 'deficient'}; Insurance ${insValidCount}/${insPolicies.length} active.`,
+    ruleApplied: 'Blends live Bonds & Insurance Register validation (60%: Perf. Bond, Advance Guarantee & CAR/Liability expiry checks) with KPI page SC12.3 (40%).',
+    deductionJustification: expiredBonds.length === 0 && perfAdequate && advAdequate && g6_4BondScorePct >= 99.5
+      ? `No deduction: All ${bondsList.length} securities & insurance policies (${insPolicies.length} insurance) are valid and KPI SC12.3 is compliant.`
+      : `Deducted ${round2(3.0 * (1 - g6_4BondScorePct / 100)).toFixed(2)} pts: ${expiredBonds.length} expired instrument(s); Perf Bond ${perfAdequate ? 'adequate' : 'deficient/expired'}; Adv Guarantee ${advAdequate ? 'valid' : 'deficient'}; Insurance ${insValidCount}/${insPolicies.length} active; SC12.3 KPI ${sc123Raw >= 0 ? sc123Raw.toFixed(0) + '%' : 'N/A'}.`,
     evidenceMetrics: [
       { label: 'Active vs Expired Bonds', value: `${bondsList.length - expiredBonds.length}/${bondsList.length} Valid (${expiredBonds.length} Exp)`, status: expiredBonds.length === 0 ? 'positive' : 'critical' },
-      { label: 'Performance Bond', value: validPerfBondSum > 0 ? `ETB ${(validPerfBondSum / 1e6).toFixed(2)}M (${perfAdequate ? 'OK' : 'Short'})` : `${perfBonds.length} logged`, status: perfAdequate ? 'positive' : 'critical' },
+      { label: 'SC12.3 Guarantee KPI', value: sc123Raw >= 0 ? `${sc123Raw.toFixed(1)}%` : 'Auto-tracked', status: sc123Raw >= 85 || sc123Raw < 0 ? 'positive' : 'warning' },
       { label: 'Insurance Policies', value: `${insValidCount}/${insPolicies.length} Active`, status: insValidCount === insPolicies.length ? 'positive' : 'critical' }
     ]
   });
 
-  // 3.5 Claims & Variations Administration (4.0 pts)
-  const cl4Score = Math.max(0, getKpiScorePct(kpis.find(k => k.itemId === 'CL-4')));
-  const claimResolutionPct = claimsList.length > 0
-    ? (resolvedClaims.length / claimsList.length) * 100
-    : (claimIssues.length > 0 ? (resolvedClaimIssues.length / claimIssues.length) * 100 : 100);
-  const g3_5ClaimScorePct = clampPct((Math.max(0, g7Score) * 0.50) + (claimResolutionPct * 0.30) + ((cl4Score > 0 ? cl4Score : g7Score) * 0.20));
-  const g3_5ClaimSub = buildSubCriterion({
-    id: 'G3-5',
-    name: 'Claims & Variations Substantiation',
-    maxPoints: 4.0,
-    scorePct: g3_5ClaimScorePct,
-    attributionScope: 'Shared / Context-Adjusted',
-    ruleApplied: 'Assesses contractor notice timeliness, contemporary records & substantiation (CL-4 / G7), alongside resolution progress.',
-    deductionJustification: g3_5ClaimScorePct >= 99.5
-      ? `No deduction: Claims/variations timely notified and substantiated (G7: ${g7Score.toFixed(1)}%, ${resolvedClaims.length}/${claimsList.length} resolved).`
-      : `Deducted ${round2(4.0 * (1 - g3_5ClaimScorePct / 100)).toFixed(2)} pts: G7 Claim & Dispute rating at ${g7Score.toFixed(1)}% with ${claimsList.length - resolvedClaims.length} pending claim(s) and ${voList.length - approvedVos.length} VO(s) awaiting determination.`,
+  // 6.5 Engineer’s Facility — KPI Page SC12.4 (2.0 pts)
+  const sc124Raw = getSscScore('SC12.4');
+  const g6_5FacScorePct = clampPct(sc124Raw >= 0 ? sc124Raw : Math.max(0, g12Score));
+  const g6_5FacSub = buildSubCriterion({
+    id: 'G6-5',
+    name: "Engineer’s Facility (KPI SC12.4)",
+    maxPoints: 2.0,
+    scorePct: g6_5FacScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: "Directly pulled from KPI page SC12.4 (Provision & maintenance of Engineer's site facilities & equipment).",
+    deductionJustification: g6_5FacScorePct >= 99.5
+      ? `No deduction: Engineer’s facilities fully compliant (SC12.4: ${g6_5FacScorePct.toFixed(1)}%).`
+      : `Deducted ${round2(2.0 * (1 - g6_5FacScorePct / 100)).toFixed(2)} pts: KPI SC12.4 Engineer’s Facility scored ${g6_5FacScorePct.toFixed(1)}%.`,
     evidenceMetrics: [
-      { label: 'G7 Claims & Dispute Score', value: `${g7Score.toFixed(1)}%`, status: g7Score >= 80 ? 'positive' : 'warning' },
-      { label: 'Claims Resolved', value: `${resolvedClaims.length}/${claimsList.length} (Issues: ${resolvedClaimIssues.length}/${claimIssues.length})`, status: claimResolutionPct >= 80 ? 'positive' : 'warning' },
-      { label: 'Variation Orders', value: `${approvedVos.length}/${voList.length} Approved`, status: 'neutral' }
+      { label: "SC12.4 Engineer's Facility", value: `${g6_5FacScorePct.toFixed(1)}%`, status: g6_5FacScorePct >= 85 ? 'positive' : g6_5FacScorePct >= 65 ? 'warning' : 'critical' }
     ]
   });
 
-  const group3Subs = [g3_1CostSub, g3_2TimeSub, g3_3CashSub, g3_4BondSub, g3_5ClaimSub];
-  const group3Earned = round2(group3Subs.reduce((s, x) => s + x.earnedPoints, 0));
-  const group3ScorePct = clampPct((group3Earned / 20) * 100);
-  const group3Grade = getPerformanceAuditGrade(group3ScorePct);
-
-  // =========================================================================
-  // GROUP 4: RESOURCE MOBILIZATION & RISK MANAGEMENT (Max Weight: 15 pts)
-  // =========================================================================
-  // 4.1 Monthly Resource Mobilization (6.0 pts)
-  const resSummary = computeResourceMobSummary(project, selectedMonth);
-  const eqIdleUnits = dailySiteLogs.reduce(
-    (s, d) => s + (d.equipmentFleet || []).reduce((es, eq) => es + (eq.standbyCount || 0) + (eq.breakdownCount || 0), 0),
-    0
-  );
-  const eqOpUnits = dailySiteLogs.reduce(
-    (s, d) => s + (d.equipmentFleet || []).reduce((es, eq) => es + (eq.operatingCount || 0), 0),
-    0
-  );
-  const idlePenaltyPct = (eqOpUnits + eqIdleUnits) > 0 && (eqIdleUnits / (eqOpUnits + eqIdleUnits)) > 0.25 ? 8 : 0;
-  const resParts: Array<{ pct: number; wt: number }> = [];
-  if (resSummary.personnelPlanned > 0) resParts.push({ pct: resSummary.personnelRatioPct, wt: 0.30 });
-  if (resSummary.equipmentPlanned > 0) resParts.push({ pct: resSummary.equipmentRatioPct, wt: 0.35 });
-  if (resSummary.productionTarget > 0) resParts.push({ pct: resSummary.productionRatioPct, wt: 0.20 });
-  if (resSummary.supplyTarget > 0) resParts.push({ pct: resSummary.supplyRatioPct, wt: 0.15 });
-  const resWtSum = resParts.reduce((s, x) => s + x.wt, 0);
-  const rawMonthlyMobPct = resWtSum > 0
-    ? resParts.reduce((s, x) => s + x.pct * x.wt, 0) / resWtSum
-    : Math.max(0, getKpiScorePct(kpis.find(k => k.itemId === 'CC-4')));
-  const g4_1ResScorePct = clampPct(rawMonthlyMobPct - idlePenaltyPct);
-  const g4_1ResSub = buildSubCriterion({
-    id: 'G4-1',
-    name: `Monthly Resource Mobilization (${selectedMonth})`,
-    maxPoints: 6.0,
-    scorePct: g4_1ResScorePct,
-    ruleApplied: 'Compares monthly key personnel, labor, plant/equipment, and material deployment vs plan; penalizes shortages & idle/broken plant.',
-    deductionJustification: g4_1ResScorePct >= 99.5
-      ? `No deduction: Full mobilization achieved for ${selectedMonth} (${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned} fleet, ${resSummary.personnelPresent}/${resSummary.personnelPlanned} key personnel).`
-      : `Deducted ${round2(6.0 * (1 - g4_1ResScorePct / 100)).toFixed(2)} pts: Fleet ${resSummary.equipmentRatioPct.toFixed(1)}% (${resSummary.equipmentDeficit} deficit), Personnel ${resSummary.personnelRatioPct.toFixed(1)}%, Production ${resSummary.productionRatioPct.toFixed(1)}%, Supply ${resSummary.supplyRatioPct.toFixed(1)}%${idlePenaltyPct > 0 ? '; excess idle/breakdown plant penalty applied' : ''}.`,
-    evidenceMetrics: [
-      { label: 'Source Cycle', value: resSummary.selectedMonthMatched ? `${selectedMonth} Record` : (resSummary.monthLabels[0] || 'Snapshot'), status: resSummary.selectedMonthMatched ? 'positive' : 'neutral' },
-      { label: 'Equipment Deployed', value: `${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned} (${resSummary.equipmentRatioPct.toFixed(1)}%)`, status: resSummary.equipmentRatioPct >= 85 ? 'positive' : 'warning' },
-      { label: 'Key Personnel', value: `${resSummary.personnelPresent}/${resSummary.personnelPlanned} (${resSummary.personnelRatioPct.toFixed(1)}%)`, status: resSummary.personnelRatioPct >= 90 ? 'positive' : 'warning' },
-      { label: 'Idle/Breakdown Ratio', value: (eqOpUnits + eqIdleUnits) > 0 ? `${((eqIdleUnits / (eqOpUnits + eqIdleUnits)) * 100).toFixed(0)}%` : 'N/A', status: idlePenaltyPct > 0 ? 'warning' : 'positive' },
-      { label: 'Materials / Production', value: `Prod ${resSummary.productionRatioPct.toFixed(0)}% / Sup ${resSummary.supplyRatioPct.toFixed(0)}%`, status: 'neutral' }
-    ]
-  });
-
-  // 4.2 Project Risk (4.5 pts) -> <50% full marks; proportional deduction toward & above 60%
-  const risksList = project.risks || [];
-  const activeRisks = risksList.filter(r => r.status === 'Active');
-  const criticalRisks = activeRisks.filter(r => r.probability * r.impact >= 12);
-  const rk4Raw = getKpiScorePct(kpis.find(k => k.itemId === 'RK-4'));
-  const computedActiveExposurePct = activeRisks.length > 0
-    ? (activeRisks.reduce((s, r) => s + ((r.probability * r.impact) / 25) * 100, 0) / activeRisks.length)
-    : (rk4Raw >= 0 ? Math.max(0, 100 - rk4Raw) : 25);
-  const projectRiskExposurePct = clampPct(computedActiveExposurePct);
-  const g4_2RiskScorePct = computeRiskExposureScorePct(projectRiskExposurePct);
-  const g4_2RiskSub = buildSubCriterion({
-    id: 'G4-2',
-    name: 'Project Risk Exposure Threshold',
-    maxPoints: 4.5,
-    scorePct: g4_2RiskScorePct,
-    ruleApplied: '< 50% exposure = Full marks (4.50 pts); >= 50% to 60%+ applies proportional deductions.',
-    deductionJustification: projectRiskExposurePct < 50
-      ? `No deduction: Composite project risk exposure is ${projectRiskExposurePct.toFixed(1)}% (< 50% full-marks threshold across ${activeRisks.length} active risks).`
-      : `Deducted ${round2(4.5 * (1 - g4_2RiskScorePct / 100)).toFixed(2)} pts: Project risk exposure is ${projectRiskExposurePct.toFixed(1)}% (>= 50% threshold; ${criticalRisks.length} high/critical risks active).`,
-    evidenceMetrics: [
-      { label: 'Risk Exposure Index', value: `${projectRiskExposurePct.toFixed(1)}%`, status: projectRiskExposurePct < 50 ? 'positive' : projectRiskExposurePct < 60 ? 'warning' : 'critical' },
-      { label: 'Active / Critical Risks', value: `${activeRisks.length} Active (${criticalRisks.length} Critical)`, status: criticalRisks.length === 0 ? 'positive' : 'warning' }
-    ]
-  });
-
-  // 4.3 Risk Register & Mitigation (4.5 pts)
-  const mitigatedRisks = risksList.filter(r => r.status === 'Mitigated' || r.status === 'Retired');
-  const documentedMitigations = risksList.filter(r => Boolean((r.mitigation || r.mitigationAction || '').trim()));
-  const registerCoveragePct = risksList.length > 0
-    ? ((documentedMitigations.length / risksList.length) * 60) + ((mitigatedRisks.length / risksList.length) * 40)
-    : Math.max(0, g8Score);
-  const hseIssues = issuesList.filter(i => {
-    const cat = String(i.category || '').toLowerCase();
-    return cat.includes('safety') || cat.includes('environmental') || cat.includes('ehs') || cat.includes('esosh');
-  });
-  const openHseIssues = hseIssues.filter(i => i.currentStatus !== 'Resolved / Approved' && i.currentStatus !== 'Rejected / Closed');
-  const hseMitScore = clampPct(g9Score - (openHseIssues.length * 8));
-  const supplyRiskScore = resSummary.supplyTarget > 0 ? resSummary.supplyRatioPct : 85;
-  const g4_3RegScorePct = clampPct((Math.max(0, g8Score) * 0.35) + (registerCoveragePct * 0.25) + (hseMitScore * 0.25) + (supplyRiskScore * 0.15));
-  const g4_3RegSub = buildSubCriterion({
-    id: 'G4-3',
-    name: 'Risk Register, Supply-Chain & HSE Mitigation',
-    maxPoints: 4.5,
-    scorePct: g4_3RegScorePct,
-    ruleApplied: 'Assesses risk register updates, mitigation effectiveness, supply-chain risk, and HSE risk exposure.',
-    deductionJustification: g4_3RegScorePct >= 99.5
-      ? `No deduction: Risk register (${risksList.length} items) updated with full mitigations, low supply-chain risk, and strong HSE control (${g9Score.toFixed(1)}%).`
-      : `Deducted ${round2(4.5 * (1 - g4_3RegScorePct / 100)).toFixed(2)} pts: G8 Risk Mgmt ${g8Score.toFixed(1)}%, mitigated ratio ${mitigatedRisks.length}/${risksList.length}, open HSE issues: ${openHseIssues.length}, supply-chain index ${supplyRiskScore.toFixed(0)}%.`,
-    evidenceMetrics: [
-      { label: 'G8 Risk Register Score', value: `${g8Score.toFixed(1)}%`, status: g8Score >= 75 ? 'positive' : 'warning' },
-      { label: 'Mitigated / Total Risks', value: `${mitigatedRisks.length}/${risksList.length} (${documentedMitigations.length} plans)`, status: 'neutral' },
-      { label: 'HSE Control (G9)', value: `${g9Score.toFixed(1)}% (${openHseIssues.length} open)`, status: openHseIssues.length === 0 ? 'positive' : 'warning' }
-    ]
-  });
-
-  const group4Subs = [g4_1ResSub, g4_2RiskSub, g4_3RegSub];
-  const group4Earned = round2(group4Subs.reduce((s, x) => s + x.earnedPoints, 0));
-  const group4ScorePct = clampPct((group4Earned / 15) * 100);
-  const group4Grade = getPerformanceAuditGrade(group4ScorePct);
-
-  // =========================================================================
-  // GROUP 5: QUALITY ASSURANCE & CONTROL (QA/QC) (Max Weight: 20 pts)
-  // =========================================================================
-  // 5.1 Specification & Workmanship Compliance (5.0 pts)
-  const sc51 = Math.max(0, getSscScore('SC5.1'));
-  const sc52 = Math.max(0, getSscScore('SC5.2'));
-  const sc58 = Math.max(0, getSscScore('SC5.8'));
-  const specBlend = [sc51, sc52, sc58, g6Score].filter(v => v >= 0);
-  const g5_1SpecScorePct = clampPct(specBlend.length > 0 ? specBlend.reduce((a, b) => a + b, 0) / specBlend.length : g5Score);
-  const g5_1SpecSub = buildSubCriterion({
-    id: 'G5-1',
-    name: 'Specification & Workmanship Compliance',
-    maxPoints: 5.0,
-    scorePct: g5_1SpecScorePct,
-    ruleApplied: 'Assesses conformity with technical specs, approved shop drawings, and method statements (G5/G6).',
-    deductionJustification: g5_1SpecScorePct >= 99.5
-      ? `No deduction: Full conformity with technical specifications, approved drawings, and method statements (${g5_1SpecScorePct.toFixed(1)}%).`
-      : `Deducted ${round2(5.0 * (1 - g5_1SpecScorePct / 100)).toFixed(2)} pts: Workmanship/spec conformity weighted at ${g5_1SpecScorePct.toFixed(1)}% across G5 QA (${g5Score.toFixed(1)}%) and G6 Design (${g6Score.toFixed(1)}%).`,
-    evidenceMetrics: [
-      { label: 'G5 Quality Rating', value: `${g5Score.toFixed(1)}%`, status: g5Score >= 85 ? 'positive' : 'warning' },
-      { label: 'G6 Design / Drawings', value: `${g6Score.toFixed(1)}%`, status: g6Score >= 85 ? 'positive' : 'warning' },
-      { label: 'Pavement Layer Sync', value: `${meanLinearLayerPct.toFixed(1)}%`, status: meanLinearLayerPct >= 80 ? 'positive' : 'warning' }
-    ]
-  });
-
-  // 5.2 Inspections & Testing (5.0 pts)
-  const wirPassRate = wirList.length > 0 ? (wirApprovedCount / wirList.length) * 100 : g5Score;
-  const dailyQcPassRate = dailyQcEval.length > 0 ? (dailyQcPass.length / dailyQcEval.length) * 100 : wirPassRate;
-  const matCertPassRate = matList.length > 0 ? (matApprovedCount / matList.length) * 100 : g5Score;
-  const g5_2InspScorePct = clampPct((wirPassRate * 0.40) + (dailyQcPassRate * 0.30) + (matCertPassRate * 0.30));
-  const g5_2InspSub = buildSubCriterion({
-    id: 'G5-2',
-    name: 'Inspections & Testing (ITP / Lab / Materials)',
-    maxPoints: 5.0,
-    scorePct: g5_2InspScorePct,
-    ruleApplied: 'Evaluates ITP adherence, WIR first-time pass rate, lab/field QC test results, and material quality certificates.',
-    deductionJustification: g5_2InspScorePct >= 99.5
-      ? `No deduction: 100% pass rate across WIR inspections (${wirApprovedCount}/${wirList.length}), Daily QC tests (${dailyQcPass.length}/${dailyQcEval.length}), and material certs (${matApprovedCount}/${matList.length}).`
-      : `Deducted ${round2(5.0 * (1 - g5_2InspScorePct / 100)).toFixed(2)} pts: WIR pass rate ${wirPassRate.toFixed(1)}% (${wirApprovedCount}/${wirList.length}), Daily QC ${dailyQcPassRate.toFixed(1)}%, Material approvals ${matCertPassRate.toFixed(1)}%.`,
-    evidenceMetrics: [
-      { label: 'WIR Pass Rate', value: wirList.length > 0 ? `${wirApprovedCount}/${wirList.length} (${wirPassRate.toFixed(0)}%)` : 'No WIRs', status: wirPassRate >= 85 ? 'positive' : 'warning' },
-      { label: 'Daily Site QC Tests', value: dailyQcEval.length > 0 ? `${dailyQcPass.length}/${dailyQcEval.length} (${dailyQcPassRate.toFixed(0)}%)` : 'No logs', status: dailyQcPassRate >= 85 ? 'positive' : 'warning' },
-      { label: 'Material Quality Certs', value: matList.length > 0 ? `${matApprovedCount}/${matList.length} (${matCertPassRate.toFixed(0)}%)` : 'No submittals', status: matCertPassRate >= 85 ? 'positive' : 'warning' }
-    ]
-  });
-
-  // 5.3 Non-Conformance & Rework (5.0 pts) -> Full marks for zero critical NCRs; deduct proportionally for open/overdue/repeat
-  const ql3aScore = getKpiScorePct(kpis.find(k => k.itemId === 'QL-3A'));
-  let ncrDeductionPct = 0;
-  ncrDeductionPct += criticalNcrCount * 35;
-  ncrDeductionPct += highNcrCount * 15;
-  ncrDeductionPct += Math.max(0, dlpOpen.length - criticalNcrCount - highNcrCount) * 8;
-  ncrDeductionPct += overdueNcrCount * 12;
-  ncrDeductionPct += wirRejectedCount * 6;
-  const rawNcrScore = clampPct(100 - ncrDeductionPct);
-  const g5_3NcrScorePct = (criticalNcrCount === 0 && dlpOpen.length === 0 && overdueNcrCount === 0 && wirRejectedCount === 0)
-    ? (ql3aScore >= 0 ? clampPct(Math.max(95, ql3aScore)) : 100)
-    : rawNcrScore;
-  const g5_3NcrSub = buildSubCriterion({
-    id: 'G5-3',
-    name: 'Non-Conformance (NCR) & Rework Closure',
-    maxPoints: 5.0,
-    scorePct: g5_3NcrScorePct,
-    ruleApplied: 'Zero critical/open NCRs = Full marks (5.00 pts); proportional deductions for critical, open, overdue, or repeat defects.',
-    deductionJustification: g5_3NcrScorePct >= 99.5
-      ? `No deduction: Zero critical or open NCRs (${dlpClosed}/${dlpList.length} closed, 0 rejected WIRs).`
-      : `Deducted ${round2(5.0 * (1 - g5_3NcrScorePct / 100)).toFixed(2)} pts: ${criticalNcrCount} critical NCR(s), ${dlpOpen.length} open defect(s), ${overdueNcrCount} overdue, ${wirRejectedCount} rejected/repeat WIR(s), rework est. ETB ${reworkCostEtb.toLocaleString()}.`,
-    evidenceMetrics: [
-      { label: 'Critical / Open NCRs', value: `${criticalNcrCount} Crit / ${dlpOpen.length} Open`, status: criticalNcrCount === 0 && dlpOpen.length === 0 ? 'positive' : 'critical' },
-      { label: 'Overdue / Repeat Rework', value: `${overdueNcrCount} Overdue / ${wirRejectedCount} Rej. WIR`, status: overdueNcrCount === 0 && wirRejectedCount === 0 ? 'positive' : 'warning' },
-      { label: 'Defects Closed / Rework Cost', value: `${dlpClosed}/${dlpList.length} (ETB ${(reworkCostEtb / 1000).toFixed(0)}k)`, status: 'neutral' }
-    ]
-  });
-
-  // 5.4 QA/QC Documentation (5.0 pts)
-  const cc1fScore = getKpiScorePct(kpis.find(k => k.itemId === 'CC-1F'));
-  const dlpClosurePct = dlpList.length > 0 ? (dlpClosed / dlpList.length) * 100 : 100;
-  const qaDocsRate = dailyActs.length > 0 ? 100 : 65;
-  const g5_4DocScorePct = clampPct((g5Score * 0.45) + (dlpClosurePct * 0.30) + ((cc1fScore >= 0 ? cc1fScore : qaDocsRate) * 0.25));
-  const g5_4DocSub = buildSubCriterion({
-    id: 'G5-4',
-    name: 'QA/QC Records, As-Builts & Snag Rectification',
-    maxPoints: 5.0,
-    scorePct: g5_4DocScorePct,
-    ruleApplied: 'Verifies completeness & timeliness of QA/QC logs, as-built updates, and punch-list rectification.',
-    deductionJustification: g5_4DocScorePct >= 99.5
-      ? `No deduction: QA/QC records, daily logs (${dailyActs.length} entries), and punch-list closure (${dlpClosurePct.toFixed(0)}%) are complete.`
-      : `Deducted ${round2(5.0 * (1 - g5_4DocScorePct / 100)).toFixed(2)} pts: Punch-list closure at ${dlpClosurePct.toFixed(1)}%, G5 documentation compliance ${g5Score.toFixed(1)}%, daily QA entries: ${dailyActs.length}.`,
-    evidenceMetrics: [
-      { label: 'Punch-List Rectified', value: dlpList.length > 0 ? `${dlpClosed}/${dlpList.length} (${dlpClosurePct.toFixed(0)}%)` : '100% Clear', status: dlpClosurePct >= 90 ? 'positive' : 'warning' },
-      { label: 'Daily QC Log Records', value: `${dailyActs.length} site activities`, status: dailyActs.length > 0 ? 'positive' : 'warning' }
-    ]
-  });
-
-  const group5Subs = [g5_1SpecSub, g5_2InspSub, g5_3NcrSub, g5_4DocSub];
-  const group5Earned = round2(group5Subs.reduce((s, x) => s + x.earnedPoints, 0));
-  const group5ScorePct = clampPct((group5Earned / 20) * 100);
-  const group5Grade = getPerformanceAuditGrade(group5ScorePct);
-
-  // =========================================================================
-  // GROUP 6: KEY PERFORMANCE INDICATORS (KPIs) & GOVERNANCE (Max Weight: 10 pts)
-  // =========================================================================
-  // 6.1 Core KPI Scorecard (4.0 pts)
-  const hseScore = clampPct((g9Score * 0.75) + (g11Score * 0.25));
-  const g6_1KpiScorePct = clampPct(
-    (milestoneRate * 0.35) +
-    (g5_2InspScorePct * 0.35) +
-    (hseScore * 0.30)
-  );
-  const g6_1KpiSub = buildSubCriterion({
-    id: 'G6-1',
-    name: 'Core KPI Scorecard (Milestones, Quality & HSE)',
-    maxPoints: 4.0,
-    scorePct: g6_1KpiScorePct,
-    ruleApplied: 'Weighted composite of milestone achievement rate (35%), inspection pass rate (35%), and safety/HSE metrics (30%).',
-    deductionJustification: g6_1KpiScorePct >= 99.5
-      ? `No deduction: All core KPIs (Milestones ${msAchieved}/${msItems.length}, Inspections ${g5_2InspScorePct.toFixed(1)}%, HSE ${hseScore.toFixed(1)}%) achieve target.`
-      : `Deducted ${round2(4.0 * (1 - g6_1KpiScorePct / 100)).toFixed(2)} pts: Core KPI composite is ${g6_1KpiScorePct.toFixed(1)}% (Milestones ${milestoneRate.toFixed(0)}%, Inspections ${g5_2InspScorePct.toFixed(1)}%, HSE ${hseScore.toFixed(1)}%).`,
-    evidenceMetrics: [
-      { label: 'Milestone Rate', value: `${msAchieved}/${msItems.length} (${milestoneRate.toFixed(0)}%)`, status: milestoneRate >= 80 ? 'positive' : 'warning' },
-      { label: 'QA Pass Rate', value: `${g5_2InspScorePct.toFixed(1)}%`, status: g5_2InspScorePct >= 85 ? 'positive' : 'warning' },
-      { label: 'Safety / HSE (G9)', value: `${g9Score.toFixed(1)}% (${openHseIssues.length} open)`, status: g9Score >= 80 ? 'positive' : 'warning' }
-    ]
-  });
-
-  // 6.2 Reporting & Data Accuracy (3.0 pts)
-  const cc1cScore = getKpiScorePct(kpis.find(k => k.itemId === 'CC-1C'));
-  const mprDocsCount = (project.documents || []).filter(d => d.type === 'monthly_report').length;
-  const monthlyLoggedCount = (project.monthly || []).filter(m => m.actual !== null && m.actual !== undefined && String(m.actual) !== '').length;
-  const evmDataCompletePct = evmMetrics.PV > 0 && evmMetrics.EV >= 0 ? 100 : 70;
-  const mprRate = cc1cScore >= 0 ? cc1cScore : (mprDocsCount > 0 || monthlyLoggedCount >= 3 ? 95 : 70);
-  const g6_2RepScorePct = clampPct((mprRate * 0.50) + (evmDataCompletePct * 0.25) + ((wpList.length > 0 ? 100 : 75) * 0.25));
-  const g6_2RepSub = buildSubCriterion({
-    id: 'G6-2',
-    name: 'Reporting & Data Accuracy (MPR / EVM / Schedule)',
+  // 6.6 EOHS (Environment, Occupational Health & Safety) — KPI Page G9 (3.0 pts)
+  const sc91Val = safeSsc(getSscScore('SC9.1'), g9Score);
+  const sc92Val = safeSsc(getSscScore('SC9.2'), g9Score);
+  const sc93Val = safeSsc(getSscScore('SC9.3'), g9Score);
+  const g6_6EohsScorePct = clampPct(g9Score);
+  const g6_6EohsSub = buildSubCriterion({
+    id: 'G6-6',
+    name: 'EOHS — Environment, OHS & Safety (KPI Page G9)',
     maxPoints: 3.0,
-    scorePct: g6_2RepScorePct,
-    ruleApplied: 'Evaluates timeliness, completeness & accuracy of monthly reports, EVM submissions, and schedule updates.',
-    deductionJustification: g6_2RepScorePct >= 99.5
-      ? `No deduction: Monthly reports (${monthlyLoggedCount} cycles), EVM telemetry, and CPM schedule (${wpList.length} tasks) are complete and accurate.`
-      : `Deducted ${round2(3.0 * (1 - g6_2RepScorePct / 100)).toFixed(2)} pts: Reporting & data accuracy scored ${g6_2RepScorePct.toFixed(1)}% (MPR CC-1C: ${mprRate.toFixed(0)}%, ${monthlyLoggedCount} monthly entries, ${wpList.length} CPM tasks).`,
+    scorePct: g6_6EohsScorePct,
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Directly pulled from KPI page Goal G9: Environmental (SC9.1, 35%), Occupational Health & Safety (SC9.2, 40%), and Traffic Management (SC9.3, 25%).',
+    deductionJustification: g6_6EohsScorePct >= 99.5
+      ? `No deduction: Full EOHS compliance achieved (G9: ${g6_6EohsScorePct.toFixed(1)}%, ${openHseIssues.length} open HSE issues).`
+      : `Deducted ${round2(3.0 * (1 - g6_6EohsScorePct / 100)).toFixed(2)} pts: G9 EOHS scored ${g6_6EohsScorePct.toFixed(1)}% (Env SC9.1: ${sc91Val.toFixed(0)}%, OHS SC9.2: ${sc92Val.toFixed(0)}%, Traffic SC9.3: ${sc93Val.toFixed(0)}%; ${openHseIssues.length} open HSE issues).`,
     evidenceMetrics: [
-      { label: 'Monthly Progress Reports', value: `${monthlyLoggedCount} months (${mprDocsCount} PDFs)`, status: monthlyLoggedCount >= 3 ? 'positive' : 'warning' },
-      { label: 'CC-1C MPR Compliance', value: cc1cScore >= 0 ? `${cc1cScore.toFixed(0)}%` : 'Auto-tracked', status: mprRate >= 85 ? 'positive' : 'warning' },
-      { label: 'EVM & CPM Integrity', value: `${evmDataCompletePct}% / ${wpList.length} tasks`, status: wpList.length > 0 ? 'positive' : 'warning' }
+      { label: 'G9 EOHS Composite', value: `${g6_6EohsScorePct.toFixed(1)}%`, status: g6_6EohsScorePct >= 85 ? 'positive' : g6_6EohsScorePct >= 65 ? 'warning' : 'critical' },
+      { label: 'Env / OHS / Traffic', value: `${sc91Val.toFixed(0)}% / ${sc92Val.toFixed(0)}% / ${sc93Val.toFixed(0)}%`, status: 'neutral' },
+      { label: 'Open HSE Issues', value: `${openHseIssues.length} open`, status: openHseIssues.length === 0 ? 'positive' : 'warning' }
     ]
   });
 
-  // 6.3 Responsiveness & Cooperation (3.0 pts)
-  const rfiNonRejectPct = rfiList.length > 0 ? ((rfiList.length - rfiRejectedCount) / rfiList.length) * 100 : 95;
-  const rfiSlaPct = rfiList.length > 0 ? (rfiOnTimeCount / rfiList.length) * 100 : 95;
-  const issueClosurePct = issuesList.length > 0 ? ((issuesList.length - openIssues.length) / issuesList.length) * 100 : 100;
-  const g6_3RespScorePct = clampPct((Math.max(0, g12Score) * 0.35) + (rfiNonRejectPct * 0.25) + (rfiSlaPct * 0.20) + (issueClosurePct * 0.20));
-  const g6_3RespSub = buildSubCriterion({
-    id: 'G6-3',
-    name: 'Responsiveness & Cooperation (RFI / Instructions / Issues)',
-    maxPoints: 3.0,
-    scorePct: g6_3RespScorePct,
-    ruleApplied: 'Assesses responsiveness to consultant instructions, RFI turnaround, meeting attendance, and dispute/issue resolution.',
-    deductionJustification: g6_3RespScorePct >= 99.5
-      ? `No deduction: Prompt RFI turnaround (${rfiAvgDays.toFixed(1)}d avg), ${g12Score.toFixed(1)}% contract compliance, and ${issuesList.length - openIssues.length}/${issuesList.length} issues resolved.`
-      : `Deducted ${round2(3.0 * (1 - g6_3RespScorePct / 100)).toFixed(2)} pts: G12 compliance at ${g12Score.toFixed(1)}%, RFI SLA ${rfiSlaPct.toFixed(0)}% (${rfiRejectedCount} rejected), and ${openIssues.length} open contractual/site issue(s).`,
-    evidenceMetrics: [
-      { label: 'RFI SLA & Turnaround', value: rfiList.length > 0 ? `${rfiSlaPct.toFixed(0)}% (${rfiAvgDays.toFixed(1)}d avg)` : 'No RFIs', status: rfiSlaPct >= 85 ? 'positive' : 'warning' },
-      { label: 'G12 Contract Governance', value: `${g12Score.toFixed(1)}%`, status: g12Score >= 80 ? 'positive' : 'warning' },
-      { label: 'Issues Resolved', value: `${issuesList.length - openIssues.length}/${issuesList.length} (${openIssues.length} open)`, status: openIssues.length <= 2 ? 'positive' : 'warning' }
-    ]
-  });
-
-  const group6Subs = [g6_1KpiSub, g6_2RepSub, g6_3RespSub];
+  const group6Subs = [g6_1AdvSub, g6_2DesignSub, g6_3SubSub, g6_4BondSub, g6_5FacSub, g6_6EohsSub];
   const group6Earned = round2(group6Subs.reduce((s, x) => s + x.earnedPoints, 0));
-  const group6ScorePct = clampPct((group6Earned / 10) * 100);
+  const group6ScorePct = clampPct((group6Earned / 15) * 100);
   const group6Grade = getPerformanceAuditGrade(group6ScorePct);
 
   // =========================================================================
   // Assemble Specialist 6-Group Output Format (with Master Admin Weightages)
+  // Default weights: 20 / 15 / 15 / 15 / 20 / 15 = 100%
   // =========================================================================
   const wG1 = Math.max(0, Number(activeWeights.scheduleProgress ?? 20));
   const wG2 = Math.max(0, Number(activeWeights.evmPerformance ?? 15));
-  const wG3 = Math.max(0, Number(activeWeights.costTimeCompliance ?? 20));
-  const wG4 = Math.max(0, Number(activeWeights.resourceRisk ?? 15));
-  const wG5 = Math.max(0, Number(activeWeights.qaQc ?? 20));
-  const wG6 = Math.max(0, Number(activeWeights.kpisGovernance ?? 10));
+  const wG3 = Math.max(0, Number(activeWeights.resourceRisk ?? 15));
+  const wG4 = Math.max(0, Number(activeWeights.qaQc ?? 15));
+  const wG5 = Math.max(0, Number(activeWeights.costTimeCompliance ?? 20));
+  const wG6 = Math.max(0, Number(activeWeights.kpisGovernance ?? 15));
 
   const g1Scaled = scaleGroupSubs(group1Subs, 20, wG1);
   const g2Scaled = scaleGroupSubs(group2Subs, 15, wG2);
-  const g3Scaled = scaleGroupSubs(group3Subs, 20, wG3);
+  const g3Scaled = scaleGroupSubs(group3Subs, 15, wG3);
   const g4Scaled = scaleGroupSubs(group4Subs, 15, wG4);
   const g5Scaled = scaleGroupSubs(group5Subs, 20, wG5);
-  const g6Scaled = scaleGroupSubs(group6Subs, 10, wG6);
+  const g6Scaled = scaleGroupSubs(group6Subs, 15, wG6);
 
   const g1Grade = getPerformanceAuditGrade(g1Scaled.scorePct);
   const g2Grade = getPerformanceAuditGrade(g2Scaled.scorePct);
@@ -1682,8 +1764,8 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     {
       groupNumber: 1,
       id: 'schedule_progress',
-      name: groupLabel('scheduleProgress', 'Schedule & Progress Performance'),
-      objective: groupObjective('scheduleProgress', 'Measure adherence to monthly, linear, and cumulative baseline schedules and recovery execution.'),
+      name: groupLabel('scheduleProgress', '1. Linear Progress: Plan vs. Actual'),
+      objective: groupObjective('scheduleProgress', 'Measure monthly & linear pavement execution vs baseline plan, cumulative plan & critical path, amendments incorporation, and recovery look-ahead.'),
       maxWeight: wG1,
       earnedPoints: g1Scaled.earned,
       deductionPoints: round2(Math.max(0, wG1 - g1Scaled.earned)),
@@ -1693,7 +1775,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       letter: g1Grade.letter,
       statusColor: g1Grade.badgeClass,
       summaryFinding: cumVariancePct >= -3
-        ? `Schedule delivery tracks baseline targets (cumulative ${actualProgressVal.toFixed(1)}% vs ${cumTarget.toFixed(1)}%, monthly ${monthRatioPct.toFixed(1)}%).`
+        ? `Linear & cumulative delivery tracks baseline targets (cumulative ${actualProgressVal.toFixed(1)}% vs ${cumTarget.toFixed(1)}%, monthly ${monthRatioPct.toFixed(1)}%).`
         : `Schedule variance detected (${cumVariancePct.toFixed(1)}% cumulative gap, ${negativeFloatWp.length} negative float CPM tasks); recovery enforcement needed.`,
       subCriteria: g1Scaled.subs,
       linkedGoalIds: ['G1', 'G2', 'G4']
@@ -1701,8 +1783,8 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     {
       groupNumber: 2,
       id: 'evm_performance',
-      name: groupLabel('evmPerformance', 'Earned Value Management (EVM)'),
-      objective: groupObjective('evmPerformance', 'Standard PMI/EVM assessment of CPI, SPI, Critical Ratio (CSI = CPI × SPI), EV realization, and EAC/VAC forecasting with PA trend awareness.'),
+      name: groupLabel('evmPerformance', '2. Earned Value Management (EVM): CPI & SPI'),
+      objective: groupObjective('evmPerformance', 'Standard PMI/EVM assessment of CPI, SPI, Critical Ratio (CSI = CPI × SPI), EV realization, and EAC/VAC forecasting.'),
       maxWeight: wG2,
       earnedPoints: g2Scaled.earned,
       deductionPoints: round2(Math.max(0, wG2 - g2Scaled.earned)),
@@ -1719,9 +1801,9 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     },
     {
       groupNumber: 3,
-      id: 'cost_time_compliance',
-      name: groupLabel('costTimeCompliance', 'Cost, Time Overruns & Compliance'),
-      objective: groupObjective('costTimeCompliance', 'Evaluate contractor-attributable cost/time overruns (excluding approved VOs, PA, VAT & excusable EOT), IPC accuracy, securities, and claims substantiation.'),
+      id: 'resource_risk',
+      name: groupLabel('resourceRisk', '3. Resource Mobilization'),
+      objective: groupObjective('resourceRisk', 'Evaluate monthly equipment & plant, key personnel & manpower, and material production & supply mobilization vs plan.'),
       maxWeight: wG3,
       earnedPoints: g3Scaled.earned,
       deductionPoints: round2(Math.max(0, wG3 - g3Scaled.earned)),
@@ -1730,17 +1812,15 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       grade: g3Grade.grade,
       letter: g3Grade.letter,
       statusColor: g3Grade.badgeClass,
-      summaryFinding: expiredBonds.length > 0
-        ? `CRITICAL: ${expiredBonds.length} expired bond/insurance instrument(s); ctr-attributable cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun/lag +${effectiveTimeOverrunPct.toFixed(1)}%.`
-        : `Securities valid (${bondsList.length} active); ctr-attributable cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun/lag +${effectiveTimeOverrunPct.toFixed(1)}%, IPC accuracy ${ipcAccuracyPct.toFixed(0)}%.`,
+      summaryFinding: `Monthly mobilization: Fleet ${resSummary.equipmentRatioPct.toFixed(1)}% (${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned}), Key Staff ${resSummary.personnelRatioPct.toFixed(1)}% (${resSummary.personnelPresent}/${resSummary.personnelPlanned}), Prod/Supply ${resSummary.productionRatioPct.toFixed(0)}%/${resSummary.supplyRatioPct.toFixed(0)}%.`,
       subCriteria: g3Scaled.subs,
-      linkedGoalIds: ['G3', 'G4', 'G7', 'G12']
+      linkedGoalIds: ['G1', 'G12']
     },
     {
       groupNumber: 4,
-      id: 'resource_risk',
-      name: groupLabel('resourceRisk', 'Resource Mobilization & Risk Management'),
-      objective: groupObjective('resourceRisk', 'Evaluate monthly resource deployment and project risk exposure.'),
+      id: 'qa_qc',
+      name: groupLabel('qaQc', '4. Quality Assurance & Control (KPI Page)'),
+      objective: groupObjective('qaQc', 'Direct KPI page Goal G5 evaluation across QA/QC System, Testing, NCR Closure, Material & Process Control, Lab, RFI & Supplier Mgmt.'),
       maxWeight: wG4,
       earnedPoints: g4Scaled.earned,
       deductionPoints: round2(Math.max(0, wG4 - g4Scaled.earned)),
@@ -1749,15 +1829,17 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       grade: g4Grade.grade,
       letter: g4Grade.letter,
       statusColor: g4Grade.badgeClass,
-      summaryFinding: `Monthly fleet mobilization ${resSummary.equipmentRatioPct.toFixed(1)}% (${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned}); project risk exposure ${projectRiskExposurePct.toFixed(1)}% (${projectRiskExposurePct < 50 ? 'within <50% threshold' : 'exceeds 50% threshold'}).`,
+      summaryFinding: criticalNcrCount > 0 || overdueNcrCount > 0
+        ? `KPI G5 Quality at ${g5Score.toFixed(1)}% — ${criticalNcrCount} critical and ${overdueNcrCount} overdue NCR(s) require immediate rectification.`
+        : `KPI G5 Quality rated ${g5Score.toFixed(1)}% (SC5.1 ${sc51Val.toFixed(0)}%, SC5.2 ${sc52Val.toFixed(0)}%, SC5.3 ${sc53Val.toFixed(0)}%, SC5.5 ${sc55Val.toFixed(0)}%, SC5.6 ${sc56Val.toFixed(0)}%).`,
       subCriteria: g4Scaled.subs,
-      linkedGoalIds: ['G8', 'G9', 'G12']
+      linkedGoalIds: ['G5']
     },
     {
       groupNumber: 5,
-      id: 'qa_qc',
-      name: groupLabel('qaQc', 'Quality Assurance & Control (QA/QC)'),
-      objective: groupObjective('qaQc', 'Measure compliance with specifications, standards, and approved drawings.'),
+      id: 'cost_time_compliance',
+      name: groupLabel('costTimeCompliance', '5. Performance Overrun Criteria'),
+      objective: groupObjective('costTimeCompliance', 'Time overrun (excl. approved EOT), Cost overrun (excl. VAT, PA & approved VOs), and Progress vs. elapsed time.'),
       maxWeight: wG5,
       earnedPoints: g5Scaled.earned,
       deductionPoints: round2(Math.max(0, wG5 - g5Scaled.earned)),
@@ -1766,17 +1848,15 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       grade: g5Grade.grade,
       letter: g5Grade.letter,
       statusColor: g5Grade.badgeClass,
-      summaryFinding: criticalNcrCount > 0 || overdueNcrCount > 0
-        ? `${criticalNcrCount} critical and ${overdueNcrCount} overdue NCR(s) require immediate rectification; WIR pass rate ${wirPassRate.toFixed(1)}%.`
-        : `Zero critical NCRs; WIR pass rate ${wirPassRate.toFixed(1)}%, G5 Quality rating ${g5Score.toFixed(1)}%.`,
+      summaryFinding: `Time overrun/lag +${effectiveTimeOverrunPct.toFixed(1)}% (EOT ${eotDays + interimEotDays}d excl.), Cost overrun +${effectiveCostOverrunPct.toFixed(1)}% (VO/PA/VAT excl.), Progress vs Elapsed ${elapsedPaceRatioPct.toFixed(1)}% (${actualProgressVal.toFixed(1)}% / ${timeElapsedVsRevPct.toFixed(1)}%).`,
       subCriteria: g5Scaled.subs,
-      linkedGoalIds: ['G5', 'G6']
+      linkedGoalIds: ['G2', 'G3', 'G4']
     },
     {
       groupNumber: 6,
       id: 'kpis_governance',
-      name: groupLabel('kpisGovernance', 'Key Performance Indicators (KPIs) & Governance'),
-      objective: groupObjective('kpisGovernance', 'Evaluate overall performance against project-specific KPIs and administrative responsiveness.'),
+      name: groupLabel('kpisGovernance', '6. Key Performance Indicators (KPIs)'),
+      objective: groupObjective('kpisGovernance', 'Advance recovery, Design management (G6), Subcontractor assessment (SC12.2), Guarantee & Insurance validity (SC12.3), Engineer’s facility (SC12.4) & EOHS (G9).'),
       maxWeight: wG6,
       earnedPoints: g6Scaled.earned,
       deductionPoints: round2(Math.max(0, wG6 - g6Scaled.earned)),
@@ -1785,9 +1865,11 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       grade: g6Grade.grade,
       letter: g6Grade.letter,
       statusColor: g6Grade.badgeClass,
-      summaryFinding: `Core KPI & governance score ${g6Scaled.scorePct.toFixed(1)}% across milestones (${msAchieved}/${msItems.length}), reporting (${monthlyLoggedCount} months), and RFI turnaround (${rfiAvgDays.toFixed(1)}d avg).`,
+      summaryFinding: expiredBonds.length > 0
+        ? `CRITICAL: ${expiredBonds.length} expired bond/insurance instrument(s). Adv. Recovery ${advRecoveryPct.toFixed(0)}%, Design G6 ${g6_2DesignScorePct.toFixed(0)}%, Subcontractors ${g6_3SubScorePct.toFixed(0)}%, Facility ${g6_5FacScorePct.toFixed(0)}%, EOHS ${g6_6EohsScorePct.toFixed(0)}%.`
+        : `KPI suite ${g6Scaled.scorePct.toFixed(1)}%: Adv. Recovery ${advRecoveryPct.toFixed(0)}%, Design G6 ${g6_2DesignScorePct.toFixed(0)}%, Subcontractors ${g6_3SubScorePct.toFixed(0)}%, Bonds OK (${bondsList.length}), Facility ${g6_5FacScorePct.toFixed(0)}%, EOHS ${g6_6EohsScorePct.toFixed(0)}%.`,
       subCriteria: g6Scaled.subs,
-      linkedGoalIds: ['G1', 'G9', 'G11', 'G12']
+      linkedGoalIds: ['G6', 'G9', 'G12']
     }
   ];
 
@@ -1887,20 +1969,24 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   };
 
   const clauseForSub = (subId: string): string => {
-    if (subId.startsWith('G1')) return 'FIDIC Sub-Clause 8.3 & 8.6 [Programme & Rate of Progress]';
-    if (subId.startsWith('G2')) return 'FIDIC Sub-Clause 8.3, 8.6 & 14.3 [Earned Value & Forecasting]';
-    if (subId === 'G3-4') return 'FIDIC Sub-Clause 4.2, 14.2 & 18 [Securities & Insurance]';
-    if (subId.startsWith('G3')) return 'FIDIC Sub-Clause 8.4, 13 & 14 [Cost, Time & Variations]';
-    if (subId.startsWith('G4')) return 'FIDIC Sub-Clause 4.1, 6.9 & 8.6 [Resources & Risk Control]';
-    if (subId.startsWith('G5')) return 'FIDIC Sub-Clause 4.9, 7.3 & 7.6 [QA/QC & Remedial Work]';
-    return 'FIDIC Sub-Clause 4.21 & 3.5 [Reporting & Governance]';
+    if (subId.startsWith('G1')) return 'FIDIC Sub-Clause 8.3 & 8.6 [Linear Progress & Programme]';
+    if (subId.startsWith('G2')) return 'FIDIC Sub-Clause 8.3, 8.6 & 14.3 [Earned Value Management]';
+    if (subId.startsWith('G3')) return 'FIDIC Sub-Clause 4.1, 6.9 & 8.6 [Resource Mobilization]';
+    if (subId.startsWith('G4')) return 'FIDIC Sub-Clause 4.9, 7.3 & 7.6 [QA/QC — KPI Goal G5]';
+    if (subId.startsWith('G5')) return 'FIDIC Sub-Clause 8.4, 13 & 14 [Time, Cost & Elapsed Overruns]';
+    if (subId === 'G6-1') return 'FIDIC Sub-Clause 14.2 [Advance Recovery]';
+    if (subId === 'G6-2') return 'FIDIC Sub-Clause 4.1 & 5.2 [Design Management — G6]';
+    if (subId === 'G6-3') return 'FIDIC Sub-Clause 4.4 [Subcontractor Assessment — SC12.2]';
+    if (subId === 'G6-4') return 'FIDIC Sub-Clause 4.2, 14.2 & 18 [Guarantees & Insurance — SC12.3]';
+    if (subId === 'G6-5') return "FIDIC Sub-Clause 4.1 / Spec [Engineer's Facility — SC12.4]";
+    return 'FIDIC Sub-Clause 4.18 & 6.7 [EOHS — KPI Goal G9]';
   };
 
   const actionSuggestion = (subId: string): string => {
     switch (subId) {
       case 'G1-1':
       case 'G1-2':
-        return `Submit revised Clause 8.3/8.6 recovery schedule to close the ${Math.abs(cumVariancePct).toFixed(1)}% cumulative gap and restore monthly/linear production.`;
+        return `Submit revised Clause 8.3/8.6 recovery schedule to close the ${Math.abs(cumVariancePct).toFixed(1)}% cumulative gap and restore linear/monthly production.`;
       case 'G1-3':
         return `Reconcile all approved amendments/VOs (${approvedVos.length}) and EOT days (${eotDays}d) into the baseline CPM work program with updated activity dates.`;
       case 'G1-4':
@@ -1912,39 +1998,43 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       case 'G2-3':
         return `Reconcile Earned Value S-curve baseline and update Estimate at Completion (EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M).`;
       case 'G3-1':
-        return `Improve site cost efficiency to bring net base cost (ex-VAT/PA) back within Earned Value (contractor-attributable overrun currently +${effectiveCostOverrunPct.toFixed(1)}%).`;
+        return `Mobilize deficient fleet units (${resSummary.equipmentDeficit} shortfall) and reduce idle/breakdown plant ratio (${idleRatioPct.toFixed(0)}%) for ${selectedMonth}.`;
       case 'G3-2':
-        return `Recover unexcused schedule lag (+${effectiveTimeOverrunPct.toFixed(1)}%) relative to Revised Completion Date while keeping ${eotDays + interimEotDays}d excusable EOT separately documented.`;
+        return `Confirm full key personnel deployment (${resSummary.personnelPresent}/${resSummary.personnelPlanned} currently on site) for ${selectedMonth}.`;
       case 'G3-3':
-        return `Align IPC billing accuracy (${ipcAccuracyPct.toFixed(1)}%) and cash flow forecasting with verified physical earned value prior to next payment certification.`;
-      case 'G3-4':
-        return `Deliver renewed bank guarantees/insurance certificates matching full contractual value (${expiredBonds.length} expired item(s) flagged) prior to next IPC release.`;
-      case 'G3-5':
-        return `Submit fully substantiated contemporary records for pending claims/variations (${claimsList.length - resolvedClaims.length} open claims).`;
+        return `Raise quarry/plant production (${resSummary.productionRatioPct.toFixed(0)}%) and material supply deliveries (${resSummary.supplyRatioPct.toFixed(0)}%) to meet monthly demand.`;
       case 'G4-1':
-        return `Mobilize deficient fleet units (${resSummary.equipmentDeficit} shortfall) and confirm full key personnel site presence for ${selectedMonth}.`;
+        return `Strengthen KPI G5 QA/QC System (SC5.1: ${sc51Val.toFixed(0)}%) and Testing Compliance (SC5.2: ${sc52Val.toFixed(0)}%).`;
       case 'G4-2':
+        return `Rectify and close all open/overdue NCRs (SC5.3: ${g4_2NcrScorePct.toFixed(0)}%; ${criticalNcrCount} critical, ${dlpOpen.length} open) with verified QA sign-off.`;
       case 'G4-3':
-        return `Execute Risk Register mitigation actions for ${criticalRisks.length} critical risk(s) to reduce composite project risk exposure below the 50% threshold (currently ${projectRiskExposurePct.toFixed(1)}%).`;
+        return `Improve Material Quality Control (SC5.5: ${sc55Val.toFixed(0)}%) and Process Control (SC5.6: ${sc56Val.toFixed(0)}%) across active work fronts.`;
+      case 'G4-4':
+        return `Raise Laboratory Management (SC5.7: ${sc57Val.toFixed(0)}%), RFI handling (SC5.4: ${sc54Val.toFixed(0)}%), and Supplier QA (SC5.8: ${sc58Val.toFixed(0)}%).`;
       case 'G5-1':
+        return `Accelerate execution to close unexcused time overrun/lag (+${effectiveTimeOverrunPct.toFixed(1)}%) excluding approved EOT (${eotDays + interimEotDays}d).`;
       case 'G5-2':
-        return `Increase ITP hold-point supervision, first-time WIR pass compliance (${wirPassRate.toFixed(0)}%), and material lab test documentation.`;
+        return `Improve site cost efficiency to bring net base cost (ex-VAT/PA) back within Earned Value (contractor-attributable overrun currently +${effectiveCostOverrunPct.toFixed(1)}%).`;
       case 'G5-3':
-        return `Rectify and close all open/overdue NCRs (${criticalNcrCount} critical, ${dlpOpen.length} open) with verified QA re-inspection sign-off.`;
-      case 'G5-4':
-        return `Update QA/QC test dossiers, as-built drawings, and close remaining snag/punch-list items.`;
+        return `Raise physical execution pace (${actualProgressVal.toFixed(1)}%) to match elapsed revised contract duration (${timeElapsedVsRevPct.toFixed(1)}%, ratio ${elapsedPaceRatioPct.toFixed(1)}%).`;
       case 'G6-1':
-        return `Target core KPI recovery across lagging metrics (Milestones ${msAchieved}/${msItems.length}, QA ${g5_2InspScorePct.toFixed(1)}%, HSE ${hseScore.toFixed(1)}%).`;
+        return `Reconcile advance repayment deductions to align cumulative recovery (${advRecoveryPct.toFixed(1)}%) with the expected FIDIC Cl. 14.2 curve (${expectedAdvRecoveryPct.toFixed(1)}%).`;
       case 'G6-2':
-        return `Submit complete Monthly Progress Report (MPR), EVM ledger, and updated CPM schedule by the contractual reporting cut-off.`;
+        return `Address lagging Design Management deliverables (KPI Goal G6 currently ${g6_2DesignScorePct.toFixed(1)}%).`;
+      case 'G6-3':
+        return `Improve Subcontractor Assessment compliance (KPI SC12.2 currently ${g6_3SubScorePct.toFixed(1)}%).`;
+      case 'G6-4':
+        return `Deliver renewed bank guarantees/insurance certificates matching full contractual value (${expiredBonds.length} expired item(s) flagged; SC12.3: ${sc123Raw >= 0 ? sc123Raw.toFixed(0) + '%' : 'N/A'}) prior to next IPC release.`;
+      case 'G6-5':
+        return `Upgrade and maintain Engineer’s site facilities to meet specification (KPI SC12.4 currently ${g6_5FacScorePct.toFixed(1)}%).`;
       default:
-        return `Clear overdue RFIs (${rfiRejectedCount} rejected / ${rfiAvgDays.toFixed(1)}d avg) and resolve ${openIssues.length} open contractual/site coordination issues.`;
+        return `Close EOHS compliance gaps across Environmental (SC9.1: ${sc91Val.toFixed(0)}%), OHS (SC9.2: ${sc92Val.toFixed(0)}%), and Traffic Mgmt (SC9.3: ${sc93Val.toFixed(0)}%).`;
     }
   };
 
   candidates.slice(0, 6).forEach(({ group, sub }) => {
     const prio: SpecialistActionItem['priority'] =
-      sub.scorePct < 45 || (sub.id === 'G3-4' && expiredBonds.length > 0) || (sub.id === 'G5-3' && criticalNcrCount > 0)
+      sub.scorePct < 45 || (sub.id === 'G6-4' && expiredBonds.length > 0) || (sub.id === 'G4-2' && criticalNcrCount > 0)
         ? 'Critical'
         : sub.scorePct < 70
           ? 'High'
@@ -1960,7 +2050,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       requiredAction: actionSuggestion(sub.id),
       deadline: deadlineForPriority(prio),
       clauseRef: clauseForSub(sub.id),
-      owner: sub.id === 'G3-4' || sub.id === 'G4-1' ? 'Contractor Project Director' : 'Contractor PM & Project Controls Lead'
+      owner: sub.id === 'G6-4' || sub.id === 'G3-1' ? 'Contractor Project Director' : 'Contractor PM & Project Controls Lead'
     });
   });
 
@@ -2056,8 +2146,6 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const mgmtScore = clampPct((g12Score * 0.35) + (g8Score * 0.20) + (g10Score * 0.20) + (g7Score * 0.15) + (g6Score * 0.10));
   const linearGrade = getPerformanceAuditGrade(linearScore);
   const mgmtGrade = getPerformanceAuditGrade(mgmtScore);
-  const hseGrade = getPerformanceAuditGrade(hseScore);
-  const resGrade = getPerformanceAuditGrade(g4_1ResScorePct);
 
   const pillars: PerformanceAuditPillar[] = [
     {
@@ -2111,25 +2199,25 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     {
       id: 'quality',
       name: 'Quality Assurance & Control (QA/QC)',
-      weight: 20,
-      scorePct: group5ScorePct,
-      scaleValue: group5Grade.scaleValue,
-      grade: group5Grade.grade,
-      letter: group5Grade.letter,
-      pointsEarned: group5Earned,
-      criteria: 'Specification & Workmanship, ITP/Testing & Material Certs, NCR/Rework Closure, and QA/QC Documentation.',
-      evaluationBasis: 'Group 5 Specialist QA/QC Audit + G5 Matrix',
-      telemetrySummary: `G5: ${g5Score.toFixed(1)}% · WIRs: ${wirApprovedCount}/${wirList.length} · Materials: ${matApprovedCount}/${matList.length} · Critical NCRs: ${criticalNcrCount} · Daily QC: ${dailyQcPass.length}/${dailyQcEval.length}`,
+      weight: 15,
+      scorePct: group4ScorePct,
+      scaleValue: group4Grade.scaleValue,
+      grade: group4Grade.grade,
+      letter: group4Grade.letter,
+      pointsEarned: group4Earned,
+      criteria: 'Direct KPI Goal G5 evaluation: QA/QC System, Testing, NCR Closure, Material & Process Control, Lab, RFI & Supplier Mgmt.',
+      evaluationBasis: 'Group 4 Specialist QA/QC Audit (KPI Page G5)',
+      telemetrySummary: `G5: ${g5Score.toFixed(1)}% · SC5.1 ${sc51Val.toFixed(0)}% · SC5.2 ${sc52Val.toFixed(0)}% · SC5.3 ${sc53Val.toFixed(0)}% · Critical NCRs: ${criticalNcrCount}`,
       attribution: {
-        contractor: g5_2InspSub.deductionJustification,
+        contractor: g4_1QaSysSub.deductionJustification,
         employerOrExternal: `Supervision processed ${rfiList.length} RFIs (avg ${rfiAvgDays.toFixed(1)}d); ${dlpClosed}/${dlpList.length} defects closed.`
       },
-      finding: groups[4].summaryFinding,
-      statusColor: group5Grade.badgeClass,
+      finding: groups[3].summaryFinding,
+      statusColor: group4Grade.badgeClass,
       linkedGoalIds: ['G5'],
       linkedGoalLabels: [goalNameMap['G5'] || 'G5: Quality Management'],
       linkedCriteria: qualityLinkedCriteria,
-      evidenceMetrics: g5_2InspSub.evidenceMetrics
+      evidenceMetrics: g4_1QaSysSub.evidenceMetrics
     },
     {
       id: 'linear',
@@ -2165,27 +2253,27 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     },
     {
       id: 'resourceMob',
-      name: `Monthly Resource Mobilization (${selectedMonth})`,
-      weight: 5,
-      scorePct: g4_1ResScorePct,
-      scaleValue: resGrade.scaleValue,
-      grade: resGrade.grade,
-      letter: resGrade.letter,
-      pointsEarned: g4_1ResSub.earnedPoints,
+      name: `Resource Mobilization (${selectedMonth})`,
+      weight: 15,
+      scorePct: group3ScorePct,
+      scaleValue: group3Grade.scaleValue,
+      grade: group3Grade.grade,
+      letter: group3Grade.letter,
+      pointsEarned: group3Earned,
       criteria: 'Monthly equipment, key personnel, plant production, and material supply mobilization vs plan.',
       evaluationBasis: resSummary.selectedMonthMatched ? `${selectedMonth} Mobilization Log` : 'Latest Mobilization Log',
       telemetrySummary: `Fleet: ${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned} (${resSummary.equipmentRatioPct.toFixed(1)}%) · Personnel: ${resSummary.personnelPresent}/${resSummary.personnelPlanned} (${resSummary.personnelRatioPct.toFixed(1)}%)`,
       attribution: {
-        contractor: g4_1ResSub.deductionJustification,
+        contractor: g3_1EquipSub.deductionJustification,
         employerOrExternal: `Supply target realization: ${resSummary.supplyRatioPct.toFixed(1)}%.`
       },
-      finding: g4_1ResSub.deductionJustification,
-      statusColor: resGrade.badgeClass,
+      finding: groups[2].summaryFinding,
+      statusColor: group3Grade.badgeClass,
       linkedGoalIds: ['G1', 'G12'],
       linkedGoalLabels: ['G1 (Mobilization)', 'G12 (Facilities)'],
       linkedCriteria: resourceLinkedCriteria,
       resourceMobSummary: resSummary,
-      evidenceMetrics: g4_1ResSub.evidenceMetrics
+      evidenceMetrics: g3_1EquipSub.evidenceMetrics
     },
     {
       id: 'management',
@@ -2197,13 +2285,13 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       letter: mgmtGrade.letter,
       pointsEarned: round2((mgmtScore * 10) / 100),
       criteria: 'Risk exposure threshold (<50%), risk register mitigation, ROW management, claims, and governance.',
-      evaluationBasis: 'Group 4 & Group 6 Governance Metrics',
+      evaluationBasis: 'KPI Matrix G6 / G7 / G8 / G10 / G12',
       telemetrySummary: `Risk Exposure: ${projectRiskExposurePct.toFixed(1)}% (${criticalRisks.length} crit) · G12: ${g12Score.toFixed(1)}% · G7 Claims: ${g7Score.toFixed(1)}%`,
       attribution: {
-        contractor: g4_3RegSub.deductionJustification,
+        contractor: `Risk register: ${mitigatedRisks.length}/${risksList.length} mitigated (${documentedMitigations.length} documented plans).`,
         employerOrExternal: `${activeRisks.length} active risks, ${openIssues.length} open issues, ROW ${rowClearPct.toFixed(1)}%.`
       },
-      finding: g4_2RiskSub.deductionJustification,
+      finding: `Composite project risk exposure is ${projectRiskExposurePct.toFixed(1)}% (${gRiskScorePct.toFixed(0)}% score).`,
       statusColor: mgmtGrade.badgeClass,
       linkedGoalIds: ['G12', 'G8', 'G10', 'G7', 'G6'],
       linkedGoalLabels: [
@@ -2214,53 +2302,56 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
         goalNameMap['G6'] || 'G6: Design Management'
       ],
       linkedCriteria: mgmtLinkedCriteria,
-      evidenceMetrics: g4_2RiskSub.evidenceMetrics
+      evidenceMetrics: [
+        { label: 'Risk Exposure Index', value: `${projectRiskExposurePct.toFixed(1)}%`, status: projectRiskExposurePct < 50 ? 'positive' : 'warning' },
+        { label: 'Active / Critical Risks', value: `${activeRisks.length} Active (${criticalRisks.length} Crit)`, status: criticalRisks.length === 0 ? 'positive' : 'warning' }
+      ]
     },
     {
       id: 'financial',
-      name: 'Contract Overruns, Bonds & Insurance',
-      weight: 15,
-      scorePct: group3ScorePct,
-      scaleValue: group3Grade.scaleValue,
-      grade: group3Grade.grade,
-      letter: group3Grade.letter,
-      pointsEarned: group3Earned,
-      criteria: 'Tiered Cost/Time Overruns, Valid Performance/Advance Bonds & Insurances, Cash Flow, and Claims/Variations.',
-      evaluationBasis: 'Group 3 Specialist Contractual Compliance Audit',
-      telemetrySummary: `Ctr Cost Overrun: +${effectiveCostOverrunPct.toFixed(1)}% · Ctr Time Overrun/Lag: +${effectiveTimeOverrunPct.toFixed(1)}% · Bonds Valid: ${bondsList.length - expiredBonds.length}/${bondsList.length}`,
+      name: 'Performance Overrun Criteria',
+      weight: 20,
+      scorePct: group5ScorePct,
+      scaleValue: group5Grade.scaleValue,
+      grade: group5Grade.grade,
+      letter: group5Grade.letter,
+      pointsEarned: group5Earned,
+      criteria: 'Time overrun (excl. approved EOT), Cost overrun (excl. VAT, PA & approved VOs), and Progress vs. elapsed time.',
+      evaluationBasis: 'Group 5 Performance Overrun Audit',
+      telemetrySummary: `Time Overrun/Lag: +${effectiveTimeOverrunPct.toFixed(1)}% · Cost Overrun: +${effectiveCostOverrunPct.toFixed(1)}% · Elapsed: ${timeElapsedVsRevPct.toFixed(1)}% · Progress/Elapsed: ${elapsedPaceRatioPct.toFixed(1)}%`,
       attribution: {
-        contractor: g3_4BondSub.deductionJustification,
+        contractor: g5_2CostSub.deductionJustification,
         employerOrExternal: `Excluded context — Approved VO: ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%; PA: ETB ${(actualPaToDate / 1e6).toFixed(2)}M; Approved EOT: ${eotDays + interimEotDays}d.`
       },
-      finding: groups[2].summaryFinding,
-      statusColor: group3Grade.badgeClass,
-      linkedGoalIds: ['G3', 'G7', 'G12'],
-      linkedGoalLabels: [goalNameMap['G3'] || 'G3: Cost Management', 'G7 (CL-4)', 'G12 (SC12.3)'],
+      finding: groups[4].summaryFinding,
+      statusColor: group5Grade.badgeClass,
+      linkedGoalIds: ['G2', 'G3', 'G4'],
+      linkedGoalLabels: [goalNameMap['G2'] || 'G2: Progress vs Elapsed', goalNameMap['G3'] || 'G3: Cost Management', goalNameMap['G4'] || 'G4: Time Management'],
       linkedCriteria: financialLinkedCriteria,
-      evidenceMetrics: g3_4BondSub.evidenceMetrics
+      evidenceMetrics: g5_1TimeSub.evidenceMetrics
     },
     {
       id: 'hse',
-      name: 'HSE & Core KPI Scorecard',
-      weight: 5,
-      scorePct: hseScore,
-      scaleValue: hseGrade.scaleValue,
-      grade: hseGrade.grade,
-      letter: hseGrade.letter,
-      pointsEarned: round2((hseScore * 5) / 100),
-      criteria: 'ESOSH Environmental, OHS & Traffic Management (G9) integrated with Stakeholder Grievance Redress (G11).',
-      evaluationBasis: 'KPI G9 ESOSH + G11 Stakeholder + Site HSE Issues',
-      telemetrySummary: `G9 ESOSH: ${g9Score.toFixed(1)}% · G11 Stakeholder: ${g11Score.toFixed(1)}% · Open HSE Issues: ${openHseIssues.length}`,
+      name: 'Key Performance Indicators (KPIs)',
+      weight: 15,
+      scorePct: group6ScorePct,
+      scaleValue: group6Grade.scaleValue,
+      grade: group6Grade.grade,
+      letter: group6Grade.letter,
+      pointsEarned: group6Earned,
+      criteria: 'Advance recovery, Design management (G6), Subcontractor assessment (SC12.2), Guarantee & Insurance validity (SC12.3), Engineer’s facility (SC12.4) & EOHS (G9).',
+      evaluationBasis: 'Group 6 KPIs Suite (Live KPI Page & Bonds)',
+      telemetrySummary: `Adv. Rec: ${advRecoveryPct.toFixed(0)}% · G6: ${g6_2DesignScorePct.toFixed(0)}% · SC12.2: ${g6_3SubScorePct.toFixed(0)}% · SC12.3/Bonds: ${g6_4BondScorePct.toFixed(0)}% · SC12.4: ${g6_5FacScorePct.toFixed(0)}% · G9 EOHS: ${g6_6EohsScorePct.toFixed(0)}%`,
       attribution: {
-        contractor: `ESOSH safety & environmental management rated ${g9Score.toFixed(1)}%.`,
+        contractor: g6_6EohsSub.deductionJustification,
         employerOrExternal: `Stakeholder & local content score: ${g11Score.toFixed(1)}%.`
       },
-      finding: `HSE & Stakeholder safeguards rated ${hseScore.toFixed(1)}%.`,
-      statusColor: hseGrade.badgeClass,
-      linkedGoalIds: ['G9', 'G11'],
-      linkedGoalLabels: [goalNameMap['G9'] || 'G9: ESOSH Management', goalNameMap['G11'] || 'G11: Stakeholder Management'],
+      finding: groups[5].summaryFinding,
+      statusColor: group6Grade.badgeClass,
+      linkedGoalIds: ['G6', 'G9', 'G12'],
+      linkedGoalLabels: [goalNameMap['G6'] || 'G6: Design Management', goalNameMap['G9'] || 'G9: ESOSH Management', goalNameMap['G12'] || 'G12: Contract Compliance'],
       linkedCriteria: hseLinkedCriteria,
-      evidenceMetrics: g6_1KpiSub.evidenceMetrics
+      evidenceMetrics: g6_6EohsSub.evidenceMetrics
     }
   ];
 
@@ -2278,7 +2369,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 
   const causalAnalysis = laggingGroups.length > 0
     ? `Primary deductions stem from ${laggingGroups.slice(0, 2).map(g => `Group ${g.groupNumber}: ${g.name} (${g.scorePct.toFixed(1)}%, -${g.deductionPoints.toFixed(2)} pts)`).join(' and ')}. Total composite deductions equal -${totalDeductions.toFixed(2)} pts.`
-    : `All six evaluation groups meet or exceed the 75% operational threshold on ${projectLabel}, with balanced execution across schedule (${group1ScorePct.toFixed(1)}%), EVM (SPI ${spiValue.toFixed(3)}, CPI ${evmMetrics.CPI.toFixed(3)}, CSI ${csiValue.toFixed(3)}), contractor-attributable overruns (+${effectiveCostOverrunPct.toFixed(1)}% cost / +${effectiveTimeOverrunPct.toFixed(1)}% time), QA/QC (${group5ScorePct.toFixed(1)}%), and governance.`;
+    : `All six evaluation groups meet or exceed the 75% operational threshold on ${projectLabel}, with balanced execution across linear progress (${group1ScorePct.toFixed(1)}%), EVM (SPI ${spiValue.toFixed(3)}, CPI ${evmMetrics.CPI.toFixed(3)}), resource mobilization (${group3ScorePct.toFixed(1)}%), QA/QC (${group4ScorePct.toFixed(1)}%), performance overruns (+${effectiveTimeOverrunPct.toFixed(1)}% time / +${effectiveCostOverrunPct.toFixed(1)}% cost), and KPIs (${group6ScorePct.toFixed(1)}%).`;
 
   let riskLevel: 'Low' | 'Moderate' | 'Elevated' | 'Critical' = 'Low';
   let contractClauseRef = 'FIDIC Red Book Sub-Clause 4.1 & 8.3';

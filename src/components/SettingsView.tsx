@@ -46,6 +46,10 @@ import {
   DEFAULT_CONTRACTOR_SCORING_WEIGHTS, 
   DEFAULT_CONSULTANT_SCORING_WEIGHTS,
   CONTRACTOR_AUDIT_GROUP_META,
+  CONSULTANT_AUDIT_GROUP_META,
+  normalizeContractorScoringWeights,
+  normalizeContractorGroup3SubWeights,
+  normalizeConsultantScoringWeights,
   CustomScoringCriterion,
   PdfReportConfig,
   DEFAULT_PDF_REPORT_CONFIG,
@@ -59,14 +63,7 @@ import DatabaseSavedPopupModal from './DatabaseSavedPopupModal';
 import { SecurityAuditLogView } from './SecurityAuditLogView';
 
 const CONTRACTOR_CRITERIA_META = CONTRACTOR_AUDIT_GROUP_META;
-
-const CONSULTANT_CRITERIA_META: Array<{ key: string; defaultLabel: string; defaultDesc: string; defaultWeight: number }> = [
-  { key: 'sla', defaultLabel: '1. Submittal SLA & RFI Turnaround', defaultDesc: 'Response time on contractor submittals and technical RFIs against SLA targets', defaultWeight: 25 },
-  { key: 'staff', defaultLabel: '2. Key Staff Mobilization', defaultDesc: 'Presence, deployment ratio, and qualifications of resident supervision team', defaultWeight: 20 },
-  { key: 'ipc', defaultLabel: '3. IPC Verification Timeliness', defaultDesc: 'Interim Payment Certificate certification speed within FIDIC Clause 14.6/14.7', defaultWeight: 20 },
-  { key: 'claims', defaultLabel: '4. Claims & Determinations', defaultDesc: 'Objective handling of EOT claims, rate fixing, variation orders, and disputes', defaultWeight: 20 },
-  { key: 'quality', defaultLabel: '5. Quality Assurance & WIR', defaultDesc: 'Work inspection requests turnaround and material lab testing oversight', defaultWeight: 15 },
-];
+const CONSULTANT_CRITERIA_META = CONSULTANT_AUDIT_GROUP_META;
 
 interface SettingsViewProps {
   darkMode: boolean;
@@ -268,33 +265,24 @@ export default function SettingsView({
   };
 
   const handleOpenModal = () => {
-    setTempContractorWeights(contractorWeights);
-    setTempConsultantWeights(consultantWeights);
+    setTempContractorWeights(normalizeContractorScoringWeights(contractorWeights));
+    setTempConsultantWeights(normalizeConsultantScoringWeights(consultantWeights));
     setIsModalOpen(true);
   };
 
   const handleSaveWeights = async () => {
     setIsSaving(true);
     try {
-      const cleanedContractor = { ...tempContractorWeights };
-      delete (cleanedContractor as any).materialApproval;
-      delete (cleanedContractor as any).workInspection;
-      if (cleanedContractor.labels) {
-        delete (cleanedContractor.labels as any).materialApproval;
-        delete (cleanedContractor.labels as any).workInspection;
-      }
-      if (cleanedContractor.descriptions) {
-        delete (cleanedContractor.descriptions as any).materialApproval;
-        delete (cleanedContractor.descriptions as any).workInspection;
-      }
+      const cleanedContractor = normalizeContractorScoringWeights(tempContractorWeights);
+      const cleanedConsultant = normalizeConsultantScoringWeights(tempConsultantWeights);
 
       safeSetSmallItem('era_contractor_scoring_weights', JSON.stringify(cleanedContractor));
-      safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(tempConsultantWeights));
+      safeSetSmallItem('era_consultant_scoring_weights', JSON.stringify(cleanedConsultant));
 
-      await safeSyncScoringWeights(cleanedContractor, tempConsultantWeights, currentUser?.username);
+      await safeSyncScoringWeights(cleanedContractor, cleanedConsultant, currentUser?.username);
 
       if (onUpdateScoringWeights) {
-        await onUpdateScoringWeights(cleanedContractor, tempConsultantWeights);
+        await onUpdateScoringWeights(cleanedContractor, cleanedConsultant);
       }
 
       setSaveSuccessMessage('Scoring model weightages successfully updated and saved to configuration database!');
@@ -528,11 +516,17 @@ export default function SettingsView({
               const label = contractorWeights.labels?.[item.key] ?? item.defaultLabel;
               const desc = contractorWeights.descriptions?.[item.key] ?? item.defaultDesc;
               const weight = contractorWeights[item.key] ?? item.defaultWeight;
+              const g3Sub = item.key === 'costTimeCompliance' ? normalizeContractorGroup3SubWeights(contractorWeights.group3SubWeights) : null;
               return (
                 <div key={item.key} className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 p-3.5 rounded-xl space-y-1.5">
                   <span className="text-[10px] uppercase font-black text-slate-400 block">Evaluation Group {item.groupNumber}</span>
                   <span className="font-bold text-xs text-slate-800 dark:text-slate-100 block">{label}</span>
                   <p className="text-[10px] text-slate-500 leading-tight">{desc}</p>
+                  {g3Sub && (
+                    <p className="text-[9.5px] font-mono text-indigo-600 dark:text-indigo-400 pt-0.5">
+                      Time {g3Sub.timeOverrun}% · Cost {g3Sub.costOverrun}% · Elapsed {g3Sub.elapsedTime}%
+                    </p>
+                  )}
                   <div className="pt-2 flex items-baseline justify-between border-t border-slate-200/60 dark:border-slate-800">
                     <span className="text-xs font-semibold text-slate-500">Weightage</span>
                     <span className="font-mono text-base font-black text-indigo-600 dark:text-indigo-400">{weight}%</span>
@@ -552,6 +546,40 @@ export default function SettingsView({
                 </div>
               </div>
             ))}
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-700/60 space-y-2.5">
+            <div className="flex items-center justify-between text-2xs uppercase tracking-wider text-slate-400 font-extrabold">
+              <span>SUPERVISION CONSULTANT COMPLIANCE DIMENSIONS</span>
+              <span>CONFIGURED WEIGHTAGE (% OF 100)</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {(() => {
+                const nc = normalizeConsultantScoringWeights(consultantWeights);
+                return CONSULTANT_CRITERIA_META.map((item) => {
+                  const label = nc.labels?.[item.key] ?? item.defaultLabel;
+                  const desc = nc.descriptions?.[item.key] ?? item.defaultDesc;
+                  const weight = nc[item.key] ?? item.defaultWeight;
+                  return (
+                    <div
+                      key={item.key}
+                      className={`border p-3.5 rounded-xl space-y-1.5 ${
+                        item.highlight
+                          ? 'bg-indigo-50/40 dark:bg-indigo-950/20 border-indigo-200 dark:border-indigo-800/60'
+                          : 'bg-slate-50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-700/60'
+                      }`}
+                    >
+                      <span className="font-bold text-xs text-slate-800 dark:text-slate-100 block">{label}</span>
+                      <p className="text-[10px] text-slate-500 leading-tight">{desc}</p>
+                      <div className="pt-2 flex items-baseline justify-between border-t border-slate-200/60 dark:border-slate-800">
+                        <span className="text-xs font-semibold text-slate-500">Weightage</span>
+                        <span className="font-mono text-base font-black text-indigo-600 dark:text-indigo-400">{weight}%</span>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
           </div>
         </div>
       </div>
