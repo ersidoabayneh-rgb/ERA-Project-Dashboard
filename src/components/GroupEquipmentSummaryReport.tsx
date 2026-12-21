@@ -89,17 +89,14 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
       [esc(`Scope: ${scopeLabel}`), esc(`Generated: ${new Date().toISOString().slice(0, 10)}`)].join(','),
       '',
       [esc('--- SUMMARY BY EQUIPMENT TYPE (IN NUMBER) ---')].join(','),
-      ['Equipment Type', 'Planned (No.)', 'Active On Site (No.)', 'Deficiency (No.)', 'Readiness (%)', 'Removed (No.)', 'Projects Using', 'Active Plate Numbers'].map(esc).join(','),
+      ['Equipment Type', 'Planned (No.)', 'Active On Site (No.)', 'Deficiency (No.)', 'Readiness (%)'].map(esc).join(','),
       ...summary.equipmentTypes.map(r =>
         [
           r.equipmentType,
           r.plannedCount,
           r.activeCount,
           r.deficiencyCount,
-          `${r.readinessPct}%`,
-          r.removedCount,
-          r.projectCount,
-          r.units.filter(u => u.active).map(u => `${u.plateNumber} (${u.projectName})`).join('; ')
+          `${r.readinessPct}%`
         ].map(esc).join(',')
       ),
       [
@@ -107,10 +104,7 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
         summary.totalPlanned,
         summary.totalActive,
         summary.totalDeficiency,
-        `${summary.overallReadinessPct}%`,
-        summary.totalRemoved,
-        summary.projectsWithEquipment,
-        ''
+        `${summary.overallReadinessPct}%`
       ].map(esc).join(',')
     ];
 
@@ -143,7 +137,7 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `Projects: ${summary.totalProjects} (${summary.projectsWithEquipment} with active fleet)   |   Equipment Types: ${summary.equipmentTypes.length}   |   Planned: ${summary.totalPlanned} No.   |   Active On Site: ${summary.totalActive} No.   |   Deficiency: ${summary.totalDeficiency} No.   |   Removed: ${summary.totalRemoved} No.   |   Readiness: ${summary.overallReadinessPct}%`,
+      `Projects: ${summary.totalProjects} (${summary.projectsWithEquipment} with active fleet)   |   Equipment Types: ${summary.equipmentTypes.length}   |   Planned: ${summary.totalPlanned} No.   |   Active On Site: ${summary.totalActive} No.   |   Deficiency: ${summary.totalDeficiency} No.   |   Readiness: ${summary.overallReadinessPct}%`,
       contentX,
       curY + 10
     );
@@ -162,21 +156,14 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
         planned: String(r.plannedCount),
         active: String(r.activeCount),
         deficiency: String(r.deficiencyCount),
-        readiness: `${r.readinessPct}%`,
-        removed: String(r.removedCount),
-        projects: String(r.projectCount),
-        plates: r.units.filter(u => u.active).map(u => u.plateNumber).slice(0, 12).join(', ') +
-          (r.activeCount > 12 ? ` (+${r.activeCount - 12} more)` : '')
+        readiness: `${r.readinessPct}%`
       })),
       {
         type: 'GRAND TOTAL',
         planned: String(summary.totalPlanned),
         active: String(summary.totalActive),
         deficiency: String(summary.totalDeficiency),
-        readiness: `${summary.overallReadinessPct}%`,
-        removed: String(summary.totalRemoved),
-        projects: String(summary.projectsWithEquipment),
-        plates: `${summary.totalActive} unique active unit(s) across portfolio`
+        readiness: `${summary.overallReadinessPct}%`
       }
     ];
 
@@ -190,14 +177,11 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
       fontSize: 6.8,
       rowPadding: 3,
       columns: [
-        { header: 'Equipment Type / Name', dataKey: 'type', widthPercent: 24, align: 'left' },
-        { header: 'Planned (No.)', dataKey: 'planned', widthPercent: 9, align: 'right' },
-        { header: 'Active (No.)', dataKey: 'active', widthPercent: 9, align: 'right' },
-        { header: 'Deficiency (No.)', dataKey: 'deficiency', widthPercent: 10, align: 'right' },
-        { header: 'Readiness', dataKey: 'readiness', widthPercent: 8, align: 'right' },
-        { header: 'Removed', dataKey: 'removed', widthPercent: 7, align: 'right' },
-        { header: 'Projects', dataKey: 'projects', widthPercent: 7, align: 'right' },
-        { header: 'Active Plate Numbers', dataKey: 'plates', widthPercent: 26, align: 'left' }
+        { header: 'Equipment Type / Name', dataKey: 'type', widthPercent: 40, align: 'left' },
+        { header: 'Planned (No.)', dataKey: 'planned', widthPercent: 15, align: 'right' },
+        { header: 'Active (No.)', dataKey: 'active', widthPercent: 15, align: 'right' },
+        { header: 'Deficiency (No.)', dataKey: 'deficiency', widthPercent: 16, align: 'right' },
+        { header: 'Readiness', dataKey: 'readiness', widthPercent: 14, align: 'right' }
       ],
       rows: typeRows,
       onPageBreak: () => {
@@ -358,7 +342,7 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
           <div className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
             {summary.overallReadinessPct}%
           </div>
-          <div className="text-[10px] text-slate-500">{summary.totalRemoved} removed</div>
+          <div className="text-[10px] text-slate-500">Active vs. planned</div>
         </div>
       </div>
 
@@ -381,9 +365,7 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
                   <th className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right w-28">Planned (No.)</th>
                   <th className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right w-32 bg-sky-50/70 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300">Active On Site (No.)</th>
                   <th className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right w-28 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300">Deficiency (No.)</th>
-                  <th className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right w-24">Readiness %</th>
-                  <th className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right w-24">Removed (No.)</th>
-                  <th className="p-2.5 text-right w-28">Projects Using</th>
+                  <th className="p-2.5 text-right w-24">Readiness %</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -410,19 +392,13 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
                         <td className={`p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono font-bold bg-rose-50/30 dark:bg-rose-950/20 ${row.deficiencyCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                           {row.deficiencyCount}
                         </td>
-                        <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono font-bold text-slate-700 dark:text-slate-200">
+                        <td className="p-2.5 text-right font-mono font-bold text-slate-700 dark:text-slate-200">
                           {row.readinessPct}%
-                        </td>
-                        <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono text-slate-500">
-                          {row.removedCount}
-                        </td>
-                        <td className="p-2.5 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
-                          {row.projectCount}
                         </td>
                       </tr>
                       {isOpen && (
                         <tr className="bg-slate-50/80 dark:bg-slate-800/30">
-                          <td colSpan={8} className="p-3 border-b border-slate-200 dark:border-slate-700">
+                          <td colSpan={6} className="p-3 border-b border-slate-200 dark:border-slate-700">
                             {row.units.length > 0 ? (
                               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                                 {row.units.map(u => (
@@ -479,7 +455,7 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
                   );
                 }) : (
                   <tr>
-                    <td colSpan={8} className="p-6 text-center text-slate-400 italic">
+                    <td colSpan={6} className="p-6 text-center text-slate-400 italic">
                       No equipment data found in the selected group.
                     </td>
                   </tr>
@@ -493,9 +469,7 @@ export const GroupEquipmentSummaryReport: React.FC<GroupEquipmentSummaryReportPr
                     <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono">{summary.totalPlanned}</td>
                     <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono text-sky-700 dark:text-sky-300">{summary.totalActive}</td>
                     <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono text-rose-600 dark:text-rose-400">{summary.totalDeficiency}</td>
-                    <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono">{summary.overallReadinessPct}%</td>
-                    <td className="p-2.5 border-r border-slate-200 dark:border-slate-700 text-right font-mono">{summary.totalRemoved}</td>
-                    <td className="p-2.5 text-right font-mono">{summary.projectsWithEquipment}</td>
+                    <td className="p-2.5 text-right font-mono">{summary.overallReadinessPct}%</td>
                   </tr>
                 </tfoot>
               )}

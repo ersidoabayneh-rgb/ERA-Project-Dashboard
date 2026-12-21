@@ -5226,12 +5226,10 @@ export default function GroupReportGenerator({
       doc.setFontSize(10.5);
       const contractDetailsW = (colWidths.contract_details ?? 120) - 12;
       const contractorLines = doc.splitTextToSize(`Contractor: ${p.contractor || 'N/A'}`, contractDetailsW);
-      const consultantLines = doc.splitTextToSize(`Consultant: ${p.consultant || 'N/A'}`, contractDetailsW);
       const commencedLines = doc.splitTextToSize(`Commenced: ${p.startDate || 'N/A'}`, contractDetailsW);
       const origCostLines = doc.splitTextToSize(`Orig. Cost: ${formatAccounting(p.origAmount || 0, 'Br.')} M`, contractDetailsW);
       const cDetailsLines = [
         ...contractorLines,
-        ...consultantLines,
         ...commencedLines,
         ...origCostLines
       ];
@@ -6300,13 +6298,13 @@ export default function GroupReportGenerator({
 
   // Export Project Compliance & Performance Audit Report (CSV)
   const handleExportAuditCSV = () => {
+    const isConsultantAuditCsv = groupType === 'consultant' || auditPerspective === 'consultant';
     const csvHeaders = [
       'Project Name',
       'Program Directorate',
       'PMO Grouping',
       'Client',
-      'Consultant Engineer',
-      'Contractor',
+      isConsultantAuditCsv ? 'Consultant Engineer' : 'Contractor',
       'Classification',
       'Contract Type (DB/DBB)',
       'Total Section Length',
@@ -6470,8 +6468,7 @@ export default function GroupReportGenerator({
         p.programDirectorate || 'Southern',
         p.pmo || 'PMO 1',
         p.client || 'N/A',
-        p.consultant || 'N/A',
-        p.contractor || 'N/A',
+        isConsultantAuditCsv ? (p.consultant || 'N/A') : (p.contractor || 'N/A'),
         p.classification || 'N/A',
         p.contractType || 'DBB',
         p.lengthKm !== undefined && p.lengthKm !== null ? p.lengthKm : '',
@@ -14214,7 +14211,7 @@ export default function GroupReportGenerator({
                                             </span>
                                           </div>
                                           <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase mt-0.5">
-                                            Contractor: {p.contractor || 'N/A'} • Consultant: {p.consultant || 'N/A'} • Scope: {p.lengthKm} km • Contract: FIDIC 2017 {p.contractType === 'DB' ? 'Yellow Book (Design-Build)' : 'Red Book (Design-Bid-Build)'}
+                                            Contractor: {p.contractor || 'N/A'} • Scope: {p.lengthKm} km • Contract: FIDIC 2017 {p.contractType === 'DB' ? 'Yellow Book (Design-Build)' : 'Red Book (Design-Bid-Build)'}
                                           </p>
                                         </div>
                                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -14237,90 +14234,6 @@ export default function GroupReportGenerator({
                                           audit={audit.specialistAudit}
                                           theme="light"
                                         />
-                                      )}
-
-                                      {/* Consultant Obligations Overview Card */}
-                                      {(() => {
-                                        const evalData = getFidicEvaluation(p, 'consultant');
-                                        return (
-                                          <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 shadow-2xs space-y-2.5">
-                                            <div className="flex justify-between items-center pb-1 border-b border-slate-100 dark:border-slate-800">
-                                              <span className="text-[10px] font-black text-teal-600 dark:text-teal-500 uppercase tracking-wider flex items-center gap-1">
-                                                🎓 Supervision Consultant Oversight Matrix
-                                              </span>
-                                              <span className={`text-[10px] font-black px-2 py-0.5 rounded ${
-                                                evalData.averageScore >= 80 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400' :
-                                                evalData.averageScore >= 60 ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400' : 'bg-red-50 text-red-700 dark:bg-rose-950/30 dark:text-rose-450'
-                                              }`}>
-                                                Score: {evalData.averageScore}%
-                                              </span>
-                                            </div>
-
-                                            <div className="space-y-2">
-                                              {evalData.clauses.map((c, cIdx) => (
-                                                <div key={c.id ? `${c.id}_${cIdx}` : `c_${cIdx}`} className="space-y-0.5 bg-slate-50/50 dark:bg-slate-850/40 p-2 rounded-lg border border-slate-150/60 dark:border-slate-800/60">
-                                                  <div className="flex justify-between items-center text-[9.5px] font-bold">
-                                                    <span className="text-slate-800 dark:text-zinc-200">{c.title}</span>
-                                                    <span className={`text-[8.5px] font-black uppercase px-1 rounded ${
-                                                      c.rating === 'Compliant' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400' :
-                                                      c.rating === 'Minor Deficiency' ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
-                                                    }`}>
-                                                      {c.rating}
-                                                    </span>
-                                                  </div>
-                                                  <p className="text-[9px] text-slate-500 dark:text-slate-400 leading-relaxed font-sans">
-                                                    {c.details}
-                                                  </p>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          </div>
-                                        );
-                                      })()}
-
-                                      {/* Supervision Consultant Staffing & Personnel Overview */}
-                                      {p.supervisionConsultant && (
-                                        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800/60 shadow-sm space-y-2">
-                                          <div className="flex justify-between items-center pb-1 border-b border-slate-100 dark:border-slate-800">
-                                            <span className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-wider flex items-center gap-1.5">
-                                              👥 Supervision Consultant Staffing & Deployment
-                                            </span>
-                                            <span className="text-[9px] font-bold text-slate-500">
-                                              {(p.supervisionConsultant.personnel || []).filter(x => x.status === 'Active').length} Active / {(p.supervisionConsultant.personnel || []).length} Assigned Staff
-                                            </span>
-                                          </div>
-                                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[9.5px]">
-                                            <div>
-                                              <span className="text-slate-400">Consultant:</span>{' '}
-                                              <span className="font-bold text-slate-700 dark:text-slate-200">{p.supervisionConsultant.firmName || p.consultant}</span>
-                                            </div>
-                                            <div>
-                                              <span className="text-slate-400">Resident Engineer:</span>{' '}
-                                              <span className="font-bold text-slate-700 dark:text-slate-200">{p.supervisionConsultant.residentEngineerName || 'Assigned in Field'}</span>
-                                            </div>
-                                            <div>
-                                              <span className="text-slate-400">Fee Invoiced:</span>{' '}
-                                              <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                                ETB {(p.supervisionConsultant.invoices || []).reduce((sum, inv) => sum + (inv.grossAmountEtb || 0), 0).toLocaleString()}
-                                              </span>
-                                            </div>
-                                          </div>
-                                          {(p.supervisionConsultant.personnel || []).length > 0 && (
-                                            <div className="flex flex-wrap gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
-                                              {(p.supervisionConsultant.personnel || []).slice(0, 6).map((person, pIdx) => (
-                                                <span key={`${p.id}_pers_${person.id || pIdx}_${pIdx}`} className="inline-flex items-center gap-1 text-[8.5px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
-                                                  <span className={`w-1.5 h-1.5 rounded-full ${person.status === 'Active' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                                                  <strong className="font-bold">{person.position}:</strong> {person.name} ({person.assignmentDate || 'Assigned'})
-                                                </span>
-                                              ))}
-                                              {(p.supervisionConsultant.personnel || []).length > 6 && (
-                                                <span className="text-[8.5px] text-slate-400 font-bold self-center">
-                                                  +{(p.supervisionConsultant.personnel || []).length - 6} more staff
-                                                </span>
-                                              )}
-                                            </div>
-                                          )}
-                                        </div>
                                       )}
                                     </div>
                                   </td>

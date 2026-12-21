@@ -296,6 +296,21 @@ export default function SpecialistContractorAuditPanel({
                         <span className={`text-[9.5px] font-bold px-2 py-0.5 rounded border uppercase ${statusBadge}`}>
                           {sub.status}
                         </span>
+                        {sub.attributionScope && (
+                          <span
+                            className={`text-[9px] font-semibold px-2 py-0.5 rounded border ${
+                              sub.attributionScope === 'Contractor-Attributable'
+                                ? isDark
+                                  ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+                                : isDark
+                                  ? 'bg-white/10 text-slate-300 border-white/15'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {sub.attributionScope}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 font-mono text-xs shrink-0">
                         <span className={headingText}>
@@ -464,7 +479,7 @@ export default function SpecialistContractorAuditPanel({
         </div>
       </div>
 
-      {/* 2. GROUP BREAKDOWN (1-5) */}
+      {/* 2. GROUP BREAKDOWN (1–6) */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -558,6 +573,15 @@ export default function SpecialistContractorAuditPanel({
               </tr>
             </tfoot>
           </table>
+          <div className={`px-3 py-2 border-t text-[10px] font-mono flex flex-wrap items-center gap-x-3 gap-y-1 ${isDark ? 'bg-slate-900/60 border-white/10 text-slate-300' : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}>
+            <span className="font-bold uppercase tracking-wider opacity-80">Standard Rating Scale:</span>
+            <span><strong className="text-emerald-500">A</strong> ≥90% Excellent</span>
+            <span><strong className="text-blue-500">B</strong> 75–89% Good</span>
+            <span><strong className="text-amber-500">C</strong> 60–74% Satisfactory</span>
+            <span><strong className="text-orange-500">D</strong> 45–59% Marginal</span>
+            <span><strong className="text-rose-500">F</strong> &lt;45% Unsatisfactory</span>
+            <span className="ml-auto opacity-80">Overruns isolate contractor-attributable performance (VOs, PA, VAT &amp; excusable EOT excluded).</span>
+          </div>
         </div>
 
         {/* Detailed Expandable Cards for Groups 1–6 */}

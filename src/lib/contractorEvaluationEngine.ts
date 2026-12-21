@@ -100,6 +100,7 @@ export interface SpecialistSubCriterion {
   status: 'Full Marks' | 'Proportional Deduction' | 'Zero Marks / Critical';
   ruleApplied: string;
   deductionJustification: string;
+  attributionScope?: 'Contractor-Attributable' | 'Contractor & Project Controls' | 'Shared / Context-Adjusted';
   evidenceMetrics: EvidenceMetric[];
 }
 
@@ -630,6 +631,7 @@ function buildSubCriterion(params: {
   scorePct: number;
   ruleApplied: string;
   deductionJustification: string;
+  attributionScope?: SpecialistSubCriterion['attributionScope'];
   evidenceMetrics: EvidenceMetric[];
 }): SpecialistSubCriterion {
   const clampedPct = clampPct(params.scorePct);
@@ -652,6 +654,7 @@ function buildSubCriterion(params: {
     status,
     ruleApplied: params.ruleApplied,
     deductionJustification: params.deductionJustification,
+    ...(params.attributionScope ? { attributionScope: params.attributionScope } : {}),
     evidenceMetrics: params.evidenceMetrics
   };
 }
@@ -987,7 +990,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 
   const activeLayers = linearLayers.filter(l => l.planKm > 0 || l.execKm > 0);
   const meanLinearLayerPct = activeLayers.length > 0
-    ? linearLayers.reduce((s, l) => s + l.ratioPct, 0) / linearLayers.length
+    ? activeLayers.reduce((s, l) => s + l.ratioPct, 0) / activeLayers.length
     : 0;
 
   // =========================================================================
@@ -1031,7 +1034,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       { label: 'Ctr Monthly Plan vs Actual', value: `${monthActualPct.toFixed(2)} / ${contractorMonthPlanVal.toFixed(2)} ${monthUnit}`, status: contractorMonthScorePct >= 95 ? 'positive' : contractorMonthScorePct >= 75 ? 'warning' : 'critical' },
       { label: 'Ctr Monthly Plan Score', value: `${contractorMonthScorePct.toFixed(1)}%`, status: contractorMonthScorePct >= 90 ? 'positive' : contractorMonthScorePct >= 75 ? 'warning' : 'critical' },
       { label: 'ERA Monthly Plan vs Actual', value: `${monthActualPct.toFixed(2)} / ${monthPlanPct.toFixed(2)} ${monthUnit} (${eraMonthRatioPct.toFixed(1)}%)`, status: eraMonthRatioPct >= 90 ? 'positive' : 'warning' },
-      { label: 'Linear Layer Sync (km)', value: `${meanLinearLayerPct.toFixed(1)}%`, status: meanLinearLayerPct >= 80 ? 'positive' : 'warning' }
+      { label: 'Active Linear Layers', value: `${meanLinearLayerPct.toFixed(1)}% (${activeLayers.length}/${linearLayers.length})`, status: meanLinearLayerPct >= 80 ? 'positive' : 'warning' }
     ]
   });
 
@@ -1046,14 +1049,15 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     name: 'Progress vs. Cumulative Plan & Critical Path',
     maxPoints: 5.0,
     scorePct: g1_2ScorePct,
-    ruleApplied: 'Cumulative accomplishment vs baseline plan minus critical path slippage / negative float penalties.',
+    ruleApplied: 'Cumulative accomplishment vs baseline plan minus critical path slippage / negative float penalties (ROW & approved EOT shown as external context).',
     deductionJustification: g1_2ScorePct >= 99.5
       ? `No deduction: Actual cumulative progress (${actualProgressVal.toFixed(2)}%) meets/exceeds baseline (${cumTarget.toFixed(1)}%) with zero negative critical path float.`
       : `Deducted ${round2(5.0 * (1 - g1_2ScorePct / 100)).toFixed(2)} pts: Cumulative variance is ${cumVariancePct >= 0 ? '+' : ''}${cumVariancePct.toFixed(2)}% (${actualProgressVal.toFixed(2)}% vs ${cumTarget.toFixed(1)}% plan)${negativeFloatWp.length > 0 ? `; ${negativeFloatWp.length} CPM tasks with negative float` : ''}.`,
     evidenceMetrics: [
       { label: 'Cum. Actual vs Plan', value: `${actualProgressVal.toFixed(2)}% / ${cumTarget.toFixed(1)}%`, status: cumVariancePct >= 0 ? 'positive' : cumVariancePct >= -8 ? 'warning' : 'critical' },
       { label: 'Cumulative Variance', value: `${cumVariancePct >= 0 ? '+' : ''}${cumVariancePct.toFixed(2)}%`, status: cumVariancePct >= 0 ? 'positive' : 'critical' },
-      { label: 'Critical CPM Tasks', value: `${criticalWp.length}/${wpList.length} (${negativeFloatWp.length} neg. float)`, status: negativeFloatWp.length === 0 ? 'positive' : 'critical' }
+      { label: 'Critical CPM Tasks', value: `${criticalWp.length}/${wpList.length} (${negativeFloatWp.length} neg. float)`, status: negativeFloatWp.length === 0 ? 'positive' : 'critical' },
+      { label: 'Context: ROW / EOT', value: `${rowClearPct.toFixed(0)}% clear • ${eotDays}d EOT`, status: 'neutral' }
     ]
   });
 
@@ -1113,6 +1117,14 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   // =========================================================================
   // GROUP 2: EARNED VALUE MANAGEMENT (EVM) PERFORMANCE (Max Weight: 15 pts)
   // =========================================================================
+  const getEvmBandLabel = (idx: number) =>
+    idx >= 1.0 ? 'On/Above Target' : idx >= 0.9 ? 'Minor Variance' : idx >= 0.8 ? 'Significant Lag' : 'Critical Deficit';
+  const spiBandLabel = getEvmBandLabel(spiValue);
+  const cpiBandLabel = getEvmBandLabel(evmMetrics.CPI);
+  const csiValue = Math.max(0, evmMetrics.CPI * spiValue);
+  const lateStageSpiWarning = evmMetrics.plannedPct >= 90 && actualProgressVal < 99.5;
+  const paForecast = evmMetrics.priceAdjustmentForecast;
+
   // 2.1 Schedule Performance Index (SPI) & Schedule Variance (SV) (5.0 pts)
   const spiScorePct = spiValue >= 1.0 ? 100 : clampPct(spiValue * 100);
   const evm1Sub = buildSubCriterion({
@@ -1120,57 +1132,69 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     name: 'Schedule Performance Index (SPI) & Schedule Variance (SV)',
     maxPoints: 5.0,
     scorePct: spiScorePct,
-    ruleApplied: 'SPI >= 1.000 awards full marks (5.00 pts); SPI < 1.000 applies proportional deduction (SPI × 5.00).',
+    ruleApplied: 'Standard PMI/EVM: SPI >= 1.000 = Full marks (5.00 pts); SPI < 1.000 = proportional deduction (SPI × 5.00). Note: SPI converges toward 1.00 late in schedule.',
     deductionJustification: spiValue >= 1.0
-      ? `No deduction: EVM SPI is ${spiValue.toFixed(3)} (>= 1.000 threshold) with positive Schedule Variance SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M.`
-      : `Deducted ${round2(5.0 * (1 - spiScorePct / 100)).toFixed(2)} pts: SPI is ${spiValue.toFixed(3)} (< 1.000 threshold, ${(100 - spiScorePct).toFixed(1)}% schedule efficiency deficit); SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%).`,
+      ? `No deduction: EVM SPI is ${spiValue.toFixed(3)} (${spiBandLabel}, >= 1.000) with SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M.${lateStageSpiWarning ? ' Late-stage SPI convergence applies (>90% planned); verify remaining critical path via SPI(t).' : ''}`
+      : `Deducted ${round2(5.0 * (1 - spiScorePct / 100)).toFixed(2)} pts: SPI is ${spiValue.toFixed(3)} (${spiBandLabel}, ${(100 - spiScorePct).toFixed(1)}% schedule efficiency deficit); SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%).${lateStageSpiWarning ? ' Late-stage SPI caution (>90% planned): cross-check critical path.' : ''}`,
     evidenceMetrics: [
-      { label: 'EVM SPI', value: spiValue.toFixed(3), status: spiValue >= 1.0 ? 'positive' : spiValue >= 0.85 ? 'warning' : 'critical' },
+      { label: 'EVM SPI (Band)', value: `${spiValue.toFixed(3)} • ${spiBandLabel}`, status: spiValue >= 1.0 ? 'positive' : spiValue >= 0.9 ? 'warning' : 'critical' },
       { label: 'Schedule Variance (SV)', value: `ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%)`, status: evmMetrics.SV >= 0 ? 'positive' : 'critical' },
-      { label: 'Planned Value (PV)', value: `ETB ${(evmMetrics.PV / 1e6).toFixed(2)}M`, status: 'neutral' }
+      { label: 'Planned Value (PV)', value: `ETB ${(evmMetrics.PV / 1e6).toFixed(2)}M`, status: 'neutral' },
+      ...(lateStageSpiWarning ? [{ label: 'PMI SPI(t) Alert', value: 'Late stage (>=90% PV)', status: 'warning' as const }] : [])
     ]
   });
 
   // 2.2 Cost Performance Index (CPI) & Cost Variance (CV) (5.0 pts)
+  const actualPaToDate = Math.max(paForecast?.actualPriceAdjToDate || 0, livePriceAdjEtb || 0);
+  const netCertifiedExVat = ipcCertifiedSum > 0
+    ? ipcCertifiedSum + ((project.enableUsdPayments ? (project.usdExchangeRate ?? 57.5) : 0) * ipcList.reduce((s, x) => s + (x.certifiedUsd || 0), 0))
+    : (evmMetrics.AC / 1.15);
+  const netBaseAcExVatPa = Math.max(0, netCertifiedExVat - actualPaToDate);
+  const baseCpiExVatPa = netBaseAcExVatPa > 0 ? evmMetrics.EV / netBaseAcExVatPa : evmMetrics.CPI;
+
   const cpiScore = evmMetrics.CPI >= 1.0 ? 100 : clampPct(evmMetrics.CPI * 100);
   const evm2Sub = buildSubCriterion({
     id: 'G2-2',
     name: 'Cost Performance Index (CPI) & Cost Variance (CV)',
     maxPoints: 5.0,
     scorePct: cpiScore,
-    ruleApplied: 'CPI >= 1.000 awards full marks (5.00 pts); CPI < 1.000 applies proportional deduction (CPI × 5.00).',
+    ruleApplied: 'Standard PMI/EVM: CPI >= 1.000 = Full marks (5.00 pts); CPI < 1.000 = proportional deduction (CPI × 5.00). Base CPI (ex-VAT & PA) shown for context.',
     deductionJustification: evmMetrics.CPI >= 1.0
-      ? `No deduction: EVM CPI is ${evmMetrics.CPI.toFixed(3)} (>= 1.000 threshold) with non-negative Cost Variance CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M.`
-      : `Deducted ${round2(5.0 * (1 - cpiScore / 100)).toFixed(2)} pts: CPI is ${evmMetrics.CPI.toFixed(3)} (< 1.000 threshold); Actual Cost ETB ${(evmMetrics.AC / 1e6).toFixed(2)}M exceeds Earned Value ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M (CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M).`,
+      ? `No deduction: EVM CPI is ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}, >= 1.000) with CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M (Base CPI ex-VAT/PA: ${baseCpiExVatPa.toFixed(3)}).`
+      : `Deducted ${round2(5.0 * (1 - cpiScore / 100)).toFixed(2)} pts: CPI is ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}); AC ETB ${(evmMetrics.AC / 1e6).toFixed(2)}M vs EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M (CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M; Base CPI ex-VAT/PA: ${baseCpiExVatPa.toFixed(3)}).`,
     evidenceMetrics: [
-      { label: 'EVM CPI', value: evmMetrics.CPI.toFixed(3), status: evmMetrics.CPI >= 1.0 ? 'positive' : evmMetrics.CPI >= 0.90 ? 'warning' : 'critical' },
+      { label: 'EVM CPI (Band)', value: `${evmMetrics.CPI.toFixed(3)} • ${cpiBandLabel}`, status: evmMetrics.CPI >= 1.0 ? 'positive' : evmMetrics.CPI >= 0.90 ? 'warning' : 'critical' },
+      { label: 'Base CPI (ex-VAT/PA)', value: baseCpiExVatPa.toFixed(3), status: baseCpiExVatPa >= 1.0 ? 'positive' : baseCpiExVatPa >= 0.9 ? 'warning' : 'critical' },
       { label: 'Cost Variance (CV)', value: `ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M (${evmMetrics.CV_pct.toFixed(1)}%)`, status: evmMetrics.CV >= 0 ? 'positive' : 'critical' },
-      { label: 'Earned Value (EV)', value: `ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M`, status: 'neutral' },
-      { label: 'Actual Cost (AC)', value: `ETB ${(evmMetrics.AC / 1e6).toFixed(2)}M`, status: 'neutral' }
+      { label: 'EV / AC', value: `ETB ${(evmMetrics.EV / 1e6).toFixed(1)}M / ${(evmMetrics.AC / 1e6).toFixed(1)}M`, status: 'neutral' }
     ]
   });
 
-  // 2.3 Earned Value Realization & EAC Forecasting (5.0 pts)
+  // 2.3 Cost-Schedule Index (CSI = CPI × SPI) & EAC Forecasting (5.0 pts)
   const eacHealthPct = evmMetrics.BAC > 0 && evmMetrics.EAC > 0
     ? (evmMetrics.EAC <= evmMetrics.budgetThreshold ? 100 : clampPct((evmMetrics.budgetThreshold / evmMetrics.EAC) * 100))
     : 90;
+  const csiHealthPct = csiValue >= 1.0 ? 100 : clampPct(csiValue * 100);
   const evRealizationPct = evmMetrics.PV > 0 ? clampPct(Math.min(100, (evmMetrics.EV / evmMetrics.PV) * 100)) : 0;
-  const evmCompletenessPct = evmMetrics.BAC > 0 && evmMetrics.PV > 0 ? 100 : 70;
-  const evm3ScorePct = clampPct((eacHealthPct * 0.45) + (evRealizationPct * 0.35) + (evmCompletenessPct * 0.20));
+  const evm3ScorePct = clampPct((eacHealthPct * 0.40) + (csiHealthPct * 0.35) + (evRealizationPct * 0.25));
   const vacEtb = evmMetrics.BAC - evmMetrics.EAC;
+  const paScenario = evmMetrics.eacScenarios?.find(s => s.id === 'remaining_plus_pa_trend');
   const evm3Sub = buildSubCriterion({
     id: 'G2-3',
-    name: 'Earned Value Realization & EAC Forecasting (BAC / EAC / VAC)',
+    name: 'Integrated CSI (CPI × SPI) & EAC Forecasting',
     maxPoints: 5.0,
     scorePct: evm3ScorePct,
-    ruleApplied: 'Evaluates EV/PV baseline realization, Estimate at Completion (EAC) vs BAC/budget ceiling, and Variance at Completion (VAC).',
+    ruleApplied: 'Weighted PMI forecast health: EAC vs Budget Ceiling (40%), Critical Ratio CSI = CPI × SPI (35%), and EV/PV Realization (25%). Includes Scenario 5 PA trend context.',
     deductionJustification: evm3ScorePct >= 99.5
-      ? `No deduction: EV realization (${evRealizationPct.toFixed(1)}%) and EAC forecast (ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M) remain within budget ceiling.`
-      : `Deducted ${round2(5.0 * (1 - evm3ScorePct / 100)).toFixed(2)} pts: EV/PV realization at ${evRealizationPct.toFixed(1)}%; EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M (VAC: ETB ${(vacEtb / 1e6).toFixed(2)}M).`,
+      ? `No deduction: Critical Ratio CSI is ${csiValue.toFixed(3)} (>= 1.000), EV/PV realization ${evRealizationPct.toFixed(1)}%, and EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M within ceiling.`
+      : `Deducted ${round2(5.0 * (1 - evm3ScorePct / 100)).toFixed(2)} pts: CSI (CPI×SPI) = ${csiValue.toFixed(3)}, EV/PV = ${evRealizationPct.toFixed(1)}%, EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M (VAC: ETB ${(vacEtb / 1e6).toFixed(2)}M).`,
     evidenceMetrics: [
+      { label: 'Critical Ratio (CSI)', value: csiValue.toFixed(3), status: csiValue >= 0.9 ? 'positive' : csiValue >= 0.75 ? 'warning' : 'critical' },
       { label: 'EV / PV Realization', value: `${evRealizationPct.toFixed(1)}%`, status: evRealizationPct >= 90 ? 'positive' : 'warning' },
-      { label: 'BAC vs Forecast EAC', value: `ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M / ${(evmMetrics.EAC / 1e6).toFixed(1)}M`, status: evmMetrics.EAC <= evmMetrics.budgetThreshold ? 'positive' : 'critical' },
-      { label: 'Variance at Completion (VAC)', value: `ETB ${(vacEtb / 1e6).toFixed(2)}M`, status: vacEtb >= 0 ? 'positive' : 'warning' }
+      { label: 'BAC vs EAC (VAC)', value: `ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M / ${(evmMetrics.EAC / 1e6).toFixed(1)}M`, status: evmMetrics.EAC <= evmMetrics.budgetThreshold ? 'positive' : 'critical' },
+      ...(paScenario && paForecast?.forecastRemainingPa > 0
+        ? [{ label: 'EAC w/ PA Trend (S5)', value: `ETB ${(paScenario.eac / 1e6).toFixed(1)}M (+${(paForecast.projectedPaRate * 100).toFixed(1)}% PA)`, status: 'neutral' as const }]
+        : [])
     ]
   });
 
@@ -1181,67 +1205,82 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 
   // =========================================================================
   // GROUP 3: COST, TIME OVERRUNS & CONTRACTUAL COMPLIANCE (Max Weight: 20 pts)
+  // Specifically isolates Contractor-Attributable performance from Employer/
+  // External factors (Approved Variations, Price Adjustment, VAT, Approved EOT)
   // =========================================================================
-  // 3.1 Cost Overrun (4.0 pts) -> 0% full, 0-10% proportional, 10-20% proportional, >20% zero
-  const acOverrunPct = evmMetrics.BAC > 0 ? Math.max(0, ((evmMetrics.AC - evmMetrics.BAC) / evmMetrics.BAC) * 100) : 0;
-  const effectiveCostOverrunPct = Math.max(0, variationPct, acOverrunPct);
+  // 3.1 Contractor-Attributable Cost Overrun (4.0 pts)
+  const netBaseOverrunVsEvPct = evmMetrics.EV > 0 && netBaseAcExVatPa > evmMetrics.EV
+    ? ((netBaseAcExVatPa - evmMetrics.EV) / evmMetrics.EV) * 100
+    : 0;
+  const unapprovedExcessOverRevPct = revContractVal > 0 && netBaseAcExVatPa > revContractVal
+    ? ((netBaseAcExVatPa - revContractVal) / revContractVal) * 100
+    : 0;
+  const effectiveCostOverrunPct = Math.max(0, netBaseOverrunVsEvPct, unapprovedExcessOverRevPct);
   const g3_1CostScorePct = computeTieredOverrunScorePct(effectiveCostOverrunPct);
   const costOverrunTierLabel = effectiveCostOverrunPct <= 0
     ? '0% Overrun (Full Marks)'
     : effectiveCostOverrunPct <= 10
-      ? '0–10% Tier (Proportional Deduction)'
+      ? '0–10% Tier (Proportional)'
       : effectiveCostOverrunPct <= 20
-        ? '10–20% Tier (Proportional Deduction)'
+        ? '10–20% Tier (Proportional)'
         : '>20% Overrun (Zero Marks)';
   const g3_1CostSub = buildSubCriterion({
     id: 'G3-1',
-    name: 'Cost Overrun (Tiered Threshold)',
+    name: 'Contractor-Attributable Cost Overrun',
     maxPoints: 4.0,
     scorePct: g3_1CostScorePct,
-    ruleApplied: '0% overrun = Full marks (4.0); 0–10% & 10–20% = proportional deduction; >20% = Zero marks (0.0).',
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Isolates contractor cost inefficiency (Net Base Cost ex-VAT & ex-Price Adjustment vs Earned Value / Revised Sum). Employer-approved VOs & statutory escalation are excluded and shown as neutral context.',
     deductionJustification: effectiveCostOverrunPct <= 0
-      ? `No deduction: Effective cost overrun is 0.00% (Revised ETB ${(revContractVal / 1e6).toFixed(2)}M vs Orig ETB ${(origContractVal / 1e6).toFixed(2)}M).`
+      ? `No deduction: Contractor-attributable cost overrun is 0.00% (Base AC ETB ${(netBaseAcExVatPa / 1e6).toFixed(2)}M <= EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M). Neutral context: Approved VO ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}%, PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M.`
       : effectiveCostOverrunPct > 20
-        ? `Full deduction (-4.00 pts): Cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds the 20% contractual threshold.`
-        : `Deducted ${round2(4.0 * (1 - g3_1CostScorePct / 100)).toFixed(2)} pts: Cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in the ${costOverrunTierLabel} bracket.`,
+        ? `Full deduction (-4.00 pts): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds the 20% threshold (excludes approved VOs ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% and PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M).`
+        : `Deducted ${round2(4.0 * (1 - g3_1CostScorePct / 100)).toFixed(2)} pts: Contractor-attributable overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in ${costOverrunTierLabel} (Approved VOs & PA excluded).`,
     evidenceMetrics: [
-      { label: 'Effective Cost Overrun', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct <= 0 ? 'positive' : effectiveCostOverrunPct <= 10 ? 'warning' : 'critical' },
-      { label: 'Variation Cost Growth', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%`, status: variationPct <= 10 ? 'positive' : 'warning' },
-      { label: 'Scoring Tier', value: costOverrunTierLabel, status: effectiveCostOverrunPct <= 0 ? 'positive' : 'warning' }
+      { label: 'Ctr Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct <= 0 ? 'positive' : effectiveCostOverrunPct <= 10 ? 'warning' : 'critical' },
+      { label: 'Base AC (ex-VAT/PA) vs EV', value: `ETB ${(netBaseAcExVatPa / 1e6).toFixed(1)}M / ${(evmMetrics.EV / 1e6).toFixed(1)}M`, status: netBaseAcExVatPa <= evmMetrics.EV ? 'positive' : 'warning' },
+      { label: 'Excluded: Approved VO', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%`, status: 'neutral' },
+      { label: 'Excluded: Price Adj.', value: `ETB ${(actualPaToDate / 1e6).toFixed(2)}M`, status: 'neutral' }
     ]
   });
 
-  // 3.2 Time Overrun & Elapsed Time (4.0 pts) -> Same tiered scoring + EOT vs Contractor-caused delay
+  // 3.2 Contractor-Attributable Time Overrun (4.0 pts)
   const eotOverrunPct = origDays > 0 ? ((eotDays + interimEotDays) / origDays) * 100 : 0;
   const elapsedPastRevPct = totalContractDays > 0 && elapsedDays > totalContractDays
     ? ((elapsedDays - totalContractDays) / (origDays || totalContractDays)) * 100
     : 0;
-  const contractorDelayPct = Math.max(0, (origPlanPct - actualProgressVal));
-  const effectiveTimeOverrunPct = Math.max(eotOverrunPct, elapsedPastRevPct);
+  const effectiveExpectedPlan = (evmMetrics.revisedPlannedPct && evmMetrics.revisedPlannedPct > 0)
+    ? evmMetrics.revisedPlannedPct
+    : origPlanPct;
+  const contractorDelayPct = actualProgressVal >= 99.5
+    ? 0
+    : Math.max(0, effectiveExpectedPlan - actualProgressVal);
+  const effectiveTimeOverrunPct = Math.max(elapsedPastRevPct, contractorDelayPct);
   const g3_2TimeScorePct = computeTieredOverrunScorePct(effectiveTimeOverrunPct);
   const timeTierLabel = effectiveTimeOverrunPct <= 0
     ? '0% Overrun (Full Marks)'
     : effectiveTimeOverrunPct <= 10
-      ? '0–10% Tier (Proportional Deduction)'
+      ? '0–10% Tier (Proportional)'
       : effectiveTimeOverrunPct <= 20
-        ? '10–20% Tier (Proportional Deduction)'
+        ? '10–20% Tier (Proportional)'
         : '>20% Overrun (Zero Marks)';
   const g3_2TimeSub = buildSubCriterion({
     id: 'G3-2',
-    name: 'Time Overrun & Elapsed Time',
+    name: 'Contractor-Attributable Time Overrun',
     maxPoints: 4.0,
     scorePct: g3_2TimeScorePct,
-    ruleApplied: '0% overrun = Full marks (4.0); 0–10% & 10–20% = proportional deduction; >20% = Zero marks (0.0); tracks EOT vs contractor delay.',
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Isolates unexcused overrun past Revised Completion Date and lag behind Revised/Baseline Plan. Employer-approved/excusable EOT (FIDIC 8.4/8.5) is excluded as neutral context.',
     deductionJustification: effectiveTimeOverrunPct <= 0
-      ? `No deduction: Time overrun is 0.00% (Approved EOT: ${eotDays}d; Elapsed: ${timeElapsedVsRevPct.toFixed(1)}%; Contractor delay gap: ${contractorDelayPct.toFixed(1)}%).`
+      ? `No deduction: Contractor-attributable time overrun is 0.00% (unexcused past revised date: ${elapsedPastRevPct.toFixed(1)}%, plan lag: ${contractorDelayPct.toFixed(1)}%). Excusable EOT (${eotDays + interimEotDays}d) excluded.`
       : effectiveTimeOverrunPct > 20
-        ? `Full deduction (-4.00 pts): Time overrun of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds 20% contract duration (${eotDays}d EOT + ${interimEotDays}d interim vs ${origDays}d original; contractor lag ${contractorDelayPct.toFixed(1)}%).`
-        : `Deducted ${round2(4.0 * (1 - g3_2TimeScorePct / 100)).toFixed(2)} pts: Time overrun is +${effectiveTimeOverrunPct.toFixed(2)}% (${eotDays}d EOT / ${origDays}d orig; elapsed ${timeElapsedVsOrigPct.toFixed(1)}%; contractor progress lag ${contractorDelayPct.toFixed(1)}%).`,
+        ? `Full deduction (-4.00 pts): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds 20% threshold (past revised end: ${elapsedPastRevPct.toFixed(1)}%; lag behind plan: ${contractorDelayPct.toFixed(1)}%; excusable EOT ${eotDays + interimEotDays}d excluded).`
+        : `Deducted ${round2(4.0 * (1 - g3_2TimeScorePct / 100)).toFixed(2)} pts: Contractor-attributable overrun/lag is +${effectiveTimeOverrunPct.toFixed(2)}% (${timeTierLabel}; excusable EOT ${eotDays + interimEotDays}d excluded).`,
     evidenceMetrics: [
-      { label: 'Time Overrun %', value: `${effectiveTimeOverrunPct.toFixed(2)}% (${timeTierLabel})`, status: effectiveTimeOverrunPct <= 0 ? 'positive' : effectiveTimeOverrunPct <= 15 ? 'warning' : 'critical' },
-      { label: 'Approved / Interim EOT', value: `${eotDays}d / ${interimEotDays}d (of ${origDays}d)`, status: 'neutral' },
-      { label: 'Elapsed Time vs Duration', value: `${timeElapsedVsRevPct.toFixed(1)}% (${Math.round(elapsedDays)}d)`, status: 'neutral' },
-      { label: 'Contractor Delay Gap', value: `${contractorDelayPct.toFixed(1)}% behind baseline`, status: contractorDelayPct <= 5 ? 'positive' : 'warning' }
+      { label: 'Ctr Time Overrun / Lag', value: `${effectiveTimeOverrunPct.toFixed(2)}%`, status: effectiveTimeOverrunPct <= 0 ? 'positive' : effectiveTimeOverrunPct <= 10 ? 'warning' : 'critical' },
+      { label: 'Unexcused Past Rev. End', value: `${elapsedPastRevPct.toFixed(1)}% (${Math.round(elapsedDays)}/${totalContractDays}d)`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
+      { label: 'Lag vs Active Plan', value: `${contractorDelayPct.toFixed(1)}% (vs ${effectiveExpectedPlan.toFixed(1)}%)`, status: contractorDelayPct <= 5 ? 'positive' : 'warning' },
+      { label: 'Excluded: Approved EOT', value: `${eotDays}d + ${interimEotDays}d interim`, status: 'neutral' }
     ]
   });
 
@@ -1250,15 +1289,16 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const g3_3CashScorePct = clampPct((ipcAccuracyPct * 0.55) + (Math.max(0, g3Score) * 0.45));
   const g3_3CashSub = buildSubCriterion({
     id: 'G3-3',
-    name: 'Cash Flow, IPC Accuracy & Budget Control',
+    name: 'IPC Billing Accuracy & Cash Flow Discipline',
     maxPoints: 4.0,
     scorePct: g3_3CashScorePct,
-    ruleApplied: 'Evaluates interim payment application accuracy (certified vs gross billings), budget utilization, and G3 cost management.',
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Evaluates contractor billing accuracy (certified vs gross submitted IPCs) and G3 cost management compliance.',
     deductionJustification: g3_3CashScorePct >= 99.5
       ? `No deduction: ${paidIpcCount}/${ipcList.length} IPCs verified with ${ipcAccuracyPct.toFixed(1)}% certification accuracy and ${g3Score.toFixed(1)}% G3 cost control.`
       : `Deducted ${round2(4.0 * (1 - g3_3CashScorePct / 100)).toFixed(2)} pts: IPC certification accuracy ${ipcAccuracyPct.toFixed(1)}% (${paidIpcCount}/${ipcList.length} paid) and G3 cost control ${g3Score.toFixed(1)}%.`,
     evidenceMetrics: [
-      { label: 'IPCs Paid / Certified', value: `${paidIpcCount}/${ipcList.length} (${ipcAccuracyPct.toFixed(0)}% cert ratio)`, status: ipcAccuracyPct >= 85 ? 'positive' : 'warning' },
+      { label: 'IPC Cert / Gross Ratio', value: `${ipcAccuracyPct.toFixed(1)}% (${paidIpcCount}/${ipcList.length} paid)`, status: ipcAccuracyPct >= 85 ? 'positive' : 'warning' },
       { label: 'G3 Cost Management', value: `${g3Score.toFixed(1)}%`, status: g3Score >= 80 ? 'positive' : 'warning' },
       { label: 'Certified IPC Sum', value: `ETB ${(ipcCertifiedSum / 1e6).toFixed(2)}M`, status: 'neutral' }
     ]
@@ -1273,35 +1313,44 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 
   const requiredPerfVal = origContractVal * 0.10;
   const validPerfBondSum = perfBonds.filter(b => !getBondEvaluation(b).isExpired).reduce((s, b) => s + (b.amount || 0), 0);
-  const perfAdequate = perfBonds.length > 0 && expiredBonds.filter(b => perfBonds.includes(b)).length === 0 && (requiredPerfVal <= 0 || validPerfBondSum <= 0 || validPerfBondSum >= requiredPerfVal * 0.95);
+  const expiredPerfCount = expiredBonds.filter(b => perfBonds.includes(b)).length;
+  const expiredAdvCount = expiredBonds.filter(b => advBonds.includes(b)).length;
+  const expiredInsCount = expiredBonds.filter(b => insPolicies.includes(b)).length;
+  const otherExpiredCount = Math.max(0, expiredBonds.length - expiredPerfCount - expiredAdvCount - expiredInsCount);
+
+  const perfAdequate = perfBonds.length > 0 && expiredPerfCount === 0 && (requiredPerfVal <= 0 || validPerfBondSum <= 0 || validPerfBondSum >= requiredPerfVal * 0.95);
   const advAdequate = advBonds.length === 0
     ? unamortizedAdvanceEtb <= 0
     : advBonds.every(b => isBondNeutralStatus(b.status) || !getBondEvaluation(b).isExpired);
   const insValidCount = insPolicies.filter(b => isBondNeutralStatus(b.status) || !getBondEvaluation(b).isExpired).length;
   const sc123ScoreVal = Math.max(0, getSscScore('SC12.3'));
-  const bondValidRatio = bondsList.length > 0 ? ((bondsList.length - expiredBonds.length) / bondsList.length) * 100 : sc123ScoreVal;
-  let securityPenalty = 0;
-  if (expiredBonds.length > 0) securityPenalty += Math.min(60, expiredBonds.length * 25);
-  if (!perfAdequate && perfBonds.length > 0) securityPenalty += 20;
-  if (!advAdequate) securityPenalty += 15;
-  const g3_4BondScorePct = bondsList.length > 0 ? clampPct(bondValidRatio - (securityPenalty > 0 && bondValidRatio === 100 ? securityPenalty : 0)) : sc123ScoreVal;
+
+  let secScorePct = 100;
+  if (bondsList.length > 0) {
+    if (!perfAdequate) secScorePct -= 30;
+    if (!advAdequate) secScorePct -= 25;
+    if (expiredInsCount > 0) secScorePct -= Math.min(30, expiredInsCount * 15);
+    if (otherExpiredCount > 0) secScorePct -= Math.min(20, otherExpiredCount * 10);
+  }
+  const g3_4BondScorePct = bondsList.length > 0 ? clampPct(secScorePct) : sc123ScoreVal;
   const g3_4BondSub = buildSubCriterion({
     id: 'G3-4',
     name: 'Valid Bond Value & Insurance',
     maxPoints: 4.0,
     scorePct: g3_4BondScorePct,
-    ruleApplied: 'Verifies Performance Bond, Advance Payment Guarantee & Insurance policies are valid, active, and equal to contractual values.',
+    attributionScope: 'Contractor-Attributable',
+    ruleApplied: 'Critical instrument deductions: Perf. Bond expired/inadequate (-30%), Advance Guarantee expired/missing while unamortized (-25%), expired Insurance (-15% ea, max -30%), other expired securities (-10% ea, max -20%).',
     deductionJustification: expiredBonds.length === 0 && perfAdequate && advAdequate
       ? `No deduction: All ${bondsList.length} securities & insurance policies (${insPolicies.length} insurance) are active/recovered and meet contractual coverage.`
-      : `Deducted ${round2(4.0 * (1 - g3_4BondScorePct / 100)).toFixed(2)} pts: ${expiredBonds.length} expired instrument(s) (${expiredBonds.map(b => b.type).join(', ') || 'none'}); Perf Bond ${perfAdequate ? 'adequate' : 'deficient/expired'}; Adv Guarantee ${advAdequate ? 'valid' : 'deficient'}.`,
+      : `Deducted ${round2(4.0 * (1 - g3_4BondScorePct / 100)).toFixed(2)} pts: ${expiredBonds.length} expired instrument(s) (${expiredBonds.map(b => b.type).join(', ') || 'none'}); Perf Bond ${perfAdequate ? 'adequate' : 'deficient/expired'}; Adv Guarantee ${advAdequate ? 'valid' : 'deficient'}; Insurance ${insValidCount}/${insPolicies.length} active.`,
     evidenceMetrics: [
       { label: 'Active vs Expired Bonds', value: `${bondsList.length - expiredBonds.length}/${bondsList.length} Valid (${expiredBonds.length} Exp)`, status: expiredBonds.length === 0 ? 'positive' : 'critical' },
-      { label: 'Performance Bond Value', value: validPerfBondSum > 0 ? `ETB ${(validPerfBondSum / 1e6).toFixed(2)}M` : `${perfBonds.length} logged`, status: perfAdequate ? 'positive' : 'critical' },
-      { label: 'Insurance Policies', value: `${insValidCount}/${insPolicies.length} Active`, status: insValidCount === insPolicies.length ? 'positive' : 'warning' }
+      { label: 'Performance Bond', value: validPerfBondSum > 0 ? `ETB ${(validPerfBondSum / 1e6).toFixed(2)}M (${perfAdequate ? 'OK' : 'Short'})` : `${perfBonds.length} logged`, status: perfAdequate ? 'positive' : 'critical' },
+      { label: 'Insurance Policies', value: `${insValidCount}/${insPolicies.length} Active`, status: insValidCount === insPolicies.length ? 'positive' : 'critical' }
     ]
   });
 
-  // 3.5 Claims & Variations (4.0 pts)
+  // 3.5 Claims & Variations Administration (4.0 pts)
   const cl4Score = Math.max(0, getKpiScorePct(kpis.find(k => k.itemId === 'CL-4')));
   const claimResolutionPct = claimsList.length > 0
     ? (resolvedClaims.length / claimsList.length) * 100
@@ -1309,13 +1358,14 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const g3_5ClaimScorePct = clampPct((Math.max(0, g7Score) * 0.50) + (claimResolutionPct * 0.30) + ((cl4Score > 0 ? cl4Score : g7Score) * 0.20));
   const g3_5ClaimSub = buildSubCriterion({
     id: 'G3-5',
-    name: 'Claims & Variations Administration',
+    name: 'Claims & Variations Substantiation',
     maxPoints: 4.0,
     scorePct: g3_5ClaimScorePct,
-    ruleApplied: 'Assesses timeliness, substantiation (CL-4 / G7), and resolution of claims and variation orders.',
+    attributionScope: 'Shared / Context-Adjusted',
+    ruleApplied: 'Assesses contractor notice timeliness, contemporary records & substantiation (CL-4 / G7), alongside resolution progress.',
     deductionJustification: g3_5ClaimScorePct >= 99.5
-      ? `No deduction: Claims/variations substantiated and timely resolved (G7: ${g7Score.toFixed(1)}%, ${resolvedClaims.length}/${claimsList.length} claims resolved).`
-      : `Deducted ${round2(4.0 * (1 - g3_5ClaimScorePct / 100)).toFixed(2)} pts: G7 Claim & Dispute rating at ${g7Score.toFixed(1)}% with ${claimsList.length - resolvedClaims.length} pending claims and ${voList.length - approvedVos.length} unapproved variation(s).`,
+      ? `No deduction: Claims/variations timely notified and substantiated (G7: ${g7Score.toFixed(1)}%, ${resolvedClaims.length}/${claimsList.length} resolved).`
+      : `Deducted ${round2(4.0 * (1 - g3_5ClaimScorePct / 100)).toFixed(2)} pts: G7 Claim & Dispute rating at ${g7Score.toFixed(1)}% with ${claimsList.length - resolvedClaims.length} pending claim(s) and ${voList.length - approvedVos.length} VO(s) awaiting determination.`,
     evidenceMetrics: [
       { label: 'G7 Claims & Dispute Score', value: `${g7Score.toFixed(1)}%`, status: g7Score >= 80 ? 'positive' : 'warning' },
       { label: 'Claims Resolved', value: `${resolvedClaims.length}/${claimsList.length} (Issues: ${resolvedClaimIssues.length}/${claimIssues.length})`, status: claimResolutionPct >= 80 ? 'positive' : 'warning' },
@@ -1365,6 +1415,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       { label: 'Source Cycle', value: resSummary.selectedMonthMatched ? `${selectedMonth} Record` : (resSummary.monthLabels[0] || 'Snapshot'), status: resSummary.selectedMonthMatched ? 'positive' : 'neutral' },
       { label: 'Equipment Deployed', value: `${resSummary.equipmentDeployed}/${resSummary.equipmentPlanned} (${resSummary.equipmentRatioPct.toFixed(1)}%)`, status: resSummary.equipmentRatioPct >= 85 ? 'positive' : 'warning' },
       { label: 'Key Personnel', value: `${resSummary.personnelPresent}/${resSummary.personnelPlanned} (${resSummary.personnelRatioPct.toFixed(1)}%)`, status: resSummary.personnelRatioPct >= 90 ? 'positive' : 'warning' },
+      { label: 'Idle/Breakdown Ratio', value: (eqOpUnits + eqIdleUnits) > 0 ? `${((eqIdleUnits / (eqOpUnits + eqIdleUnits)) * 100).toFixed(0)}%` : 'N/A', status: idlePenaltyPct > 0 ? 'warning' : 'positive' },
       { label: 'Materials / Production', value: `Prod ${resSummary.productionRatioPct.toFixed(0)}% / Sup ${resSummary.supplyRatioPct.toFixed(0)}%`, status: 'neutral' }
     ]
   });
@@ -1651,7 +1702,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       groupNumber: 2,
       id: 'evm_performance',
       name: groupLabel('evmPerformance', 'Earned Value Management (EVM)'),
-      objective: groupObjective('evmPerformance', 'Dedicated evaluation of Earned Value metrics: SPI/SV, CPI/CV, EV realization, and EAC/VAC cost-schedule forecasting.'),
+      objective: groupObjective('evmPerformance', 'Standard PMI/EVM assessment of CPI, SPI, Critical Ratio (CSI = CPI × SPI), EV realization, and EAC/VAC forecasting with PA trend awareness.'),
       maxWeight: wG2,
       earnedPoints: g2Scaled.earned,
       deductionPoints: round2(Math.max(0, wG2 - g2Scaled.earned)),
@@ -1661,8 +1712,8 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       letter: g2Grade.letter,
       statusColor: g2Grade.badgeClass,
       summaryFinding: spiValue >= 1.0 && evmMetrics.CPI >= 1.0
-        ? `Strong EVM efficiency: SPI ${spiValue.toFixed(3)} (>=1.0), CPI ${evmMetrics.CPI.toFixed(3)} (>=1.0), EV ETB ${(evmMetrics.EV / 1e6).toFixed(1)}M.`
-        : `EVM variance flagged: SPI ${spiValue.toFixed(3)} (SV ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M), CPI ${evmMetrics.CPI.toFixed(3)} (CV ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M), EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M.`,
+        ? `Strong EVM efficiency: SPI ${spiValue.toFixed(3)} (${spiBandLabel}), CPI ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}), CSI ${csiValue.toFixed(3)}.`
+        : `EVM variance flagged: SPI ${spiValue.toFixed(3)} (${spiBandLabel}), CPI ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}), CSI ${csiValue.toFixed(3)}, EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M.`,
       subCriteria: g2Scaled.subs,
       linkedGoalIds: ['G3', 'G4']
     },
@@ -1670,7 +1721,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       groupNumber: 3,
       id: 'cost_time_compliance',
       name: groupLabel('costTimeCompliance', 'Cost, Time Overruns & Compliance'),
-      objective: groupObjective('costTimeCompliance', 'Assess financial overrun tiers, elapsed time, IPC cash flow accuracy, securities, and claims.'),
+      objective: groupObjective('costTimeCompliance', 'Evaluate contractor-attributable cost/time overruns (excluding approved VOs, PA, VAT & excusable EOT), IPC accuracy, securities, and claims substantiation.'),
       maxWeight: wG3,
       earnedPoints: g3Scaled.earned,
       deductionPoints: round2(Math.max(0, wG3 - g3Scaled.earned)),
@@ -1680,8 +1731,8 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       letter: g3Grade.letter,
       statusColor: g3Grade.badgeClass,
       summaryFinding: expiredBonds.length > 0
-        ? `CRITICAL: ${expiredBonds.length} expired bond/insurance instrument(s); cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun +${effectiveTimeOverrunPct.toFixed(1)}%.`
-        : `Securities valid (${bondsList.length} active); cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun +${effectiveTimeOverrunPct.toFixed(1)}%, IPC accuracy ${ipcAccuracyPct.toFixed(0)}%.`,
+        ? `CRITICAL: ${expiredBonds.length} expired bond/insurance instrument(s); ctr-attributable cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun/lag +${effectiveTimeOverrunPct.toFixed(1)}%.`
+        : `Securities valid (${bondsList.length} active); ctr-attributable cost overrun +${effectiveCostOverrunPct.toFixed(1)}%, time overrun/lag +${effectiveTimeOverrunPct.toFixed(1)}%, IPC accuracy ${ipcAccuracyPct.toFixed(0)}%.`,
       subCriteria: g3Scaled.subs,
       linkedGoalIds: ['G3', 'G4', 'G7', 'G12']
     },
@@ -1792,10 +1843,10 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   if (evmMetrics.CPI >= 1.0) highlights.push(`Cost efficiency positive (CPI ${evmMetrics.CPI.toFixed(3)}, CV ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M).`);
   else if (evmMetrics.CPI < 0.90) redFlags.push(`Cost efficiency deficit: CPI ${evmMetrics.CPI.toFixed(3)} (Actual Cost exceeds Earned Value).`);
 
-  if (effectiveCostOverrunPct <= 0) highlights.push(`Zero contract cost overrun (0.0% variance over original contract sum).`);
-  else if (effectiveCostOverrunPct > 10) redFlags.push(`Cost overrun tier alert: +${effectiveCostOverrunPct.toFixed(1)}% (${effectiveCostOverrunPct > 20 ? '>20% zero-mark band' : '10–20% deduction band'}).`);
+  if (effectiveCostOverrunPct <= 0) highlights.push(`Zero contractor-attributable cost overrun (approved VOs & PA excluded).`);
+  else if (effectiveCostOverrunPct > 10) redFlags.push(`Contractor-attributable cost overrun: +${effectiveCostOverrunPct.toFixed(1)}% (${effectiveCostOverrunPct > 20 ? '>20% zero-mark band' : '10–20% deduction band'}, excl. VOs/PA).`);
 
-  if (effectiveTimeOverrunPct > 10) redFlags.push(`Time overrun alert: +${effectiveTimeOverrunPct.toFixed(1)}% (${eotDays + interimEotDays}d EOT vs ${origDays}d original duration).`);
+  if (effectiveTimeOverrunPct > 10) redFlags.push(`Contractor-attributable time overrun/lag: +${effectiveTimeOverrunPct.toFixed(1)}% (excusable EOT of ${eotDays + interimEotDays}d excluded).`);
 
   if (expiredBonds.length === 0 && bondsList.length > 0) highlights.push(`All ${bondsList.length} contractual bonds & insurance policies verified active/recovered.`);
   else if (expiredBonds.length > 0) redFlags.push(`${expiredBonds.length} expired bond/insurance security requiring immediate renewal (${expiredBonds.map(b => b.type).join(', ')}).`);
@@ -1861,9 +1912,9 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       case 'G2-3':
         return `Reconcile Earned Value S-curve baseline and update Estimate at Completion (EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M).`;
       case 'G3-1':
-        return `Enforce strict BOQ quantity/variation ceiling controls and value-engineering review to prevent cost overrun escalation (currently +${effectiveCostOverrunPct.toFixed(1)}%).`;
+        return `Improve site cost efficiency to bring net base cost (ex-VAT/PA) back within Earned Value (contractor-attributable overrun currently +${effectiveCostOverrunPct.toFixed(1)}%).`;
       case 'G3-2':
-        return `Separate Employer-entitled EOT (${eotDays}d) from contractor-caused delay (${contractorDelayPct.toFixed(1)}%) and accelerate critical-path execution.`;
+        return `Recover unexcused schedule lag (+${effectiveTimeOverrunPct.toFixed(1)}%) relative to Revised Completion Date while keeping ${eotDays + interimEotDays}d excusable EOT separately documented.`;
       case 'G3-3':
         return `Align IPC billing accuracy (${ipcAccuracyPct.toFixed(1)}%) and cash flow forecasting with verified physical earned value prior to next payment certification.`;
       case 'G3-4':
@@ -1967,7 +2018,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       totalDeductions,
       highlights,
       redFlags,
-      narrative: `Project Controls & Contract Administration evaluation of ${contractorLabel} on ${projectLabel} for ${selectedMonth} yields a composite weighted score of ${totalEarnedPoints.toFixed(2)} / ${totalMaxWeight.toFixed(2)} (${overallAuditGrade.grade}, Grade ${overallAuditGrade.letter}, Scale ${overallAuditGrade.scaleValue.toFixed(2)}/5.00), including Contractor Monthly Physical Plan realization of ${contractorMonthScorePct.toFixed(1)}% (${monthActualPct.toFixed(2)}/${contractorMonthPlanVal.toFixed(2)} ${monthUnit}), dedicated EVM (${wG2}% weight: ${g2Scaled.earned.toFixed(2)}/${wG2} pts), and -${totalDeductions.toFixed(2)} pts in deductions across ${groups.length} weighted groups.`
+      narrative: `Standardized 6-group evaluation of ${contractorLabel} on ${projectLabel} for ${selectedMonth} yields ${totalEarnedPoints.toFixed(2)} / ${totalMaxWeight.toFixed(2)} (${overallAuditGrade.grade}, Grade ${overallAuditGrade.letter}, Scale ${overallAuditGrade.scaleValue.toFixed(2)}/5.00). EVM stands at SPI ${spiValue.toFixed(3)} / CPI ${evmMetrics.CPI.toFixed(3)} (CSI ${csiValue.toFixed(3)}). Contractor-attributable cost and time overruns (excluding approved VOs, price adjustment, VAT & excusable EOT) measure +${effectiveCostOverrunPct.toFixed(1)}% and +${effectiveTimeOverrunPct.toFixed(1)}%, with -${totalDeductions.toFixed(2)} pts in total deductions.`
     },
     groups,
     actionPlan,
@@ -2176,10 +2227,10 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       pointsEarned: group3Earned,
       criteria: 'Tiered Cost/Time Overruns, Valid Performance/Advance Bonds & Insurances, Cash Flow, and Claims/Variations.',
       evaluationBasis: 'Group 3 Specialist Contractual Compliance Audit',
-      telemetrySummary: `Cost Overrun: +${effectiveCostOverrunPct.toFixed(1)}% · Time Overrun: +${effectiveTimeOverrunPct.toFixed(1)}% · Bonds Valid: ${bondsList.length - expiredBonds.length}/${bondsList.length}`,
+      telemetrySummary: `Ctr Cost Overrun: +${effectiveCostOverrunPct.toFixed(1)}% · Ctr Time Overrun/Lag: +${effectiveTimeOverrunPct.toFixed(1)}% · Bonds Valid: ${bondsList.length - expiredBonds.length}/${bondsList.length}`,
       attribution: {
         contractor: g3_4BondSub.deductionJustification,
-        employerOrExternal: `Advance recovery at ${advRecoveryPct.toFixed(1)}%; Net VO +${variationPct.toFixed(2)}%.`
+        employerOrExternal: `Excluded context — Approved VO: ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%; PA: ETB ${(actualPaToDate / 1e6).toFixed(2)}M; Approved EOT: ${eotDays + interimEotDays}d.`
       },
       finding: groups[2].summaryFinding,
       statusColor: group3Grade.badgeClass,
@@ -2227,7 +2278,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 
   const causalAnalysis = laggingGroups.length > 0
     ? `Primary deductions stem from ${laggingGroups.slice(0, 2).map(g => `Group ${g.groupNumber}: ${g.name} (${g.scorePct.toFixed(1)}%, -${g.deductionPoints.toFixed(2)} pts)`).join(' and ')}. Total composite deductions equal -${totalDeductions.toFixed(2)} pts.`
-    : `All six evaluation groups meet or exceed the 75% operational threshold on ${projectLabel}, with balanced execution across schedule (${group1ScorePct.toFixed(1)}%), EVM (SPI ${spiValue.toFixed(3)}, CPI ${evmMetrics.CPI.toFixed(3)}), cost/compliance (+${effectiveCostOverrunPct.toFixed(1)}% overrun), QA/QC (${group5ScorePct.toFixed(1)}%), and governance.`;
+    : `All six evaluation groups meet or exceed the 75% operational threshold on ${projectLabel}, with balanced execution across schedule (${group1ScorePct.toFixed(1)}%), EVM (SPI ${spiValue.toFixed(3)}, CPI ${evmMetrics.CPI.toFixed(3)}, CSI ${csiValue.toFixed(3)}), contractor-attributable overruns (+${effectiveCostOverrunPct.toFixed(1)}% cost / +${effectiveTimeOverrunPct.toFixed(1)}% time), QA/QC (${group5ScorePct.toFixed(1)}%), and governance.`;
 
   let riskLevel: 'Low' | 'Moderate' | 'Elevated' | 'Critical' = 'Low';
   let contractClauseRef = 'FIDIC Red Book Sub-Clause 4.1 & 8.3';
@@ -2263,7 +2314,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
 }
 
 /**
- * Convenience helper to compute the complete 5-Group Specialist Contractor Audit
+ * Convenience helper to compute the complete 6-Group Specialist Contractor Audit
  * directly from any Project object without requiring external KPI editor state.
  */
 export function evaluateContractorProjectAudit(
