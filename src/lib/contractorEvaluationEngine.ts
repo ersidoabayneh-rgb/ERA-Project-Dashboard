@@ -377,21 +377,62 @@ function round2(v: number): number {
 }
 
 /**
- * Tiered Overrun Scoring Rule (used for Cost Overrun & Time Overrun):
- * - 0% overrun (<= 0%): Full marks (100%)
- * - 0–10% overrun: Proportional deduction (100% -> 60%)
- * - 10–20% overrun: Proportional deduction (60% -> 0%)
- * - > 20% overrun: Zero marks (0%)
+ * Standard EVM Index Scoring Rule (SPI, CPI, CSI):
+ * - >= 1.00: Full marks (100%)
+ * - Between 0.00 and 1.00: Proportional deduction (index * 100%)
+ * - <= 0.00: Zero marks (0%)
+ */
+export function computeEvmIndexScorePct(idx: number): number {
+  if (!Number.isFinite(idx) || idx <= 0) return 0;
+  if (idx >= 1.0) return 100;
+  return clampPct(idx * 100);
+}
+
+/**
+ * Cost Overrun Scoring Rule:
+ * - < 5%: Full marks (100%)
+ * - 5% to 10%: 75%
+ * - > 10% to 15%: 50%
+ * - > 15%: 0%
+ */
+export function computeCostOverrunScorePct(overrunPct: number): number {
+  if (!Number.isFinite(overrunPct) || overrunPct < 5) return 100;
+  if (overrunPct <= 10) return 75;
+  if (overrunPct <= 15) return 50;
+  return 0;
+}
+
+/**
+ * Time Overrun Scoring Rule:
+ * - <= 10%: Full marks (100%)
+ * - > 10% to 20%: 50%
+ * - > 20%: 0%
+ */
+export function computeTimeOverrunScorePct(overrunPct: number): number {
+  if (!Number.isFinite(overrunPct) || overrunPct <= 10) return 100;
+  if (overrunPct <= 20) return 50;
+  return 0;
+}
+
+/**
+ * Progress vs. Elapsed Time Scoring Rule:
+ * - 0% progress/ratio: 0%
+ * - 100% (or above) ratio: Full marks (100%)
+ * - Proportional linear score in between
+ */
+export function computeProgressVsElapsedScorePct(actualProgressPct: number, elapsedTimePct: number): number {
+  if (!Number.isFinite(actualProgressPct) || actualProgressPct <= 0) return 0;
+  if (!Number.isFinite(elapsedTimePct) || elapsedTimePct <= 0) {
+    return actualProgressPct >= 100 ? 100 : clampPct(actualProgressPct);
+  }
+  return clampPct((actualProgressPct / elapsedTimePct) * 100);
+}
+
+/**
+ * Backward-compatible alias delegating to the Time Overrun scoring rule.
  */
 export function computeTieredOverrunScorePct(overrunPct: number): number {
-  if (!Number.isFinite(overrunPct) || overrunPct <= 0) return 100;
-  if (overrunPct <= 10) {
-    return clampPct(100 - (overrunPct / 10) * 40);
-  }
-  if (overrunPct <= 20) {
-    return clampPct(60 - ((overrunPct - 10) / 10) * 60);
-  }
-  return 0;
+  return computeTimeOverrunScorePct(overrunPct);
 }
 
 /**
@@ -1131,16 +1172,18 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const paForecast = evmMetrics.priceAdjustmentForecast;
 
   // 2.1 Schedule Performance Index (SPI) & Schedule Variance (SV) (5.0 pts)
-  const spiScorePct = spiValue >= 1.0 ? 100 : clampPct(spiValue * 100);
+  const spiScorePct = computeEvmIndexScorePct(spiValue);
   const evm1Sub = buildSubCriterion({
     id: 'G2-1',
     name: 'Schedule Performance Index (SPI) & Schedule Variance (SV)',
     maxPoints: 5.0,
     scorePct: spiScorePct,
-    ruleApplied: 'Standard PMI/EVM: SPI >= 1.000 = Full marks (5.00 pts); SPI < 1.000 = proportional deduction (SPI × 5.00). Note: SPI converges toward 1.00 late in schedule.',
+    ruleApplied: 'SPI >= 1.00 = Full marks (100%); SPI < 1.00 = proportional deduction (SPI × 100%) down to 0% at SPI <= 0.00.',
     deductionJustification: spiValue >= 1.0
       ? `No deduction: EVM SPI is ${spiValue.toFixed(3)} (${spiBandLabel}, >= 1.000) with SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M.${lateStageSpiWarning ? ' Late-stage SPI convergence applies (>90% planned); verify remaining critical path via SPI(t).' : ''}`
-      : `Deducted ${round2(5.0 * (1 - spiScorePct / 100)).toFixed(2)} pts: SPI is ${spiValue.toFixed(3)} (${spiBandLabel}, ${(100 - spiScorePct).toFixed(1)}% schedule efficiency deficit); SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%).${lateStageSpiWarning ? ' Late-stage SPI caution (>90% planned): cross-check critical path.' : ''}`,
+      : spiValue <= 0
+        ? `Full deduction (-5.00 pts): EVM SPI is ${spiValue.toFixed(3)} (<= 0.000 = 0% score); SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%).`
+        : `Deducted ${round2(5.0 * (1 - spiScorePct / 100)).toFixed(2)} pts: SPI is ${spiValue.toFixed(3)} (${spiBandLabel}, ${(100 - spiScorePct).toFixed(1)}% schedule efficiency deficit); SV = ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%).${lateStageSpiWarning ? ' Late-stage SPI caution (>90% planned): cross-check critical path.' : ''}`,
     evidenceMetrics: [
       { label: 'EVM SPI (Band)', value: `${spiValue.toFixed(3)} • ${spiBandLabel}`, status: spiValue >= 1.0 ? 'positive' : spiValue >= 0.9 ? 'warning' : 'critical' },
       { label: 'Schedule Variance (SV)', value: `ETB ${(evmMetrics.SV / 1e6).toFixed(2)}M (${evmMetrics.SV_pct.toFixed(1)}%)`, status: evmMetrics.SV >= 0 ? 'positive' : 'critical' },
@@ -1157,16 +1200,18 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const netBaseAcExVatPa = Math.max(0, netCertifiedExVat - actualPaToDate);
   const baseCpiExVatPa = netBaseAcExVatPa > 0 ? evmMetrics.EV / netBaseAcExVatPa : evmMetrics.CPI;
 
-  const cpiScore = evmMetrics.CPI >= 1.0 ? 100 : clampPct(evmMetrics.CPI * 100);
+  const cpiScore = computeEvmIndexScorePct(evmMetrics.CPI);
   const evm2Sub = buildSubCriterion({
     id: 'G2-2',
     name: 'Cost Performance Index (CPI) & Cost Variance (CV)',
     maxPoints: 5.0,
     scorePct: cpiScore,
-    ruleApplied: 'Standard PMI/EVM: CPI >= 1.000 = Full marks (5.00 pts); CPI < 1.000 = proportional deduction (CPI × 5.00). Base CPI (ex-VAT & PA) shown for context.',
+    ruleApplied: 'CPI >= 1.00 = Full marks (100%); CPI < 1.00 = proportional deduction (CPI × 100%) down to 0% at CPI <= 0.00. Base CPI (ex-VAT & PA) shown for context.',
     deductionJustification: evmMetrics.CPI >= 1.0
       ? `No deduction: EVM CPI is ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}, >= 1.000) with CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M (Base CPI ex-VAT/PA: ${baseCpiExVatPa.toFixed(3)}).`
-      : `Deducted ${round2(5.0 * (1 - cpiScore / 100)).toFixed(2)} pts: CPI is ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}); AC ETB ${(evmMetrics.AC / 1e6).toFixed(2)}M vs EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M (CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M; Base CPI ex-VAT/PA: ${baseCpiExVatPa.toFixed(3)}).`,
+      : evmMetrics.CPI <= 0
+        ? `Full deduction (-5.00 pts): EVM CPI is ${evmMetrics.CPI.toFixed(3)} (<= 0.000 = 0% score); CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M.`
+        : `Deducted ${round2(5.0 * (1 - cpiScore / 100)).toFixed(2)} pts: CPI is ${evmMetrics.CPI.toFixed(3)} (${cpiBandLabel}); AC ETB ${(evmMetrics.AC / 1e6).toFixed(2)}M vs EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M (CV = ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M; Base CPI ex-VAT/PA: ${baseCpiExVatPa.toFixed(3)}).`,
     evidenceMetrics: [
       { label: 'EVM CPI (Band)', value: `${evmMetrics.CPI.toFixed(3)} • ${cpiBandLabel}`, status: evmMetrics.CPI >= 1.0 ? 'positive' : evmMetrics.CPI >= 0.90 ? 'warning' : 'critical' },
       { label: 'Base CPI (ex-VAT/PA)', value: baseCpiExVatPa.toFixed(3), status: baseCpiExVatPa >= 1.0 ? 'positive' : baseCpiExVatPa >= 0.9 ? 'warning' : 'critical' },
@@ -1179,7 +1224,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const eacHealthPct = evmMetrics.BAC > 0 && evmMetrics.EAC > 0
     ? (evmMetrics.EAC <= evmMetrics.budgetThreshold ? 100 : clampPct((evmMetrics.budgetThreshold / evmMetrics.EAC) * 100))
     : 90;
-  const csiHealthPct = csiValue >= 1.0 ? 100 : clampPct(csiValue * 100);
+  const csiHealthPct = computeEvmIndexScorePct(csiValue);
   const evRealizationPct = evmMetrics.PV > 0 ? clampPct(Math.min(100, (evmMetrics.EV / evmMetrics.PV) * 100)) : 0;
   const evm3ScorePct = clampPct((eacHealthPct * 0.40) + (csiHealthPct * 0.35) + (evRealizationPct * 0.25));
   const vacEtb = evmMetrics.BAC - evmMetrics.EAC;
@@ -1189,7 +1234,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     name: 'Integrated CSI (CPI × SPI) & EAC Forecasting',
     maxPoints: 5.0,
     scorePct: evm3ScorePct,
-    ruleApplied: 'Weighted PMI forecast health: EAC vs Budget Ceiling (40%), Critical Ratio CSI = CPI × SPI (35%), and EV/PV Realization (25%). Includes Scenario 5 PA trend context.',
+    ruleApplied: 'EAC vs Budget Ceiling (40%), Critical Ratio CSI = CPI × SPI (35%; >=1.00=100%, <1.00 linear to 0 at <=0), and EV/PV Realization (25%).',
     deductionJustification: evm3ScorePct >= 99.5
       ? `No deduction: Critical Ratio CSI is ${csiValue.toFixed(3)} (>= 1.000), EV/PV realization ${evRealizationPct.toFixed(1)}%, and EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M within ceiling.`
       : `Deducted ${round2(5.0 * (1 - evm3ScorePct / 100)).toFixed(2)} pts: CSI (CPI×SPI) = ${csiValue.toFixed(3)}, EV/PV = ${evRealizationPct.toFixed(1)}%, EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M (VAC: ETB ${(vacEtb / 1e6).toFixed(2)}M).`,
@@ -1463,30 +1508,28 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     ? 0
     : Math.max(0, effectiveExpectedPlan - actualProgressVal);
   const effectiveTimeOverrunPct = Math.max(elapsedPastRevPct, contractorDelayPct);
-  const g5_1TimeOverrunScorePct = computeTieredOverrunScorePct(effectiveTimeOverrunPct);
-  const timeTierLabel = effectiveTimeOverrunPct <= 0
-    ? '0% Overrun (Full Marks)'
-    : effectiveTimeOverrunPct <= 10
-      ? '0–10% Tier (Proportional)'
-      : effectiveTimeOverrunPct <= 20
-        ? '10–20% Tier (Proportional)'
-        : '>20% Overrun (Zero Marks)';
+  const g5_1TimeOverrunScorePct = computeTimeOverrunScorePct(effectiveTimeOverrunPct);
+  const timeTierLabel = effectiveTimeOverrunPct <= 10
+    ? '<= 10% Overrun (Full Marks - 100%)'
+    : effectiveTimeOverrunPct <= 20
+      ? '10–20% Overrun (50% Marks)'
+      : '> 20% Overrun (Zero Marks - 0%)';
   const g5_1TimeSub = buildSubCriterion({
     id: 'G5-1',
     name: 'Time Overrun (Excl. Approved EOT)',
     maxPoints: g5TimePts,
     scorePct: g5_1TimeOverrunScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: `Weight: ${((g3SubW.timeOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5TimePts.toFixed(1)} base pts). Tiered deduction (0% full, 0–10% & 10–20% proportional, >20% zero) on unexcused time overrun past Revised Completion Date / lag vs active plan; approved & interim EOT excluded.`,
-    deductionJustification: effectiveTimeOverrunPct <= 0
-      ? `No deduction: Unexcused contractor time overrun is 0.00%. Neutral context: Approved EOT ${eotDays}d (+${interimEotDays}d interim, ${eotOverrunPct.toFixed(1)}% of original duration) excluded.`
+    ruleApplied: `Weight: ${((g3SubW.timeOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5TimePts.toFixed(1)} base pts). <=10% = 100% (Full marks); 10–20% = 50%; >20% = 0%. Approved & interim EOT excluded.`,
+    deductionJustification: effectiveTimeOverrunPct <= 10
+      ? `No deduction: Unexcused time overrun/lag is ${effectiveTimeOverrunPct.toFixed(2)}% (<= 10% threshold = 100%). Excluded EOT: ${eotDays}d (+${interimEotDays}d interim).`
       : effectiveTimeOverrunPct > 20
-        ? `Full deduction (-${g5TimePts.toFixed(2)} pts): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds the 20% threshold (Approved EOT ${eotDays + interimEotDays}d excluded).`
-        : `Deducted ${round2(g5TimePts * (1 - g5_1TimeOverrunScorePct / 100)).toFixed(2)} pts: Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% falls in ${timeTierLabel} (Approved EOT ${eotDays + interimEotDays}d excluded).`,
+        ? `BREACH — Full deduction (-${g5TimePts.toFixed(2)} pts): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds 20% threshold (0% score; EOT ${eotDays + interimEotDays}d excluded).`
+        : `Deducted ${round2(g5TimePts * (1 - g5_1TimeOverrunScorePct / 100)).toFixed(2)} pts (50% tier): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% is in 10–20% band (EOT ${eotDays + interimEotDays}d excluded).`,
     evidenceMetrics: [
-      { label: 'Ctr Time Overrun / Lag', value: `${effectiveTimeOverrunPct.toFixed(2)}%`, status: effectiveTimeOverrunPct <= 0 ? 'positive' : effectiveTimeOverrunPct <= 10 ? 'warning' : 'critical' },
+      { label: 'Ctr Time Overrun / Lag', value: `${effectiveTimeOverrunPct.toFixed(2)}%`, status: effectiveTimeOverrunPct <= 10 ? 'positive' : effectiveTimeOverrunPct <= 20 ? 'warning' : 'critical' },
+      { label: 'Applied Band', value: timeTierLabel, status: effectiveTimeOverrunPct <= 10 ? 'positive' : effectiveTimeOverrunPct <= 20 ? 'warning' : 'critical' },
       { label: 'Days Past Rev. Completion', value: `${Math.max(0, Math.round(elapsedDays - totalContractDays))}d`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
-      { label: 'Plan vs Actual Lag', value: `${contractorDelayPct.toFixed(1)}%`, status: contractorDelayPct <= 0 ? 'positive' : contractorDelayPct <= 10 ? 'warning' : 'critical' },
       { label: 'Excluded: Approved EOT', value: `${eotDays}d + ${interimEotDays}d interim`, status: 'neutral' }
     ]
   });
@@ -1499,59 +1542,54 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     ? ((netBaseAcExVatPa - revContractVal) / revContractVal) * 100
     : 0;
   const effectiveCostOverrunPct = Math.max(0, netBaseOverrunVsEvPct, unapprovedExcessOverRevPct);
-  const g5_2CostScorePct = computeTieredOverrunScorePct(effectiveCostOverrunPct);
-  const costOverrunTierLabel = effectiveCostOverrunPct <= 0
-    ? '0% Overrun (Full Marks)'
+  const g5_2CostScorePct = computeCostOverrunScorePct(effectiveCostOverrunPct);
+  const costOverrunTierLabel = effectiveCostOverrunPct < 5
+    ? '< 5% Overrun (Full Marks - 100%)'
     : effectiveCostOverrunPct <= 10
-      ? '0–10% Tier (Proportional)'
-      : effectiveCostOverrunPct <= 20
-        ? '10–20% Tier (Proportional)'
-        : '>20% Overrun (Zero Marks)';
+      ? '5–10% Overrun (75% Marks)'
+      : effectiveCostOverrunPct <= 15
+        ? '10–15% Overrun (50% Marks)'
+        : '> 15% Overrun (Zero Marks - 0%)';
   const g5_2CostSub = buildSubCriterion({
     id: 'G5-2',
     name: 'Cost Overrun (Excl. VAT, PA & Approved VOs)',
     maxPoints: g5CostPts,
     scorePct: g5_2CostScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: `Weight: ${((g3SubW.costOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5CostPts.toFixed(1)} base pts). 0% overrun = Full marks; 0–10% & 10–20% = proportional deduction; >20% = Zero marks. Evaluates net base cost (ex-VAT & ex-Price Adjustment) vs Earned Value / Revised Sum; approved VOs & statutory escalation excluded.`,
-    deductionJustification: effectiveCostOverrunPct <= 0
-      ? `No deduction: Contractor-attributable cost overrun is 0.00% (Base AC ETB ${(netBaseAcExVatPa / 1e6).toFixed(2)}M <= EV ETB ${(evmMetrics.EV / 1e6).toFixed(2)}M). Neutral context: Approved VO ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}%, PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M.`
-      : effectiveCostOverrunPct > 20
-        ? `Full deduction (-${g5CostPts.toFixed(2)} pts): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds the 20% threshold (excludes approved VOs ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% and PA ETB ${(actualPaToDate / 1e6).toFixed(2)}M).`
-        : `Deducted ${round2(g5CostPts * (1 - g5_2CostScorePct / 100)).toFixed(2)} pts: Contractor-attributable overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in ${costOverrunTierLabel} (Approved VOs & PA excluded).`,
+    ruleApplied: `Weight: ${((g3SubW.costOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5CostPts.toFixed(1)} base pts). <5% = 100%; 5–10% = 75%; 10–15% = 50%; >15% = 0%. Excludes VAT, PA & approved VOs.`,
+    deductionJustification: effectiveCostOverrunPct < 5
+      ? `No deduction: Contractor-attributable cost overrun is ${effectiveCostOverrunPct.toFixed(2)}% (< 5% threshold = 100%). Excluded VO: ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}%, PA: ETB ${(actualPaToDate / 1e6).toFixed(2)}M.`
+      : effectiveCostOverrunPct > 15
+        ? `BREACH — Full deduction (-${g5CostPts.toFixed(2)} pts): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds 15% threshold (0% score; VOs & PA excluded).`
+        : `Deducted ${round2(g5CostPts * (1 - g5_2CostScorePct / 100)).toFixed(2)} pts (${g5_2CostScorePct.toFixed(0)}% tier): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in ${costOverrunTierLabel} (VOs & PA excluded).`,
     evidenceMetrics: [
-      { label: 'Ctr Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct <= 0 ? 'positive' : effectiveCostOverrunPct <= 10 ? 'warning' : 'critical' },
+      { label: 'Ctr Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct < 5 ? 'positive' : effectiveCostOverrunPct <= 15 ? 'warning' : 'critical' },
+      { label: 'Applied Band', value: costOverrunTierLabel, status: effectiveCostOverrunPct < 5 ? 'positive' : effectiveCostOverrunPct <= 15 ? 'warning' : 'critical' },
       { label: 'Base AC (ex-VAT/PA) vs EV', value: `ETB ${(netBaseAcExVatPa / 1e6).toFixed(1)}M / ${(evmMetrics.EV / 1e6).toFixed(1)}M`, status: netBaseAcExVatPa <= evmMetrics.EV ? 'positive' : 'warning' },
-      { label: 'Excluded: Approved VO', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%`, status: 'neutral' },
-      { label: 'Excluded: Price Adj.', value: `ETB ${(actualPaToDate / 1e6).toFixed(2)}M`, status: 'neutral' }
+      { label: 'Excluded: Approved VO / PA', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% / ETB ${(actualPaToDate / 1e6).toFixed(1)}M`, status: 'neutral' }
     ]
   });
 
   // 5.3 Progress vs. Elapsed Time (default 30% of G5 = 6.0 pts)
   const pt1ScoreRaw = getKpiScorePct(kpis.find(k => k.itemId === 'PT-1'));
-  const liveElapsedPaceRatioPct = actualProgressVal >= 99.5
-    ? 100
-    : (timeElapsedVsRevPct > 0
-      ? clampPct((actualProgressVal / timeElapsedVsRevPct) * 100)
-      : 100);
-  const elapsedPaceRatioPct = pt1ScoreRaw >= 0 && Math.abs(pt1ScoreRaw - liveElapsedPaceRatioPct) > 0.01
-    ? clampPct((liveElapsedPaceRatioPct * 0.65) + (pt1ScoreRaw * 0.35))
-    : liveElapsedPaceRatioPct;
+  const elapsedPaceRatioPct = computeProgressVsElapsedScorePct(actualProgressVal, timeElapsedVsRevPct);
   const g5_3ElapsedSub = buildSubCriterion({
     id: 'G5-3',
     name: 'Progress vs. Elapsed Time (PT-1 / G2)',
     maxPoints: g5ElapsedPts,
     scorePct: elapsedPaceRatioPct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: `Weight: ${((g3SubW.elapsedTime / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5ElapsedPts.toFixed(1)} base pts). Evaluates Physical Progress % ÷ Elapsed Revised Contract Duration % (cross-checked with KPI page PT-1 / G2; capped at 100%).`,
+    ruleApplied: `Weight: ${((g3SubW.elapsedTime / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5ElapsedPts.toFixed(1)} base pts). Linear scale: 0% ratio = 0 marks; 100% (or above) = full marks; intermediate values scored proportionally.`,
     deductionJustification: elapsedPaceRatioPct >= 99.5
-      ? `No deduction: Physical progress (${actualProgressVal.toFixed(1)}%) keeps pace with elapsed revised duration (${timeElapsedVsRevPct.toFixed(1)}%, ${Math.round(elapsedDays)}/${totalContractDays}d).`
-      : `Deducted ${round2(g5ElapsedPts * (1 - elapsedPaceRatioPct / 100)).toFixed(2)} pts: Physical progress (${actualProgressVal.toFixed(1)}%) vs elapsed time (${timeElapsedVsRevPct.toFixed(1)}%, ${Math.round(elapsedDays)}/${totalContractDays}d) gives a ${elapsedPaceRatioPct.toFixed(1)}% pace ratio (PT-1: ${pt1ScoreRaw >= 0 ? pt1ScoreRaw.toFixed(1) + '%' : 'live'}).`,
+      ? `No deduction: Physical progress (${actualProgressVal.toFixed(1)}%) meets/exceeds elapsed revised duration (${timeElapsedVsRevPct.toFixed(1)}%, ${Math.round(elapsedDays)}/${totalContractDays}d) — 100% full marks.`
+      : elapsedPaceRatioPct <= 0
+        ? `BREACH — Full deduction (-${g5ElapsedPts.toFixed(2)} pts): Progress vs. elapsed time ratio is 0.0% (${actualProgressVal.toFixed(1)}% progress vs ${timeElapsedVsRevPct.toFixed(1)}% elapsed).`
+        : `Deducted ${round2(g5ElapsedPts * (1 - elapsedPaceRatioPct / 100)).toFixed(2)} pts: Physical progress (${actualProgressVal.toFixed(1)}%) ÷ elapsed time (${timeElapsedVsRevPct.toFixed(1)}%, ${Math.round(elapsedDays)}/${totalContractDays}d) = ${elapsedPaceRatioPct.toFixed(1)}% proportional score.`,
     evidenceMetrics: [
       { label: 'Elapsed Time vs Rev. Dur.', value: `${timeElapsedVsRevPct.toFixed(1)}% (${Math.round(elapsedDays)}/${totalContractDays}d)`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
       { label: 'Physical Progress', value: `${actualProgressVal.toFixed(1)}%`, status: actualProgressVal >= timeElapsedVsRevPct * 0.9 ? 'positive' : 'warning' },
-      { label: 'Progress / Elapsed Ratio', value: `${elapsedPaceRatioPct.toFixed(1)}%`, status: elapsedPaceRatioPct >= 90 ? 'positive' : elapsedPaceRatioPct >= 75 ? 'warning' : 'critical' },
-      { label: 'Schedule Slip Gap', value: `${(actualProgressVal - timeElapsedVsRevPct).toFixed(1)}%`, status: actualProgressVal >= timeElapsedVsRevPct ? 'positive' : 'warning' }
+      { label: 'Progress / Elapsed Score', value: `${elapsedPaceRatioPct.toFixed(1)}%`, status: elapsedPaceRatioPct >= 90 ? 'positive' : elapsedPaceRatioPct >= 60 ? 'warning' : 'critical' },
+      { label: 'KPI PT-1 (Ref)', value: pt1ScoreRaw >= 0 ? `${pt1ScoreRaw.toFixed(1)}%` : 'Auto', status: 'neutral' }
     ]
   });
 
@@ -1925,10 +1963,12 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   if (evmMetrics.CPI >= 1.0) highlights.push(`Cost efficiency positive (CPI ${evmMetrics.CPI.toFixed(3)}, CV ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M).`);
   else if (evmMetrics.CPI < 0.90) redFlags.push(`Cost efficiency deficit: CPI ${evmMetrics.CPI.toFixed(3)} (Actual Cost exceeds Earned Value).`);
 
-  if (effectiveCostOverrunPct <= 0) highlights.push(`Zero contractor-attributable cost overrun (approved VOs & PA excluded).`);
-  else if (effectiveCostOverrunPct > 10) redFlags.push(`Contractor-attributable cost overrun: +${effectiveCostOverrunPct.toFixed(1)}% (${effectiveCostOverrunPct > 20 ? '>20% zero-mark band' : '10–20% deduction band'}, excl. VOs/PA).`);
+  if (effectiveCostOverrunPct < 5) highlights.push(`Contractor-attributable cost overrun within <5% full-marks threshold (+${effectiveCostOverrunPct.toFixed(1)}%).`);
+  else if (effectiveCostOverrunPct > 15) redFlags.push(`Cost overrun breach: +${effectiveCostOverrunPct.toFixed(1)}% (>15% threshold — 0% score, VOs/PA excluded).`);
+  else redFlags.push(`Contractor-attributable cost overrun: +${effectiveCostOverrunPct.toFixed(1)}% (${effectiveCostOverrunPct <= 10 ? '5–10% = 75% band' : '10–15% = 50% band'}).`);
 
-  if (effectiveTimeOverrunPct > 10) redFlags.push(`Contractor-attributable time overrun/lag: +${effectiveTimeOverrunPct.toFixed(1)}% (excusable EOT of ${eotDays + interimEotDays}d excluded).`);
+  if (effectiveTimeOverrunPct > 20) redFlags.push(`Time overrun breach: +${effectiveTimeOverrunPct.toFixed(1)}% (>20% threshold — 0% score, EOT excluded).`);
+  else if (effectiveTimeOverrunPct > 10) redFlags.push(`Contractor-attributable time overrun/lag: +${effectiveTimeOverrunPct.toFixed(1)}% (10–20% = 50% band, EOT excluded).`);
 
   if (expiredBonds.length === 0 && bondsList.length > 0) highlights.push(`All ${bondsList.length} contractual bonds & insurance policies verified active/recovered.`);
   else if (expiredBonds.length > 0) redFlags.push(`${expiredBonds.length} expired bond/insurance security requiring immediate renewal (${expiredBonds.map(b => b.type).join(', ')}).`);

@@ -104,7 +104,7 @@ import {
 } from '../data/consultantEvaluationMatrix';
 import { ColumnResizer } from './ColumnResizer';
 import { ThemeSettings } from '../types';
-import { evaluateContractorProjectAudit, computeTieredOverrunScorePct } from '../lib/contractorEvaluationEngine';
+import { evaluateContractorProjectAudit, computeCostOverrunScorePct, computeTimeOverrunScorePct, computeProgressVsElapsedScorePct } from '../lib/contractorEvaluationEngine';
 import SpecialistContractorAuditPanel from './SpecialistContractorAuditPanel';
 
 const getLengthClass = (text: string) => {
@@ -2580,7 +2580,7 @@ export default function GroupReportGenerator({
       ? ((consNetBaseAc - consRevAmtEtb) / consRevAmtEtb) * 100
       : 0;
     const costOverrunPct = Number(Math.max(0, consCostOverrunVsEvPct, consCostExcessRevPct).toFixed(2));
-    const costOverrunScorePct = Number(computeTieredOverrunScorePct(costOverrunPct).toFixed(1));
+    const costOverrunScorePct = Number(computeCostOverrunScorePct(costOverrunPct).toFixed(1));
 
     const consElapsedDays = audit.elapsedDays || 0;
     const consTotalDays = audit.totalDays || 0;
@@ -2595,13 +2595,11 @@ export default function GroupReportGenerator({
       ? 0
       : Math.max(0, consExpectedPlanPct - consProgressVal);
     const timeOverrunPct = Number(Math.max(consElapsedPastRevPct, consPlanLagPct).toFixed(2));
-    const timeOverrunScorePct = Number(computeTieredOverrunScorePct(timeOverrunPct).toFixed(1));
+    const timeOverrunScorePct = Number(computeTimeOverrunScorePct(timeOverrunPct).toFixed(1));
 
-    const elapsedPaceRatioPct = Number((
-      consProgressVal >= 99.5
-        ? 100
-        : (elapsedTimePct > 0 ? Math.min(100, Math.max(0, (consProgressVal / elapsedTimePct) * 100)) : 100)
-    ).toFixed(1));
+    const elapsedPaceRatioPct = Number(
+      computeProgressVsElapsedScorePct(consProgressVal, elapsedTimePct).toFixed(1)
+    );
 
     const clausesAvgPct = clauses.length > 0
       ? clauses.reduce((sum, c) => sum + c.score, 0) / clauses.length
@@ -5034,10 +5032,11 @@ export default function GroupReportGenerator({
 
     // Render Compliance Rating Weightage Explanation Box
     if (pdfSections.methodology) {
+    const methBoxH = isConsultantAudit ? 32 : 36;
     doc.setFillColor(248, 250, 252);
-    doc.rect(40, curY, pageWidth - 80, 28, 'F');
+    doc.rect(40, curY, pageWidth - 80, methBoxH, 'F');
     doc.setDrawColor(203, 213, 225);
-    doc.rect(40, curY, pageWidth - 80, 28, 'S');
+    doc.rect(40, curY, pageWidth - 80, methBoxH, 'S');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
@@ -5051,7 +5050,7 @@ export default function GroupReportGenerator({
     );
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.3);
     doc.setTextColor(71, 85, 105);
     if (isConsultantAudit) {
       const nc = normalizeConsultantScoringWeights(consultantWeights);
@@ -5059,20 +5058,23 @@ export default function GroupReportGenerator({
         `• SLA (${nc.sla}%) • Staff (${nc.staff}%) • IPC (${nc.ipc}%) • Claims (${nc.claims}%) • Quality/WIR (${nc.quality}%) • Cost Overrun (${nc.costOverrun}%) • Time Overrun (${nc.timeOverrun}%) • Elapsed Time (${nc.elapsedTime}%) • FIDIC (${nc.fidicCompliance}%)`, 48, curY + 18
       );
       doc.text(
-        "• Cost/Time overruns exclude VAT, statutory PA, approved VOs & EOT; FIDIC blends 5-Dim Matrix (60%) + Cl. 3/5/7/14/20 checks (40%)   • Scale: A(90-100%) | B(75-89%) | C(60-74%) | D(50-59%) | Failed(<50%)", 48, curY + 24
+        "• Cost: <5%=100%, 5-10%=75%, 10-15%=50%, >15%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89%) C(60-74%) D(50-59%) Failed(<50%)", 48, curY + 25.5
       );
     } else {
       const nw = normalizeContractorScoringWeights(contractorWeights);
       const g3s = normalizeContractorGroup3SubWeights(nw.group3SubWeights);
       doc.text(
-        `• G1 Linear Progress (${nw.scheduleProgress}%) • G2 EVM: CPI/SPI (${nw.evmPerformance}%) • G3 Resource Mob. (${nw.resourceRisk}%) • G4 QA/QC KPI (${nw.qaQc}%)`, 48, curY + 18
+        `• G1 Linear Progress (${nw.scheduleProgress}%) • G2 EVM: CPI/SPI (${nw.evmPerformance}%) • G3 Resource Mob. (${nw.resourceRisk}%) • G4 QA/QC KPI (${nw.qaQc}%) • G5 Perf. Overrun (${nw.costTimeCompliance}%: Time ${g3s.timeOverrun}% / Cost ${g3s.costOverrun}% / Elapsed ${g3s.elapsedTime}%) • G6 KPIs (${nw.kpisGovernance}%)`, 48, curY + 17.5
       );
       doc.text(
-        `• G5 Perf. Overrun (${nw.costTimeCompliance}%: Time ${g3s.timeOverrun}% / Cost ${g3s.costOverrun}% / Elapsed ${g3s.elapsedTime}%) • G6 KPIs (${nw.kpisGovernance}%)   • Scale: A(>=90%) B(75-89%) C(60-74%) D(45-59%) F(<45%)`, 48, curY + 24
+        "• Scoring Rules: EVM >=1.00=100% (<1.00 proportional down to 0% at <=0.00) | Cost Overrun: <5%=100%, 5-10%=75%, 10-15%=50%, >15%=0% | Time Overrun: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0% to 100%→100% linear", 48, curY + 24.5
+      );
+      doc.text(
+        "• Breaches (expired bonds/insurance, critical/overdue NCRs, idle fleet, overrun breaches) are explicitly deducted per criterion.   • Grade Scale: A(>=90%) | B(75-89%) | C(60-74%) | D(45-59%) | F(<45%)", 48, curY + 31.5
       );
     }
 
-    curY += 38;
+    curY += methBoxH + 10;
     }
 
     // Detailed Projects Grid title
@@ -5588,6 +5590,62 @@ export default function GroupReportGenerator({
       classLine.forEach((line: string) => { doc.text(line, colX.score_rating + 5, yOffsetSc); yOffsetSc += 13.5; });
 
       curY += rowHeight;
+
+      // Exact 6-Group Criteria Score & Breach Deduction Strip directly beneath each Contractor project row
+      if (audit.specialistAudit) {
+        const sp = audit.specialistAudit;
+        const g1 = sp.groups[0];
+        const g2 = sp.groups[1];
+        const g3 = sp.groups[2];
+        const g4 = sp.groups[3];
+        const g5 = sp.groups[4];
+        const g6 = sp.groups[5];
+        const g5SubSummary = (g5?.subCriteria || [])
+          .map((sc) => `${sc.id === 'G5-1' ? 'Time' : sc.id === 'G5-2' ? 'Cost' : 'Prog/Elap'} ${sc.earnedPoints.toFixed(1)}/${sc.maxPoints.toFixed(1)} (${sc.scorePct.toFixed(0)}%)`)
+          .join(' • ');
+        const g6SubSummary = (g6?.subCriteria || [])
+          .map((sc) => {
+            const shortName =
+              sc.id === 'G6-1' ? 'Adv.Rec' :
+              sc.id === 'G6-2' ? 'Design' :
+              sc.id === 'G6-3' ? 'Subcon' :
+              sc.id === 'G6-4' ? 'Bonds/Ins' :
+              sc.id === 'G6-5' ? 'Eng.Fac' : 'EOHS';
+            return `${shortName} ${sc.scorePct.toFixed(0)}%`;
+          })
+          .join(' • ');
+        const lineA = `CRITERIA SCORES:  G1 Linear ${g1?.earnedPoints.toFixed(1) ?? 0}/${g1?.maxWeight.toFixed(0) ?? 0} (${g1?.scorePct.toFixed(0) ?? 0}%)  |  G2 EVM ${g2?.earnedPoints.toFixed(1) ?? 0}/${g2?.maxWeight.toFixed(0) ?? 0} (${g2?.scorePct.toFixed(0) ?? 0}%)  |  G3 Resource ${g3?.earnedPoints.toFixed(1) ?? 0}/${g3?.maxWeight.toFixed(0) ?? 0} (${g3?.scorePct.toFixed(0) ?? 0}%)  |  G4 QA/QC ${g4?.earnedPoints.toFixed(1) ?? 0}/${g4?.maxWeight.toFixed(0) ?? 0} (${g4?.scorePct.toFixed(0) ?? 0}%)  |  G5 Overruns ${g5?.earnedPoints.toFixed(1) ?? 0}/${g5?.maxWeight.toFixed(0) ?? 0} (${g5?.scorePct.toFixed(0) ?? 0}%)  |  G6 KPIs ${g6?.earnedPoints.toFixed(1) ?? 0}/${g6?.maxWeight.toFixed(0) ?? 0} (${g6?.scorePct.toFixed(0) ?? 0}%)`;
+        const lineB = `G5 Overruns [${g5SubSummary}]   |   G6 KPIs [${g6SubSummary}]   |   TOTAL BREACH/DEFICIT DEDUCTIONS: -${sp.finalScore.totalDeductions.toFixed(2)} pts`;
+        const stripLinesA = doc.splitTextToSize(lineA, pageWidth - 92);
+        const stripLinesB = doc.splitTextToSize(lineB, pageWidth - 92);
+        const stripH = (stripLinesA.length + stripLinesB.length) * 8.5 + 8;
+
+        if (curY + stripH > pageHeight - 55) {
+          doc.addPage();
+          pageCount++;
+          curY = 60;
+          drawHeaderFooter();
+          const headerH = drawTableHeader(curY);
+          curY += headerH;
+        }
+
+        const hasCriticalBreach = audit.expiredBondsCount > 0 || (sp.groups || []).some(gr => gr.subCriteria.some(sc => sc.scorePct === 0 || sc.deductionJustification.startsWith('BREACH')));
+        doc.setFillColor(hasCriticalBreach ? 254 : 238, hasCriticalBreach ? 242 : 242, hasCriticalBreach ? 242 : 255);
+        doc.rect(40, curY, pageWidth - 80, stripH, 'F');
+        doc.setDrawColor(hasCriticalBreach ? 252 : 199, hasCriticalBreach ? 165 : 210, hasCriticalBreach ? 165 : 254);
+        doc.rect(40, curY, pageWidth - 80, stripH, 'S');
+
+        let sy = curY + 9.5;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.5);
+        doc.setTextColor(15, 23, 42);
+        stripLinesA.forEach((l: string) => { doc.text(l, 46, sy); sy += 8.5; });
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(hasCriticalBreach ? 153 : 51, hasCriticalBreach ? 27 : 65, hasCriticalBreach ? 27 : 85);
+        stripLinesB.forEach((l: string) => { doc.text(l, 46, sy); sy += 8.5; });
+
+        curY += stripH;
+      }
     });
     }
 
@@ -6297,31 +6355,37 @@ export default function GroupReportGenerator({
 
           curY += grpRowH;
 
-          // 2B. Specific Sub-Criterion Rows with Explicit Weightage Score
+          // 2B. Specific Sub-Criterion Rows with Explicit Weightage Score, Rule & Breach Highlight
           grp.subCriteria.forEach((sc, scIdx) => {
+            const isBreach = sc.scorePct === 0 || sc.deductionJustification.includes('BREACH') || (sc.id === 'G6-4' && sc.deductionPoints > 0 && audit.expiredBondsCount > 0);
             doc.setFont('times', 'bold');
             doc.setFontSize(7.5);
-            const scTitleLines = doc.splitTextToSize(`${sc.id}: ${sc.name}`, gColW.group - 12);
+            const scTitleLines = doc.splitTextToSize(`${sc.id}: ${sc.name}${isBreach ? ' [BREACH]' : ''}`, gColW.group - 12);
             const evidenceStr = (sc.evidenceMetrics || [])
-              .slice(0, 3)
+              .slice(0, 4)
               .map(em => `${em.label}: ${em.value}`)
               .join(' | ');
+            const ruleLine = sc.ruleApplied ? `Rule: ${sc.ruleApplied} — ` : '';
             const scDescText = evidenceStr
-              ? `${sc.deductionJustification} [Metrics: ${evidenceStr}]`
-              : sc.deductionJustification;
+              ? `${ruleLine}${sc.deductionJustification} [Metrics: ${evidenceStr}]`
+              : `${ruleLine}${sc.deductionJustification}`;
             doc.setFont('times', 'normal');
-            doc.setFontSize(7.2);
+            doc.setFontSize(7.0);
             const scJustLines = doc.splitTextToSize(scDescText, gColW.justification - 8);
-            const scRowH = Math.max(scTitleLines.length * 9 + 8, scJustLines.length * 8.5 + 8, 20);
+            const scRowH = Math.max(scTitleLines.length * 9 + 8, scJustLines.length * 8.2 + 8, 22);
 
             if (curY + scRowH > pageHeight - 55) {
               doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
               curY += drawSpecHdr(curY);
             }
 
-            doc.setFillColor(scIdx % 2 === 0 ? 255 : 248, scIdx % 2 === 0 ? 255 : 250, scIdx % 2 === 0 ? 255 : 252);
+            if (isBreach) {
+              doc.setFillColor(254, 242, 242);
+            } else {
+              doc.setFillColor(scIdx % 2 === 0 ? 255 : 248, scIdx % 2 === 0 ? 255 : 250, scIdx % 2 === 0 ? 255 : 252);
+            }
             doc.rect(40, curY, pageWidth - 80, scRowH, 'F');
-            doc.setDrawColor(203, 213, 225);
+            doc.setDrawColor(isBreach ? 252 : 203, isBreach ? 165 : 213, isBreach ? 165 : 225);
             doc.rect(40, curY, pageWidth - 80, scRowH, 'S');
             doc.line(gColX.maxW, curY, gColX.maxW, curY + scRowH);
             doc.line(gColX.earned, curY, gColX.earned, curY + scRowH);
@@ -6329,9 +6393,9 @@ export default function GroupReportGenerator({
             doc.line(gColX.pct, curY, gColX.pct, curY + scRowH);
             doc.line(gColX.justification, curY, gColX.justification, curY + scRowH);
 
-            doc.setFont('times', 'normal');
-            doc.setFontSize(7.4);
-            doc.setTextColor(30, 41, 59);
+            doc.setFont('times', isBreach ? 'bold' : 'normal');
+            doc.setFontSize(7.3);
+            doc.setTextColor(isBreach ? 153 : 30, isBreach ? 27 : 41, isBreach ? 27 : 59);
             let sy = curY + 10;
             scTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 8, sy); sy += 9; });
 
@@ -6356,10 +6420,10 @@ export default function GroupReportGenerator({
             doc.text(`${sc.scorePct.toFixed(1)}%`, gColX.pct + 4, curY + 10);
 
             doc.setFont('times', 'normal');
-            doc.setFontSize(7.1);
+            doc.setFontSize(6.9);
             doc.setTextColor(51, 65, 85);
-            let sjy = curY + 10;
-            scJustLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, sjy); sjy += 8.5; });
+            let sjy = curY + 9.5;
+            scJustLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, sjy); sjy += 8.2; });
 
             curY += scRowH;
           });
