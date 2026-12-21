@@ -931,6 +931,102 @@ export default function DashboardView({
     return 0;
   };
 
+  const formatChainageKm = (km: number) => {
+    const safeKm = Math.max(0, Number.isFinite(km) ? km : 0);
+    const whole = Math.floor(safeKm);
+    let meters = Math.round((safeKm - whole) * 1000);
+    if (meters >= 1000) return `${whole + 1}+000`;
+    return `${whole}+${String(meters).padStart(3, '0')}`;
+  };
+
+  const getAxisStepKm = (len: number) => {
+    if (len <= 0) return 1;
+    const raw = len / 6;
+    const candidates = [0.5, 1, 2, 2.5, 5, 10, 15, 20, 25, 50, 100];
+    return candidates.find(c => c >= raw) ?? Math.ceil(raw / 50) * 50;
+  };
+
+  type PlottedSegment = {
+    key: string;
+    leftPct: number;
+    widthPct: number;
+    fromKm: number;
+    toKm: number;
+    lengthKm: number;
+    fromLabel: string;
+    toLabel: string;
+    isSpur: boolean;
+  };
+
+  const buildPlottedSegments = (
+    list: any[],
+    roadLenKm: number,
+    offsetKm: number,
+    totalAxisKm: number,
+    isSpur: boolean
+  ): PlottedSegment[] => {
+    if (totalAxisKm <= 0 || roadLenKm <= 0) return [];
+    const out: PlottedSegment[] = [];
+    list.forEach((r, idx) => {
+      const execVal = typeof r?.exec === 'number' && !isNaN(r.exec) ? r.exec : 0;
+      const hasRange = Boolean(r?.from && r?.to);
+      if (!hasRange || execVal <= 0) return;
+
+      const rawStart = parseStation(r.from);
+      const rawEnd = parseStation(r.to);
+      const start = Math.max(0, Math.min(rawStart, rawEnd));
+      const plannedEnd = Math.min(roadLenKm, Math.max(rawStart, rawEnd));
+      if (plannedEnd <= start) return;
+
+      // For partial execution inside a station block, fill only the executed length from start
+      const execEnd = Math.min(plannedEnd, start + execVal);
+      if (execEnd <= start) return;
+
+      const leftPct = ((offsetKm + start) / totalAxisKm) * 100;
+      const widthPct = ((execEnd - start) / totalAxisKm) * 100;
+      if (widthPct <= 0) return;
+
+      out.push({
+        key: `${isSpur ? 's' : 'm'}_${r.no ?? idx}_${start.toFixed(3)}_${execEnd.toFixed(3)}`,
+        leftPct: Math.max(0, Math.min(100, leftPct)),
+        widthPct: Math.min(100 - Math.max(0, leftPct), widthPct),
+        fromKm: start,
+        toKm: execEnd,
+        lengthKm: execEnd - start,
+        fromLabel: formatChainageKm(start),
+        toLabel: formatChainageKm(execEnd),
+        isSpur,
+      });
+    });
+    return out;
+  };
+
+  const dashboardAxisTargetKm =
+    activeRoadType === 'main'
+      ? mainRoadTargetKm
+      : activeRoadType === 'spur'
+      ? spurRoadTargetKm
+      : totalProjectKm;
+
+  const dashboardAxisTicks = (() => {
+    const len = Math.max(0, dashboardAxisTargetKm);
+    if (len <= 0) return [{ km: 0, pct: 0, label: '0+000' }];
+    const step = getAxisStepKm(len);
+    const ticks: { km: number; pct: number; label: string }[] = [];
+    for (let km = 0; km < len; km += step) {
+      // Avoid crowding the final end-of-project tick
+      if (len - km < step * 0.4 && km !== 0) continue;
+      ticks.push({ km, pct: (km / len) * 100, label: formatChainageKm(km) });
+    }
+    ticks.push({ km: len, pct: 100, label: formatChainageKm(len) });
+    return ticks;
+  })();
+
+  const spurDividerPct =
+    activeRoadType === 'combined' && hasSpurRoad && totalProjectKm > 0 && spurRoadTargetKm > 0
+      ? (mainRoadTargetKm / totalProjectKm) * 100
+      : null;
+
   const dashboardProgressChartData = linearSections.map((sec) => {
     const mainList = mainLinear[sec.id] || [];
     const spurList = spurLinear[sec.id] || [];
@@ -941,13 +1037,25 @@ export default function DashboardView({
 
     let displayTarget = totalProjectKm;
     let displayExec = combinedExec;
+    let plottedSegments: PlottedSegment[] = [];
 
     if (activeRoadType === 'main') {
       displayTarget = mainRoadTargetKm;
       displayExec = mainExec;
+      plottedSegments = buildPlottedSegments(mainList, mainRoadTargetKm, 0, displayTarget, false);
     } else if (activeRoadType === 'spur') {
       displayTarget = spurRoadTargetKm;
       displayExec = spurExec;
+      plottedSegments = buildPlottedSegments(spurList, spurRoadTargetKm, 0, displayTarget, true);
+    } else {
+      displayTarget = totalProjectKm;
+      displayExec = combinedExec;
+      plottedSegments = [
+        ...buildPlottedSegments(mainList, mainRoadTargetKm, 0, displayTarget, false),
+        ...(hasSpurRoad
+          ? buildPlottedSegments(spurList, spurRoadTargetKm, mainRoadTargetKm, displayTarget, true)
+          : []),
+      ];
     }
 
     const fillPct = Math.min(100, (displayExec / (displayTarget || 1)) * 100);
@@ -966,7 +1074,8 @@ export default function DashboardView({
       displayTarget: Number(displayTarget.toFixed(2)),
       fillPct: Number(fillPct.toFixed(2)),
       mainSegments: mainList.length,
-      spurSegments: spurList.length
+      spurSegments: spurList.length,
+      plottedSegments,
     };
   });
 
@@ -2007,8 +2116,8 @@ export default function DashboardView({
           )}
         </div>
 
-        {/* Linear Layer Progress Bars */}
-        <div className="space-y-1.5">
+        {/* Linear Layer Station Progress Diagram (0+000 to Project End) */}
+        <div className="space-y-2">
           {dashboardProgressChartData.map((item) => (
             <div key={item.id} className="space-y-0.5">
               <div className="flex justify-between items-center text-xs font-bold text-slate-600 dark:text-slate-300 flex-wrap gap-1">
@@ -2021,47 +2130,106 @@ export default function DashboardView({
                     </span>
                   ) : (
                     <span className="text-[10px] font-normal text-slate-400 font-mono ml-1">
-                      ({activeRoadType === 'main' ? item.mainSegments : item.spurSegments} segments)
+                      ({item.plottedSegments.length} executed stations)
                     </span>
                   )}
                 </span>
-                <span className="font-mono">
+                <span className="font-mono tabular-nums">
                   {item.displayExec.toFixed(2)} / {item.displayTarget.toFixed(2)} Km ({item.fillPct.toFixed(2)}%)
                 </span>
               </div>
 
-              {/* Progress track */}
-              <div className="w-full h-3.5 bg-slate-100 dark:bg-slate-900 rounded-md overflow-hidden border border-slate-200/30 dark:border-slate-700 relative flex">
-                {activeRoadType === 'combined' ? (
-                  <>
-                    {/* Main road portion */}
-                    <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${Math.min(100, (item.mainKm / item.displayTarget) * 100)}%` }}
-                      transition={{ duration: 0.5, ease: 'easeOut' }}
-                      className={`h-full ${item.color} transition-all duration-300 opacity-90`}
-                      title={`Main Road: ${item.mainKm} Km`}
+              {/* Full project length track: executed stations colored, unexecuted left blank */}
+              <div className="w-full h-4 bg-white dark:bg-slate-900 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 relative">
+                {/* Faint station grid lines */}
+                {dashboardAxisTicks.map((tick) =>
+                  tick.pct > 0 && tick.pct < 100 ? (
+                    <div
+                      key={`grid-${tick.km}`}
+                      className="absolute top-0 bottom-0 w-px bg-slate-200/80 dark:bg-slate-700/60 pointer-events-none"
+                      style={{ left: `${tick.pct}%` }}
                     />
-                    {/* Spur road portion */}
-                    <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${Math.min(100 - (item.mainKm / item.displayTarget) * 100, (item.spurKm / item.displayTarget) * 100)}%` }}
-                      transition={{ duration: 0.5, ease: 'easeOut', delay: 0.1 }}
-                      className="h-full bg-emerald-500 transition-all duration-300 border-l border-white/20"
-                      title={`Spur Road: ${item.spurKm} Km`}
-                    />
-                  </>
-                ) : (
-                  <motion.div
-                    initial={{ width: 0 }}
-                    animate={{ width: `${item.fillPct}%` }}
-                    transition={{ duration: 0.5, ease: 'easeOut' }}
-                    className={`h-full ${item.color} transition-all duration-300`}
+                  ) : null
+                )}
+
+                {/* Main / Spur road boundary line in combined mode */}
+                {spurDividerPct !== null && (
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5 bg-emerald-500/80 z-20 pointer-events-none"
+                    style={{ left: `${spurDividerPct}%` }}
+                    title={`Main Road ends at Km ${formatChainageKm(mainRoadTargetKm)} | Spur Road begins`}
                   />
                 )}
+
+                {/* Executed station intervals placed strictly at their chainage */}
+                {item.plottedSegments.map((seg) => (
+                  <div
+                    key={seg.key}
+                    className={`absolute top-0 bottom-0 z-10 flex items-center justify-center overflow-hidden border-r border-white/25 transition-opacity hover:opacity-90 ${
+                      seg.isSpur ? 'bg-emerald-600 dark:bg-emerald-500' : item.color
+                    }`}
+                    style={{
+                      left: `${seg.leftPct}%`,
+                      width: `${Math.max(0.35, seg.widthPct)}%`,
+                    }}
+                    title={`${item.name} (${seg.isSpur ? 'Spur' : 'Main'}): Km ${seg.fromLabel} – Km ${seg.toLabel} (${seg.lengthKm.toFixed(2)} Km executed)`}
+                  >
+                    {seg.widthPct >= 7 && (
+                      <span className="text-[9px] font-mono font-bold text-white leading-none px-0.5 whitespace-nowrap select-none">
+                        {seg.lengthKm.toFixed(seg.lengthKm % 1 === 0 ? 0 : 1)} km
+                      </span>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
           ))}
+
+          {/* Project Chainage Axis Scale (0+000 to End of Project) */}
+          <div className="pt-1">
+            <div className="relative h-5 border-t border-slate-300 dark:border-slate-600">
+              {dashboardAxisTicks.map((tick, idx) => {
+                const isFirst = idx === 0;
+                const isLast = idx === dashboardAxisTicks.length - 1;
+                return (
+                  <div
+                    key={`tick-${tick.km}`}
+                    className="absolute top-0 flex flex-col items-center"
+                    style={{
+                      left: `${tick.pct}%`,
+                      transform: isFirst ? 'translateX(0%)' : isLast ? 'translateX(-100%)' : 'translateX(-50%)',
+                    }}
+                  >
+                    <div className="w-px h-1.5 bg-slate-400 dark:bg-slate-500" />
+                    <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap leading-tight mt-0.5">
+                      {tick.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block" />
+                  Executed station
+                </span>
+                {spurDividerPct !== null && (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" />
+                    Spur executed
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 inline-block" />
+                  Blank = Not executed
+                </span>
+              </div>
+              <span className="font-mono tabular-nums">
+                Chainage: Km 0+000 &ndash; Km {formatChainageKm(dashboardAxisTargetKm)}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
