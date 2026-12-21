@@ -251,27 +251,27 @@ td.col-firm,
 .col-w-xl { width: 48% !important; max-width: 48% !important; }
 
 @media screen {
-  /* Fit every page display horizontally without horizontal scrollbars */
-  .fit-page-horizontal .overflow-x-auto,
-  .fit-page-horizontal .overflow-auto {
+  /* Fit every page display horizontally without horizontal scrollbars (steps aside when Daily Activities is zoomed) */
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) .overflow-x-auto,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) .overflow-auto {
     overflow-x: hidden !important;
     max-width: 100% !important;
   }
 
-  .fit-page-horizontal .flex.overflow-x-auto {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) .flex.overflow-x-auto {
     flex-wrap: wrap !important;
     overflow-x: visible !important;
   }
 
-  .fit-page-horizontal table {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table {
     width: 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
     box-sizing: border-box !important;
   }
 
-  .fit-page-horizontal table th,
-  .fit-page-horizontal table td {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table th,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table td {
     min-width: 0 !important;
     box-sizing: border-box !important;
     white-space: normal !important;
@@ -279,50 +279,128 @@ td.col-firm,
     word-break: normal !important;
   }
 
-  .fit-page-horizontal table .whitespace-nowrap,
-  .fit-page-horizontal table .w-max,
-  .fit-page-horizontal table .min-w-max {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table .whitespace-nowrap,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table .w-max,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table .min-w-max {
     white-space: normal !important;
     width: auto !important;
     max-width: 100% !important;
     min-width: 0 !important;
   }
 
-  .fit-page-horizontal table td input:not([type="checkbox"]):not([type="radio"]),
-  .fit-page-horizontal table td select,
-  .fit-page-horizontal table td textarea {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table td input:not([type="checkbox"]):not([type="radio"]),
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table td select,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table td textarea {
     min-width: 0 !important;
     max-width: 100% !important;
     box-sizing: border-box !important;
   }
 
-  .fit-page-horizontal table td select {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table td select {
     width: 100% !important;
     text-overflow: ellipsis !important;
   }
 
   /* Dense multi-column tables (8+ columns) stay strictly within 100% width */
-  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(8), tr > td:nth-child(8)) {
     table-layout: fixed !important;
   }
 
-  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) th,
-  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) td {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(8), tr > td:nth-child(8)) th,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(8), tr > td:nth-child(8)) td {
     padding: 0.35rem 0.25rem !important;
     font-size: 10.5px !important;
     line-height: 1.25 !important;
   }
 
-  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) tr > th:not(.w-8):not(.w-10):not(.w-12):not(.w-14):not(.w-16):not(.col-engineer):not(.col-contractor):not(.col-firm):not([data-col="engineer"]):not([data-col="contractor"]):not([data-col="firm"]):not([class*="col-w-"]),
-  .fit-page-horizontal table:has(tr > th:nth-child(8), tr > td:nth-child(8)) tr > td:not(.w-8):not(.w-10):not(.w-12):not(.w-14):not(.w-16):not(.col-engineer):not(.col-contractor):not(.col-firm):not([data-col="engineer"]):not([data-col="contractor"]):not([data-col="firm"]):not([class*="col-w-"]) {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(8), tr > td:nth-child(8)) tr > th:not(.w-8):not(.w-10):not(.w-12):not(.w-14):not(.w-16):not(.col-engineer):not(.col-contractor):not(.col-firm):not([data-col="engineer"]):not([data-col="contractor"]):not([data-col="firm"]):not([class*="col-w-"]),
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(8), tr > td:nth-child(8)) tr > td:not(.w-8):not(.w-10):not(.w-12):not(.w-14):not(.w-16):not(.col-engineer):not(.col-contractor):not(.col-firm):not([data-col="engineer"]):not([data-col="contractor"]):not([data-col="firm"]):not([class*="col-w-"]) {
     width: auto !important;
   }
 
-  .fit-page-horizontal table:has(tr > th:nth-child(13), tr > td:nth-child(13)) th,
-  .fit-page-horizontal table:has(tr > th:nth-child(13), tr > td:nth-child(13)) td {
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(13), tr > td:nth-child(13)) th,
+  .fit-page-horizontal:not(:has(.daily-scroll-scope)) table:has(tr > th:nth-child(13), tr > td:nth-child(13)) td {
     padding: 0.25rem 0.15rem !important;
     font-size: 9.5px !important;
     line-height: 1.2 !important;
+  }
+
+  /* Daily Activities normal view: fit every box strictly within 100% width with no horizontal scrollbar */
+  .fit-page-horizontal .daily-fit-scope .overflow-x-auto,
+  .fit-page-horizontal .daily-fit-scope .overflow-auto {
+    overflow-x: hidden !important;
+    max-width: 100% !important;
+  }
+
+  .fit-page-horizontal .daily-fit-scope .overflow-x-auto > table,
+  .fit-page-horizontal .daily-fit-scope .overflow-auto > table {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed !important;
+  }
+
+  /* Daily Activities zoomed view: preserve box framing and enable true horizontal scrolling with native table widths */
+  .fit-page-horizontal .daily-scroll-scope {
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto,
+  .fit-page-horizontal .daily-scroll-scope .overflow-auto {
+    overflow-x: auto !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: #94a3b8 rgba(148, 163, 184, 0.18);
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .flex.overflow-x-auto {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto::-webkit-scrollbar,
+  .fit-page-horizontal .daily-scroll-scope .overflow-auto::-webkit-scrollbar {
+    height: 8px;
+    width: 8px;
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto::-webkit-scrollbar-track,
+  .fit-page-horizontal .daily-scroll-scope .overflow-auto::-webkit-scrollbar-track {
+    background: rgba(148, 163, 184, 0.18);
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto::-webkit-scrollbar-thumb,
+  .fit-page-horizontal .daily-scroll-scope .overflow-auto::-webkit-scrollbar-thumb {
+    background: #94a3b8;
+    border-radius: 9999px;
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto::-webkit-scrollbar-thumb:hover,
+  .fit-page-horizontal .daily-scroll-scope .overflow-auto::-webkit-scrollbar-thumb:hover {
+    background: #64748b;
+  }
+
+  .dark .fit-page-horizontal .daily-scroll-scope .overflow-x-auto,
+  .dark .fit-page-horizontal .daily-scroll-scope .overflow-auto {
+    scrollbar-color: #475569 rgba(15, 23, 42, 0.35);
+  }
+
+  .dark .fit-page-horizontal .daily-scroll-scope .overflow-x-auto::-webkit-scrollbar-track,
+  .dark .fit-page-horizontal .daily-scroll-scope .overflow-auto::-webkit-scrollbar-track {
+    background: rgba(15, 23, 42, 0.35);
+  }
+
+  .dark .fit-page-horizontal .daily-scroll-scope .overflow-x-auto::-webkit-scrollbar-thumb,
+  .dark .fit-page-horizontal .daily-scroll-scope .overflow-auto::-webkit-scrollbar-thumb {
+    background: #475569;
+  }
+
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto > table th,
+  .fit-page-horizontal .daily-scroll-scope .overflow-x-auto > table td {
+    overflow-wrap: break-word;
   }
 }
 

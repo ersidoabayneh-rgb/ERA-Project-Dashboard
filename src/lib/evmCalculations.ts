@@ -4,11 +4,23 @@ export type EacScenarioId =
   | 'cpi_continues'
   | 'original_plan_resumes'
   | 'cost_and_schedule'
-  | 'bottom_up_etc';
+  | 'bottom_up_etc'
+  | 'remaining_plus_pa_trend';
+
+export interface EvmPriceAdjustmentForecast {
+  actualPriceAdjToDate: number;
+  cumulativePaRate: number; // fraction, e.g. 0.12 = 12%
+  latestPaRate: number; // fraction
+  projectedPaRate: number; // fraction applied to remaining works
+  forecastRemainingPa: number; // remainingWork * projectedPaRate
+  ipcCount: number;
+  source: 'ipc_trend' | 'ipc_ratio' | 'payment_fallback' | 'none';
+  basisLabel: string;
+}
 
 export interface EacScenarioResult {
   id: EacScenarioId;
-  number: 1 | 2 | 3 | 4;
+  number: 1 | 2 | 3 | 4 | 5;
   title: string;
   formula: string;
   whenToUse: string;
@@ -50,6 +62,7 @@ export interface EvmMetrics {
   activeEacScenario: EacScenarioId;
   bottomUpEtc: number;
   eacScenarios: EacScenarioResult[];
+  priceAdjustmentForecast: EvmPriceAdjustmentForecast;
   TCPI: number; // To-Complete Performance Index (BAC - EV) / (BAC - AC)
   remainingWork: number; // BAC - EV
   remainingFundsBac: number; // BAC - AC
@@ -259,7 +272,7 @@ export function calculateProjectEvm(
   const SV_pct = PV > 0 ? ((EV - PV) / PV) * 100 : 0;
   const scheduleGapPct = actualPct - plannedPct;
 
-  // 8. Forecasts (4 Standard EVM EAC Scenarios) & TCPI
+  // 8. Forecasts (5 EVM EAC Scenarios) & TCPI
   const remainingWork = Math.max(0, BAC - EV);
 
   // Scenario 1: Current cost performance continues -> EAC = BAC / CPI
@@ -282,6 +295,103 @@ export function calculateProjectEvm(
       ? rawBottomUpEtc
       : remainingWork;
   const eacS4 = AC + bottomUpEtc;
+
+  // Scenario 5: Remaining works + trend-based price adjustment forecast
+  const parsePaPeriodMs = (periodStr: string | undefined, fallbackDateStr: string | undefined, idx: number): number => {
+    if (periodStr) {
+      const m = periodStr.trim().match(/^(\d{4})[-/](\d{1,2})/);
+      if (m) return new Date(Number(m[1]), Number(m[2]) - 1, 15).getTime();
+      const parsed = Date.parse(periodStr);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    if (fallbackDateStr) {
+      const parsed = Date.parse(fallbackDateStr);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return idx * 30 * 86_400_000;
+  };
+
+  const paIpcEntries = trackerIpcs
+    .map((item, idx) => {
+      const gross =
+        (item.grossBillEtb || 0) +
+        (isUsdEnabled ? (item.grossBillUsd || 0) * rateIpc : 0);
+      const pa =
+        (item.priceAdjustmentEtb || 0) +
+        (isUsdEnabled ? (item.priceAdjustmentUsd || 0) * rateIpc : 0);
+      return {
+        gross,
+        pa,
+        paRate: gross > 0 ? Math.max(0, pa / gross) : 0,
+        timeMs: parsePaPeriodMs(item.period, item.certificationDate || item.submissionDate, idx),
+      };
+    })
+    .filter(e => e.gross > 0 || e.pa > 0)
+    .sort((a, b) => a.timeMs - b.timeMs);
+
+  const ipcPaSum = paIpcEntries.reduce((s, e) => s + e.pa, 0);
+  const ipcGrossSum = paIpcEntries.reduce((s, e) => s + e.gross, 0);
+  const paymentPaRow = paymentList.find(p => p.item.trim().toLowerCase().includes('price adjustment'));
+  const paymentBillRow = paymentList.find(p => p.item.trim().toLowerCase().includes('total todate bill summary'));
+
+  const actualPriceAdjToDate = ipcPaSum > 0 ? ipcPaSum : Math.max(0, paymentPaRow?.amount || 0);
+  const baseWorkForPa = ipcGrossSum > 0
+    ? ipcGrossSum
+    : (paymentBillRow?.amount && paymentBillRow.amount > 0 ? paymentBillRow.amount : EV);
+
+  const cumulativePaRate = baseWorkForPa > 0 && actualPriceAdjToDate > 0
+    ? Math.max(0, actualPriceAdjToDate / baseWorkForPa)
+    : 0;
+
+  const ipcsWithGrossForPa = paIpcEntries.filter(e => e.gross > 0);
+  let latestPaRate = cumulativePaRate;
+  let projectedPaRate = cumulativePaRate;
+  let paSource: EvmPriceAdjustmentForecast['source'] = 'none';
+  let paBasisLabel = 'No price adjustment recorded yet';
+
+  if (ipcsWithGrossForPa.length >= 2 && actualPriceAdjToDate > 0) {
+    const firstRate = ipcsWithGrossForPa[0].paRate;
+    latestPaRate = ipcsWithGrossForPa[ipcsWithGrossForPa.length - 1].paRate;
+    const deltaRate = latestPaRate - firstRate;
+
+    if (deltaRate > 0.0005) {
+      // Project linear PA rate trend to the midpoint of remaining physical work
+      const completedFrac = Math.min(0.99, Math.max(0.25, actualPct / 100));
+      const remainingFrac = Math.max(0, 1 - actualPct / 100);
+      const midpointGain = (deltaRate / 2) * (remainingFrac / completedFrac);
+      const capRate = Math.min(1.0, Math.max(latestPaRate * 1.5, latestPaRate + 0.15));
+      projectedPaRate = Math.min(capRate, Math.max(latestPaRate, latestPaRate + midpointGain));
+      paSource = 'ipc_trend';
+      paBasisLabel = `Trend from ${(firstRate * 100).toFixed(1)}% to ${(latestPaRate * 100).toFixed(1)}% across ${ipcsWithGrossForPa.length} IPCs → ${(projectedPaRate * 100).toFixed(1)}% avg on remaining works`;
+    } else {
+      projectedPaRate = Math.min(1.0, Math.max(latestPaRate, cumulativePaRate));
+      paSource = 'ipc_ratio';
+      paBasisLabel = `Based on ${(projectedPaRate * 100).toFixed(1)}% historical PA ratio across ${ipcsWithGrossForPa.length} IPCs`;
+    }
+  } else if (ipcPaSum > 0 && cumulativePaRate > 0) {
+    projectedPaRate = Math.min(1.0, cumulativePaRate);
+    paSource = 'ipc_ratio';
+    paBasisLabel = `Based on ${(projectedPaRate * 100).toFixed(1)}% certified IPC PA ratio`;
+  } else if (actualPriceAdjToDate > 0 && cumulativePaRate > 0) {
+    projectedPaRate = Math.min(1.0, cumulativePaRate);
+    paSource = 'payment_fallback';
+    paBasisLabel = `Based on ${(projectedPaRate * 100).toFixed(1)}% Payment Summary PA ratio`;
+  }
+
+  const forecastRemainingPa = remainingWork > 0 ? remainingWork * projectedPaRate : 0;
+  const priceAdjustmentForecast: EvmPriceAdjustmentForecast = {
+    actualPriceAdjToDate,
+    cumulativePaRate,
+    latestPaRate,
+    projectedPaRate,
+    forecastRemainingPa,
+    ipcCount: ipcsWithGrossForPa.length,
+    source: paSource,
+    basisLabel: paBasisLabel,
+  };
+
+  const etcS5 = remainingWork + forecastRemainingPa;
+  const eacS5 = AC + etcS5;
 
   const computeTcpiForEac = (eacVal: number): number | null => {
     if (remainingWork <= 0) return 0;
@@ -341,6 +451,19 @@ export function calculateProjectEvm(
       thresholdVac: budgetThreshold - eacS4,
       exceedsBudgetThreshold: eacS4 > budgetThreshold,
       tcpiEac: computeTcpiForEac(eacS4),
+    },
+    {
+      id: 'remaining_plus_pa_trend',
+      number: 5,
+      title: 'Remaining works + price adjustment forecast',
+      formula: 'EAC = AC + (BAC − EV) + PA(trend)',
+      whenToUse: 'Remaining works priced at baseline plus forecasted price adjustment projected from historical IPC escalation trend.',
+      etc: etcS5,
+      eac: eacS5,
+      vac: BAC - eacS5,
+      thresholdVac: budgetThreshold - eacS5,
+      exceedsBudgetThreshold: eacS5 > budgetThreshold,
+      tcpiEac: computeTcpiForEac(eacS5),
     },
   ];
 
@@ -442,6 +565,7 @@ export function calculateProjectEvm(
     activeEacScenario,
     bottomUpEtc,
     eacScenarios,
+    priceAdjustmentForecast,
     TCPI,
     remainingWork,
     remainingFundsBac,

@@ -43,6 +43,7 @@ import {
 } from '../lib/dailyActivitiesSync';
 import { downloadDailyProgressReportPdf } from '../lib/dailyProgressReportPdf';
 import eraLogo from '../assets/logo.png';
+import HorizontalScrollBar from './HorizontalScrollBar';
 import {
   SpecialStructuresStandaloneTables,
   computeStructureStageMetrics,
@@ -774,6 +775,37 @@ export default function DailyActivitiesView({
   const [bulkQuantityValue, setBulkQuantityValue] = useState<string>('');
 
   const workRegScrollRef = useRef<HTMLDivElement | null>(null);
+  const laborScrollRef = useRef<HTMLDivElement | null>(null);
+  const idleEqScrollRef = useRef<HTMLDivElement | null>(null);
+  const materialsScrollRef = useRef<HTMLDivElement | null>(null);
+  const productionScrollRef = useRef<HTMLDivElement | null>(null);
+  const safetyScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Fit boxes horizontally at normal zoom; enable horizontal scrolling when zoomed in (browser or pinch zoom) or on phone screens
+  const [isViewZoomed, setIsViewZoomed] = useState(false);
+  const baselineDprRef = useRef<number>(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+
+  useEffect(() => {
+    const updateZoomState = () => {
+      const currentDpr = window.devicePixelRatio || 1;
+      if (currentDpr < baselineDprRef.current) {
+        baselineDprRef.current = currentDpr;
+      }
+      const dprRatio = baselineDprRef.current > 0 ? currentDpr / baselineDprRef.current : 1;
+      const pinchScale = window.visualViewport?.scale ?? 1;
+      const isPhoneWidth = window.innerWidth < 640;
+      setIsViewZoomed(dprRatio > 1.06 || pinchScale > 1.03 || isPhoneWidth);
+    };
+
+    updateZoomState();
+    window.addEventListener('resize', updateZoomState);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateZoomState);
+    return () => {
+      window.removeEventListener('resize', updateZoomState);
+      vv?.removeEventListener('resize', updateZoomState);
+    };
+  }, []);
 
   // Activity Templates State
   const [templates, setTemplates] = useState<ActivityTemplate[]>(() => {
@@ -2327,9 +2359,12 @@ export default function DailyActivitiesView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans p-4 md:p-6 print:p-0 print:bg-white print:text-slate-900 relative">
+    <div
+      data-zoomed={isViewZoomed ? 'true' : 'false'}
+      className={`${isViewZoomed ? 'daily-scroll-scope' : 'daily-fit-scope'} min-h-screen w-full max-w-full min-w-0 overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans p-4 md:p-6 print:p-0 print:bg-white print:text-slate-900 relative`}
+    >
 
-      <div className="max-w-7xl mx-auto space-y-5">
+      <div className="max-w-7xl w-full min-w-0 mx-auto space-y-5">
 
         {/* PRINT-ONLY OFFICIAL HEADER WITH MINIMIZED LOGO (ON HEADER ONLY) */}
         <div className="hidden print:block mb-4 border-b-2 border-slate-900 pb-3 print:break-inside-avoid">
@@ -3845,6 +3880,9 @@ export default function DailyActivitiesView({
                 </tbody>
               </table>
             </div>
+            {!(!isNoWorkDay && currentActivities.length === 0 && showActiveOnly && workRegisterActivityFilter === 'ALL' && !searchQuery.trim()) && (
+              <HorizontalScrollBar targetRef={workRegScrollRef} label="work register" />
+            )}
           </div>
 
           {/* SEPARATE STRUCTURE SUB-REGISTER TABLES (14. RCP Pipe, 15. Box Culvert, 16. Slab Culvert, 17. Bridge) */}
@@ -3942,8 +3980,8 @@ export default function DailyActivitiesView({
                 </div>
               )}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
+            <div ref={laborScrollRef} className="overflow-x-auto">
+              <table className="w-full min-w-[520px] text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
                     <th className="p-2 border-r border-slate-200 dark:border-slate-700">Workforce Role / Category</th>
@@ -4023,6 +4061,7 @@ export default function DailyActivitiesView({
                 </tfoot>
               </table>
             </div>
+            <HorizontalScrollBar targetRef={laborScrollRef} label="labor deployment" />
           </div>
 
           {/* 2.2 Equipment Fleet Manager (Unique Plate Number Registry + Daily Status + Monthly Aggregate) */}
@@ -4139,8 +4178,8 @@ export default function DailyActivitiesView({
                 </div>
               )}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
+            <div ref={idleEqScrollRef} className="overflow-x-auto">
+              <table className="w-full min-w-[960px] text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
                     <th className="p-2 border-r border-slate-200 dark:border-slate-700 min-w-[150px]">Machine / Equipment Name</th>
@@ -4315,6 +4354,7 @@ export default function DailyActivitiesView({
                 )}
               </table>
             </div>
+            <HorizontalScrollBar targetRef={idleEqScrollRef} label="idle equipment" />
           </div>
 
           {/* 2.3 Site Materials Tracker */}
@@ -4389,8 +4429,8 @@ export default function DailyActivitiesView({
                 </div>
               )}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
+            <div ref={materialsScrollRef} className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
                     <th className="p-2 border-r border-slate-200 dark:border-slate-700">Material Description</th>
@@ -4518,6 +4558,7 @@ export default function DailyActivitiesView({
                 </tbody>
               </table>
             </div>
+            <HorizontalScrollBar targetRef={materialsScrollRef} label="site materials" />
           </div>
 
           {/* 2.4 Site & Industrial Production Table (Linked with Logistics & Resources) */}
@@ -4601,7 +4642,7 @@ export default function DailyActivitiesView({
               )}
             </div>
 
-            <div className="overflow-x-auto">
+            <div ref={productionScrollRef} className="overflow-x-auto">
               <table
                 className="min-w-full table-fixed text-xs text-left border-collapse"
                 style={{ width: `${totalProdTableWidth}px` }}
@@ -4926,6 +4967,7 @@ export default function DailyActivitiesView({
                 </tbody>
               </table>
             </div>
+            <HorizontalScrollBar targetRef={productionScrollRef} label="production" />
           </div>
         </div>
 
@@ -5109,8 +5151,9 @@ export default function DailyActivitiesView({
             </div>
 
             {safetyIncidents.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse">
+              <>
+              <div ref={safetyScrollRef} className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
                       <th className="p-2 w-20 border-r border-slate-200 dark:border-slate-700">Time</th>
@@ -5281,6 +5324,8 @@ export default function DailyActivitiesView({
                   </tbody>
                 </table>
               </div>
+              <HorizontalScrollBar targetRef={safetyScrollRef} label="safety incidents" />
+              </>
             ) : (
               <div className="p-4 flex items-center justify-between gap-3 bg-emerald-50/40 dark:bg-emerald-950/10 text-xs">
                 <div className="flex items-center gap-2.5 text-emerald-800 dark:text-emerald-300">

@@ -1,5 +1,4 @@
 import React, { useMemo } from 'react';
-import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Project } from '../types';
 import { EacScenarioId, EvmMetrics } from '../lib/evmCalculations';
 import { EvmProfessionalEvaluation } from '../lib/evmEvaluation';
@@ -275,266 +274,135 @@ export default function TcpiAnalysisPanel({
     v === null ? '100%' : v <= 0 ? '0%' : `${Math.min(100, Math.max(4, (v / maxBar) * 100))}%`;
 
   return (
-    <div className="space-y-5 text-slate-800 dark:text-slate-100">
-      {/* Summary Header & Scenario Switcher */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            {summary.tone === 'favorable' || summary.tone === 'realistic' ? (
-              <CheckCircle2 className={`w-5 h-5 shrink-0 mt-0.5 ${toneText(summary.tone)}`} />
-            ) : (
-              <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${toneText(summary.tone)}`} />
-            )}
-            <div>
-              <h3 className={`text-sm font-bold ${toneText(summary.tone)}`}>{summary.headline}</h3>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-                {summary.text}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 self-start lg:self-auto">
-            {eacScenarios.map(sc => (
-              <button
-                key={sc.id}
-                type="button"
-                onClick={() => onSelectScenario(sc.id)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeScenario === sc.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                S{sc.number}:{' '}
-                {sc.id === 'cpi_continues'
-                  ? 'Trend'
-                  : sc.id === 'original_plan_resumes'
-                  ? 'Orig. Plan'
-                  : sc.id === 'cost_and_schedule'
-                  ? 'CPI×SPI'
-                  : 'Manual'}
-              </button>
-            ))}
-          </div>
+    <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden text-slate-800 dark:text-slate-100">
+      <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Required Efficiency (TCPI)
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            {summary.headline}
+          </p>
         </div>
+        <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+          Work remaining: {formatBr(primaryEval.remainingWork)}
+        </span>
+      </div>
 
-        {/* Comparison Bars */}
-        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="space-y-2">
-            <div className="flex items-baseline justify-between text-xs tabular-nums">
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                {isOriginalBudgetExhausted ? 'To Meet 120% Ceiling' : 'To Meet Original Budget (BAC)'}
-              </span>
-              <span className={`font-mono font-bold ${toneText(primaryEval.judgmentTone)}`}>
-                {primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'Exhausted'}
-              </span>
-            </div>
-            <div className="relative h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full ${toneBar(primaryEval.judgmentTone)}`}
-                style={{ width: barWidth(primaryEval.value) }}
-              />
-              <div
-                className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
-                style={{ left: `${(1.0 / maxBar) * 100}%` }}
-                title="Planned baseline = 1.000"
-              />
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Baseline line marks 1.000 planned efficiency
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-baseline justify-between text-xs tabular-nums">
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                To Meet Selected Forecast (EAC · S{activeScenarioObj.number})
-              </span>
-              <span className={`font-mono font-bold ${toneText(eacEval.judgmentTone)}`}>
-                {eacEval.value !== null ? eacEval.value.toFixed(3) : 'Exhausted'}
-              </span>
-            </div>
-            <div className="relative h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full ${toneBar(eacEval.judgmentTone)}`}
-                style={{ width: barWidth(eacEval.value) }}
-              />
-              <div
-                className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
-                style={{ left: `${(1.0 / maxBar) * 100}%` }}
-                title="Planned baseline = 1.000"
-              />
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Target EAC: {formatBr(EAC)}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Side-by-Side Target Details (Single Surface, Clean Hairline Divider) */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden">
-        <div className="p-5 flex flex-col justify-between gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+        {/* Target 1: BAC or 120% Cap */}
+        <div className="p-5 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                {isOriginalBudgetExhausted ? 'Target 1: 120% Budget Ceiling' : 'Target 1: Original Budget (BAC)'}
-              </h4>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                {isOriginalBudgetExhausted ? 'To Meet 120% Ceiling' : 'To Meet Original Budget (BAC)'}
+              </div>
               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                {isOriginalBudgetExhausted
-                  ? '(BAC − EV) / (1.20×BAC − AC)'
-                  : '(BAC − EV) / (BAC − AC)'}
+                {isOriginalBudgetExhausted ? '(BAC − EV) / (CAP − AC)' : '(BAC − EV) / (BAC − AC)'}
               </div>
             </div>
             <div className="text-right shrink-0">
-              <div className={`text-2xl font-bold font-mono tabular-nums ${toneText(primaryEval.judgmentTone)}`}>
+              <div className={`text-xl font-bold font-mono tabular-nums ${toneText(primaryEval.judgmentTone)}`}>
                 {primaryEval.value !== null ? primaryEval.value.toFixed(3) : 'N/A'}
               </div>
-              <div className={`text-xs font-semibold ${toneText(primaryEval.judgmentTone)}`}>
+              <div className={`text-[11px] font-semibold ${toneText(primaryEval.judgmentTone)}`}>
                 {primaryEval.judgmentLabel}
               </div>
             </div>
           </div>
 
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            {primaryEval.thresholdText}
-          </p>
+          <div className="relative h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className={`h-full rounded-full ${toneBar(primaryEval.judgmentTone)}`}
+              style={{ width: barWidth(primaryEval.value) }}
+            />
+            <div
+              className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
+              style={{ left: `${(1.0 / maxBar) * 100}%` }}
+              title="1.000 baseline"
+            />
+          </div>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-3 text-xs tabular-nums">
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">Work Remaining (BAC − EV)</div>
-              <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
-                {formatBr(primaryEval.remainingWork)}
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-slate-500 dark:text-slate-400">
-                {isOriginalBudgetExhausted ? 'Ceiling Funds Left' : 'Budget Funds Left'}
-              </div>
-              <div
-                className={`font-mono font-bold mt-0.5 ${
+          <div className="flex items-center justify-between text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            <span>
+              Funds left:{' '}
+              <strong
+                className={`font-mono ${
                   primaryEval.remainingFunds <= 0
                     ? 'text-rose-700 dark:text-rose-400'
-                    : 'text-slate-900 dark:text-white'
+                    : 'text-slate-800 dark:text-slate-200'
                 }`}
               >
                 {formatBr(primaryEval.remainingFunds)}
-              </div>
-            </div>
+              </strong>
+            </span>
             {evaluation && (
-              <>
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="text-slate-500 dark:text-slate-400">Gap vs. Current CPI</div>
-                  <div
-                    className={`font-mono font-bold mt-0.5 ${
-                      (isOriginalBudgetExhausted
-                        ? evaluation.tcpiRealism.isThresholdRealistic
-                        : evaluation.tcpiRealism.isBacRealistic)
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-700 dark:text-rose-400'
-                    }`}
-                  >
-                    {(() => {
-                      const gap = isOriginalBudgetExhausted
-                        ? evaluation.tcpiRealism.thresholdGap
-                        : evaluation.tcpiRealism.bacGap;
-                      return gap !== null ? `${gap >= 0 ? '+' : ''}${gap.toFixed(3)}` : 'N/A';
-                    })()}
-                  </div>
-                </div>
-                <div className="text-right pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="text-slate-500 dark:text-slate-400">PMI Realism Check</div>
-                  <div className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
-                    {(isOriginalBudgetExhausted
-                      ? evaluation.tcpiRealism.isThresholdRealistic
-                      : evaluation.tcpiRealism.isBacRealistic)
-                      ? 'Realistic (≤ +0.10)'
-                      : 'Exceeds +0.10 Band'}
-                  </div>
-                </div>
-              </>
+              <span className="font-mono">
+                {(() => {
+                  const gap = isOriginalBudgetExhausted
+                    ? evaluation.tcpiRealism.thresholdGap
+                    : evaluation.tcpiRealism.bacGap;
+                  return gap !== null ? `vs CPI: ${gap >= 0 ? '+' : ''}${gap.toFixed(3)}` : '';
+                })()}
+              </span>
             )}
           </div>
         </div>
 
-        <div className="p-5 flex flex-col justify-between gap-4">
+        {/* Target 2: Active EAC */}
+        <div className="p-5 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                Target 2: Selected Forecast (EAC)
-              </h4>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                To Meet Active Forecast (S{activeScenarioObj.number})
+              </div>
               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
                 (BAC − EV) / (EAC − AC)
               </div>
             </div>
             <div className="text-right shrink-0">
-              <div className={`text-2xl font-bold font-mono tabular-nums ${toneText(eacEval.judgmentTone)}`}>
+              <div className={`text-xl font-bold font-mono tabular-nums ${toneText(eacEval.judgmentTone)}`}>
                 {eacEval.value !== null ? eacEval.value.toFixed(3) : 'N/A'}
               </div>
-              <div className={`text-xs font-semibold ${toneText(eacEval.judgmentTone)}`}>
+              <div className={`text-[11px] font-semibold ${toneText(eacEval.judgmentTone)}`}>
                 {eacEval.judgmentLabel}
               </div>
             </div>
           </div>
 
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            {eacEval.thresholdText}
-          </p>
+          <div className="relative h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className={`h-full rounded-full ${toneBar(eacEval.judgmentTone)}`}
+              style={{ width: barWidth(eacEval.value) }}
+            />
+            <div
+              className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
+              style={{ left: `${(1.0 / maxBar) * 100}%` }}
+              title="1.000 baseline"
+            />
+          </div>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-3 text-xs tabular-nums">
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">Work Remaining (BAC − EV)</div>
-              <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
-                {formatBr(eacEval.remainingWork)}
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-slate-500 dark:text-slate-400">Forecast Funds Left (EAC − AC)</div>
-              <div
-                className={`font-mono font-bold mt-0.5 ${
+          <div className="flex items-center justify-between text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            <span>
+              Funds left:{' '}
+              <strong
+                className={`font-mono ${
                   eacEval.remainingFunds <= 0
                     ? 'text-rose-700 dark:text-rose-400'
-                    : 'text-slate-900 dark:text-white'
+                    : 'text-slate-800 dark:text-slate-200'
                 }`}
               >
                 {formatBr(eacEval.remainingFunds)}
-              </div>
-            </div>
+              </strong>
+            </span>
             {evaluation?.es.available && (
-              <>
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="text-slate-500 dark:text-slate-400">Schedule Pace TSPI (Orig.)</div>
-                  <div
-                    className={`font-mono font-bold mt-0.5 ${
-                      evaluation.es.tspiOriginal === null
-                        ? 'text-rose-700 dark:text-rose-400'
-                        : evaluation.es.tspiOriginal <= 1.0
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-amber-700 dark:text-amber-400'
-                    }`}
-                  >
-                    {evaluation.es.tspiOriginal !== null ? evaluation.es.tspiOriginal.toFixed(3) : 'Past Due'}
-                  </div>
-                </div>
-                <div className="text-right pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="text-slate-500 dark:text-slate-400">TSPI (incl. Approved EOT)</div>
-                  <div
-                    className={`font-mono font-bold mt-0.5 ${
-                      evaluation.es.tspiRevised === null
-                        ? 'text-rose-700 dark:text-rose-400'
-                        : evaluation.es.tspiRevised <= 1.0
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-amber-700 dark:text-amber-400'
-                    }`}
-                  >
-                    {evaluation.es.tspiRevised !== null ? evaluation.es.tspiRevised.toFixed(3) : 'Past Due'}
-                  </div>
-                </div>
-              </>
+              <span className="font-mono">
+                TSPI: {evaluation.es.tspiOriginal !== null ? evaluation.es.tspiOriginal.toFixed(3) : 'Past due'}
+              </span>
             )}
           </div>
         </div>
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }

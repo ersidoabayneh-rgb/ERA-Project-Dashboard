@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import HorizontalScrollBar from './HorizontalScrollBar';
 import {
   AlertTriangle,
   BarChart3,
@@ -123,6 +124,8 @@ export const EquipmentFleetManager: React.FC<EquipmentFleetManagerProps> = ({
   isReadonly = false
 }) => {
   const [viewMode, setViewMode] = useState<'daily' | 'monthly'>('daily');
+  const dailyFleetScrollRef = useRef<HTMLDivElement | null>(null);
+  const monthlyFleetScrollRef = useRef<HTMLDivElement | null>(null);
   const [showRegisterForm, setShowRegisterForm] = useState<boolean>(equipmentRegistry.length === 0);
   const [regPlate, setRegPlate] = useState<string>('');
   const [regName, setRegName] = useState<string>('');
@@ -1071,14 +1074,14 @@ export const EquipmentFleetManager: React.FC<EquipmentFleetManagerProps> = ({
               <span>{assignmentNotice}</span>
             </div>
           )}
-          <div className="overflow-x-auto">
+          <div ref={dailyFleetScrollRef} className="overflow-x-auto">
             <datalist id="fleet-known-locations">
               {knownLocations.map(loc => (
                 <option key={loc} value={loc} />
               ))}
             </datalist>
 
-            <table className="w-full text-xs text-left border-collapse">
+            <table className="w-full min-w-[920px] text-xs text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
                   <th className="p-2 border-r border-slate-200 dark:border-slate-700 w-32">Plate No.</th>
@@ -1364,6 +1367,7 @@ export const EquipmentFleetManager: React.FC<EquipmentFleetManagerProps> = ({
               </tbody>
             </table>
           </div>
+          <HorizontalScrollBar targetRef={dailyFleetScrollRef} label="equipment fleet" />
 
           {/* Legacy entries without plate number (backward compatibility) */}
           {legacyEntries.length > 0 && (
@@ -1491,8 +1495,8 @@ export const EquipmentFleetManager: React.FC<EquipmentFleetManagerProps> = ({
             *Monthly Aggregate Rule: Daily <strong>Maintenance</strong> status is counted as <strong>Breakdown</strong> on monthly reports (individual daily logs still preserve the original Maintenance status below).
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse">
+          <div ref={monthlyFleetScrollRef} className="overflow-x-auto">
+            <table className="w-full min-w-[920px] text-xs text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px]">
                   <th className="p-2 border-r border-slate-200 dark:border-slate-700 w-36">Plate No.</th>
@@ -1602,6 +1606,7 @@ export const EquipmentFleetManager: React.FC<EquipmentFleetManagerProps> = ({
               </tbody>
             </table>
           </div>
+          <HorizontalScrollBar targetRef={monthlyFleetScrollRef} label="monthly equipment" />
         </div>
       )}
     </div>

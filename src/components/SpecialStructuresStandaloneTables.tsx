@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Project, DailyActivityRecord } from '../types';
 import { WorkRegisterSectionDef, matchesActivityStatusFilter } from './DailyActivitiesView';
+import HorizontalScrollBar from './HorizontalScrollBar';
 
 export const PIPE_CONSTRUCTION_STAGES = [
   'Excavation',
@@ -975,6 +976,9 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
   const [selectedPipePreview, setSelectedPipePreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 20, toDateNo: 0, dailyNo: 0 });
   const [isPipeScrollEnabled, setIsPipeScrollEnabled] = useState<boolean>(true);
   const pipeTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const boxTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const slabTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const bridgeTableScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Section 15 Box Culvert States
   const [boxFilterStage, setBoxFilterStage] = useState<string>('ALL');
@@ -3408,6 +3412,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                     </tbody>
                   </table>
                 </div>
+                <HorizontalScrollBar targetRef={pipeTableScrollRef} label="pipe culvert" />
               </>
             )}
           </div>
@@ -3731,7 +3736,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div ref={boxTableScrollRef} className="overflow-x-auto">
                   <table
                     className="min-w-full table-fixed text-xs text-left border-collapse"
                     style={{ width: `${getSubTableTotalWidth('box')}px` }}
@@ -4021,6 +4026,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                     </tbody>
                   </table>
                 </div>
+                <HorizontalScrollBar targetRef={boxTableScrollRef} label="box culvert" />
               </>
             )}
           </div>
@@ -4344,7 +4350,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div ref={slabTableScrollRef} className="overflow-x-auto">
                   <table
                     className="min-w-full table-fixed text-xs text-left border-collapse"
                     style={{ width: `${getSubTableTotalWidth('slab')}px` }}
@@ -4634,6 +4640,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                     </tbody>
                   </table>
                 </div>
+                <HorizontalScrollBar targetRef={slabTableScrollRef} label="slab culvert" />
               </>
             )}
           </div>
@@ -4957,7 +4964,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div ref={bridgeTableScrollRef} className="overflow-x-auto">
                   <table
                     className="min-w-full table-fixed text-xs text-left border-collapse"
                     style={{ width: `${getSubTableTotalWidth('bridge')}px` }}
@@ -5249,6 +5256,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                     </tbody>
                   </table>
                 </div>
+                <HorizontalScrollBar targetRef={bridgeTableScrollRef} label="bridge" />
               </>
             )}
           </div>

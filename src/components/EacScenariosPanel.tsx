@@ -122,6 +122,8 @@ export default function EacScenariosPanel({
           return 'Accounts for both cost overrun and schedule delay risk.';
         case 'bottom_up_etc':
           return 'Manual revised estimate capped within 120% ceiling headroom.';
+        case 'remaining_plus_pa_trend':
+          return evm.priceAdjustmentForecast.basisLabel;
       }
     }
     switch (id) {
@@ -133,6 +135,8 @@ export default function EacScenariosPanel({
         return 'Best when behind schedule and extra spend is needed to recover.';
       case 'bottom_up_etc':
         return 'Best when entering a fresh manual estimate for remaining work.';
+      case 'remaining_plus_pa_trend':
+        return evm.priceAdjustmentForecast.basisLabel;
     }
   };
 
@@ -140,24 +144,15 @@ export default function EacScenariosPanel({
     <div className="space-y-5 text-slate-800 dark:text-slate-100">
       {/* Compact Visual Forecast Comparison */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-4">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Compare Forecast Final Costs (EAC)
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              Original Budget (BAC): {formatBr(BAC)} · Active: Scenario {activeObj.number} ({formatBr(activeObj.eac)})
-            </p>
-          </div>
-          {isOriginalBudgetExhausted ? (
-            <span className="text-xs font-semibold tabular-nums text-amber-700 dark:text-amber-400">
-              120% Ceiling: {formatBr(budgetThreshold)}
-            </span>
-          ) : evaluation ? (
+        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-3">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Compare Forecast Totals (EAC)
+          </h3>
+          {evaluation && (
             <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
               Range: {formatShortBr(evaluation.eacRange.low)} – {formatShortBr(evaluation.eacRange.high)}
             </span>
-          ) : null}
+          )}
         </div>
 
         {evaluation && (
@@ -187,7 +182,7 @@ export default function EacScenariosPanel({
           </div>
         )}
 
-        <div className="h-[190px] w-full min-w-0">
+        <div className="h-[220px] w-full min-w-0">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart
               data={chartData}
@@ -269,19 +264,14 @@ export default function EacScenariosPanel({
         </div>
       </section>
 
-      {/* Clean 4-Scenario Selector Table */}
+      {/* Clean 5-Scenario Selector Table */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Choose Forecast Model
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Click any row to set the active EAC, VAC, and TCPI forecast
-            </p>
-          </div>
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Select Forecast Model
+          </h3>
           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            Spent so far (AC): {formatBr(AC)}
+            Active: S{activeObj.number} · AC {formatShortBr(AC)}
           </span>
         </div>
 
@@ -404,6 +394,17 @@ export default function EacScenariosPanel({
                               Set to 120% headroom
                             </button>
                           )}
+                        </div>
+                      ) : sc.id === 'remaining_plus_pa_trend' ? (
+                        <div className="space-y-0.5">
+                          <div className="text-slate-700 dark:text-slate-200">{formatBr(sc.etc)}</div>
+                          <div className="text-[10.5px] font-sans text-slate-500 dark:text-slate-400">
+                            Rem: {formatShortBr(evm.remainingWork)}
+                          </div>
+                          <div className="text-[10.5px] font-sans text-blue-700 dark:text-blue-400">
+                            + PA: {formatShortBr(evm.priceAdjustmentForecast.forecastRemainingPa)} (
+                            {(evm.priceAdjustmentForecast.projectedPaRate * 100).toFixed(1)}%)
+                          </div>
                         </div>
                       ) : (
                         <span className="text-slate-700 dark:text-slate-200">{formatBr(sc.etc)}</span>
