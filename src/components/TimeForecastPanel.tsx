@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   CheckCircle2,
   Info,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { EvmMetrics } from '../lib/evmCalculations';
 import { EvmProfessionalEvaluation, TimeScenarioNumber } from '../lib/evmEvaluation';
@@ -33,23 +35,64 @@ function fmtIdx(val: number | null | undefined): string {
   return val.toFixed(3);
 }
 
+function addDaysFromStartLabel(origFinishLabel: string | null, deltaDays: number): string | null {
+  if (!origFinishLabel) return null;
+  const parsed = Date.parse(origFinishLabel);
+  if (Number.isNaN(parsed)) return null;
+  const target = new Date(parsed + Math.round(deltaDays) * 86_400_000);
+  return target.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanelProps) {
   const { es } = evaluation;
   const tf = es.timeForecast;
+  const { original, revised, productionRate, paceAnalysis } = tf;
+
   const [selectedScenario, setSelectedScenario] = useState<TimeScenarioNumber>(tf.activeScenario);
+  const defaultTestPace = Number(
+    (
+      productionRate.recentAvgEvPctPerMonth ??
+      paceAnalysis.requiredPctPerMonth ??
+      paceAnalysis.lifetimeAvgPctPerMonth ??
+      2.5
+    ).toFixed(2)
+  );
+  const [testMonthlyPct, setTestMonthlyPct] = useState<number>(Math.max(0.2, defaultTestPace));
 
   useEffect(() => {
     setSelectedScenario(tf.activeScenario);
   }, [tf.activeScenario]);
 
-  const { original, revised, productionRate } = tf;
+  useEffect(() => {
+    setTestMonthlyPct(Math.max(0.2, defaultTestPace));
+  }, [defaultTestPace]);
+
   const activeBase = tf.hasApprovedEot ? revised : original;
   const contractDurationMo = tf.hasApprovedEot ? revised.pdMonths : original.pdMonths;
-  const contractFinishDate = tf.hasApprovedEot ? es.revisedFinishDate : es.originalFinishDate;
 
   const varianceVsContract =
     tf.recommendedEacMonths !== null && contractDurationMo > 0
       ? tf.recommendedEacMonths - contractDurationMo
+      : null;
+
+  // Interactive "What-If" calculation
+  const safeTestPct = Math.max(0.05, testMonthlyPct);
+  const testEtbPerMonth = evm.BAC * (safeTestPct / 100);
+  const testRemainingMonths =
+    productionRate.remainingWorkPct <= 0.05
+      ? 0
+      : productionRate.remainingWorkPct / safeTestPct;
+  const testTotalMonths = es.atMonths + testRemainingMonths;
+  const testFinishDate =
+    es.originalFinishDate && contractDurationMo > 0
+      ? addDaysFromStartLabel(
+          es.originalFinishDate,
+          (testTotalMonths - original.pdMonths) * DAYS_PER_MONTH
+        )
       : null;
 
   // Timeline bar scaling
@@ -60,6 +103,17 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
     1
   );
   const pctOfBar = (m: number) => `${Math.min(100, Math.max(0, (m / maxTimelineMo) * 100))}%`;
+
+  const trendBadge =
+    paceAnalysis.paceTrend === 'accelerating'
+      ? { label: 'Speeding Up', cls: 'text-emerald-700 dark:text-emerald-400' }
+      : paceAnalysis.paceTrend === 'steady'
+      ? { label: 'Steady Pace', cls: 'text-blue-700 dark:text-blue-400' }
+      : paceAnalysis.paceTrend === 'slowing'
+      ? { label: 'Slowing Down', cls: 'text-amber-700 dark:text-amber-400' }
+      : paceAnalysis.paceTrend === 'stalled'
+      ? { label: 'Stalled (0% Recent)', cls: 'text-rose-700 dark:text-rose-400' }
+      : { label: 'Limited History', cls: 'text-slate-500 dark:text-slate-400' };
 
   const scenarios: Array<{
     num: TimeScenarioNumber;
@@ -107,7 +161,7 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
       when: 'ES < AT ≤ PD_orig',
       formula: 'Trend: PD / SPI(t) · Recovery: AT + (PD − ES) · Drag: AT + (PD − ES) / (CPI × SPI(t))',
       thisProject: es.available
-        ? `${fmtMo(original.trendEacMonths)} (Trend) · ${fmtMo(original.combinedEacMonths)} (Combined)`
+        ? `${fmtMo(original.trendEacMonths)} (Trend) · ${fmtMo(original.combinedEacMonths)} (Drag)`
         : 'Needs baseline curve',
       why: 'Gives a clear range from best-case recovery to realistic cost-and-schedule drag while still inside the original contract.',
     },
@@ -181,7 +235,11 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
                 {fmtMo(tf.recommendedEacMonths)}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                vs. {fmtMo(contractDurationMo)} contract
+                {paceAnalysis.optimisticEacMonths !== null &&
+                paceAnalysis.conservativeEacMonths !== null &&
+                Math.abs(paceAnalysis.conservativeEacMonths - paceAnalysis.optimisticEacMonths) >= 0.5
+                  ? `Range: ${paceAnalysis.optimisticEacMonths.toFixed(0)}–${paceAnalysis.conservativeEacMonths.toFixed(0)} mo`
+                  : `vs. ${fmtMo(contractDurationMo)} contract`}
               </div>
             </div>
 
@@ -217,35 +275,30 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
                 Timeline Overview (Months)
               </span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Formula used: <strong className="font-mono text-slate-700 dark:text-slate-200">{tf.recommendedFormulaLabel}</strong>
+                Model: <strong className="font-mono text-slate-700 dark:text-slate-200">{tf.recommendedFormulaLabel}</strong>
               </span>
             </div>
 
             <div className="relative h-3 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              {/* Forecast duration backdrop */}
               {tf.recommendedEacMonths !== null && (
                 <div
                   className="absolute inset-y-0 left-0 bg-indigo-200 dark:bg-indigo-900/50 rounded-full"
                   style={{ width: pctOfBar(tf.recommendedEacMonths) }}
                 />
               )}
-              {/* Elapsed time bar */}
               <div
                 className="absolute inset-y-0 left-0 bg-slate-500/70 dark:bg-slate-400/50 rounded-full"
                 style={{ width: pctOfBar(es.atMonths) }}
               />
-              {/* Earned Schedule progress */}
               <div
                 className="absolute inset-y-0 left-0 bg-blue-600 dark:bg-blue-500 rounded-full"
                 style={{ width: pctOfBar(activeBase.esMonths) }}
               />
-              {/* Original PD marker */}
               <div
                 className="absolute top-0 bottom-0 w-0.5 bg-slate-900 dark:bg-white"
                 style={{ left: pctOfBar(original.pdMonths) }}
                 title={`Original Duration: ${fmtMo(original.pdMonths)}`}
               />
-              {/* Revised PD marker if EoT exists */}
               {tf.hasApprovedEot && (
                 <div
                   className="absolute top-0 bottom-0 w-0.5 bg-amber-600 dark:bg-amber-400"
@@ -316,27 +369,186 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
               SPI(t) {fmtIdx(activeBase.spit)} · CPI {evm.CPI.toFixed(3)}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Combined drag: {activeBase.spit !== null ? (evm.CPI * activeBase.spit).toFixed(3) : 'N/A'}
+              Lifetime pace:{' '}
+              {paceAnalysis.lifetimeAvgPctPerMonth !== null
+                ? `${paceAnalysis.lifetimeAvgPctPerMonth.toFixed(2)}%/mo`
+                : 'N/A'}
             </div>
           </div>
 
           <div className="p-4">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Recent Work Pace ({productionRate.recentMonthsCount} mo avg)
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
+              <span>Recent Pace ({productionRate.recentMonthsCount} mo)</span>
+              <span className={`font-semibold ${trendBadge.cls}`}>{trendBadge.label}</span>
             </div>
             <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
               {productionRate.recentAvgEvEtbPerMonth !== null
                 ? `${formatWholeBr(productionRate.recentAvgEvEtbPerMonth)}/mo`
-                : '—'}
+                : 'Br. 0/mo (Stalled)'}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Work left: {formatWholeBr(productionRate.remainingWorkEtb)} ({productionRate.remainingWorkPct.toFixed(1)}%)
+              {productionRate.recentAvgEvPctPerMonth !== null
+                ? `${productionRate.recentAvgEvPctPerMonth.toFixed(2)}%/mo · Left: ${productionRate.remainingWorkPct.toFixed(1)}%`
+                : `Work left: ${formatWholeBr(productionRate.remainingWorkEtb)}`}
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. HOW EACH OF THE 4 STAGES WORKS */}
+      {/* 2. PACE REALITY CHECK & WHAT-IF TESTER */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 text-xs">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Reality Check: Can It Finish on Time?
+            </h3>
+            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+              Compares remaining work against actual recent output (including any paused months)
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 py-3 border-y border-slate-200 dark:border-slate-800 tabular-nums">
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Work Remaining</div>
+              <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                {formatWholeBr(productionRate.remainingWorkEtb)}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {productionRate.remainingWorkPct.toFixed(1)}% left to complete
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Current Monthly Speed</div>
+              <div className="font-mono font-bold text-blue-700 dark:text-blue-400 mt-0.5">
+                {productionRate.recentAvgEvPctPerMonth !== null
+                  ? `${productionRate.recentAvgEvPctPerMonth.toFixed(2)}% / mo`
+                  : '0.00% / mo'}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {productionRate.recentAvgEvEtbPerMonth !== null
+                  ? `${formatWholeBr(productionRate.recentAvgEvEtbPerMonth)}/mo`
+                  : 'No recent progress'}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Speed Needed for Contract Date</div>
+              <div
+                className={`font-mono font-bold mt-0.5 ${
+                  paceAnalysis.requiredPctPerMonth === null
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : (paceAnalysis.paceMultiple ?? 0) <= 1.05
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : (paceAnalysis.paceMultiple ?? 0) <= 1.4
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {paceAnalysis.requiredPctPerMonth !== null
+                  ? `${paceAnalysis.requiredPctPerMonth.toFixed(2)}% / mo`
+                  : 'Past Contract Date'}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {paceAnalysis.requiredEtbPerMonth !== null
+                  ? `${formatWholeBr(paceAnalysis.requiredEtbPerMonth)}/mo${
+                      paceAnalysis.paceMultiple !== null
+                        ? ` (${paceAnalysis.paceMultiple.toFixed(1)}× current)`
+                        : ''
+                    }`
+                  : 'Requires EoT or acceleration'}
+              </div>
+            </div>
+          </div>
+
+          {paceAnalysis.cautions.length > 0 ? (
+            <div className="space-y-1.5">
+              {paceAnalysis.cautions.slice(0, 3).map((msg, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{msg}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Progress records and schedule indices are consistent for time forecasting.</span>
+            </div>
+          )}
+        </section>
+
+        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 text-xs tabular-nums">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              Test a Target Monthly Pace
+            </h3>
+            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+              See how long remaining work takes if output changes
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <label htmlFor="what-if-pace-range" className="text-slate-600 dark:text-slate-300 font-medium">
+                Assumed Monthly Progress
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="what-if-pace-input"
+                  type="number"
+                  min={0.1}
+                  max={25}
+                  step={0.1}
+                  value={testMonthlyPct}
+                  onChange={e => {
+                    const n = Number(e.target.value);
+                    if (!Number.isNaN(n) && n >= 0) setTestMonthlyPct(Math.min(50, n));
+                  }}
+                  className="w-20 px-2 py-1 text-right font-mono font-bold rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+                <span className="text-slate-500 dark:text-slate-400 font-mono">%/mo</span>
+              </div>
+            </div>
+
+            <input
+              id="what-if-pace-range"
+              type="range"
+              min={0.2}
+              max={Math.max(10, Math.ceil((paceAnalysis.requiredPctPerMonth ?? 5) * 1.5))}
+              step={0.1}
+              value={Math.min(25, testMonthlyPct)}
+              onChange={e => setTestMonthlyPct(Number(e.target.value))}
+              className="w-full accent-indigo-600 cursor-pointer"
+            />
+
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+              Equals {formatWholeBr(testEtbPerMonth)} worth of work per month
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-baseline justify-between gap-3">
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Simulated Remaining Time</div>
+              <div className="text-base font-bold font-mono text-indigo-700 dark:text-indigo-400">
+                {fmtMo(testRemainingMonths)} ({Math.round(testRemainingMonths * DAYS_PER_MONTH).toLocaleString('en-US')} d)
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Simulated Finish</div>
+              <div className="text-sm font-bold font-mono text-slate-900 dark:text-white">
+                {testFinishDate || `${fmtMo(testTotalMonths)} total`}
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* 3. HOW EACH OF THE 4 STAGES WORKS */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -377,7 +589,6 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
         </div>
 
         <div className="p-5 space-y-4 text-xs">
-          {/* Active tab heading */}
           {(() => {
             const cur = scenarios.find(s => s.num === selectedScenario)!;
             const isCurrent = tf.activeScenario === selectedScenario;
@@ -575,7 +786,7 @@ export default function TimeForecastPanel({ evm, evaluation }: TimeForecastPanel
         </div>
       </section>
 
-      {/* 3. CLEAN SUMMARY COMPARISON MATRIX */}
+      {/* 4. CLEAN SUMMARY COMPARISON MATRIX */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">

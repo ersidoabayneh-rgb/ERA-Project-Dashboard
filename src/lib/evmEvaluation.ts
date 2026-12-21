@@ -1,5 +1,6 @@
 import { Project, isProjectClosed } from '../types';
 import { EvmMetrics } from './evmCalculations';
+import { parseMonthKey } from './monthlySync';
 
 export type EvalTone = 'good' | 'watch' | 'risk' | 'critical';
 
@@ -51,6 +52,19 @@ export interface EarnedScheduleTimeForecast {
     finishDate: string | null;
     pendingEotAdjustedPdMonths: number | null;
     pendingEotAdjustedFinishDate: string | null;
+  };
+  paceAnalysis: {
+    paceTrend: 'accelerating' | 'steady' | 'slowing' | 'stalled' | 'unknown';
+    stalledMonthsInWindow: number;
+    recent3AvgPctPerMonth: number | null;
+    lifetimeAvgPctPerMonth: number | null;
+    lifetimeAvgEtbPerMonth: number | null;
+    requiredPctPerMonth: number | null;
+    requiredEtbPerMonth: number | null;
+    paceMultiple: number | null;
+    optimisticEacMonths: number | null;
+    conservativeEacMonths: number | null;
+    cautions: string[];
   };
 }
 
@@ -301,66 +315,90 @@ export function evaluateProjectEvm(
     spreadPctOfBac: BAC > 0 ? (spread / BAC) * 100 : 0,
   };
 
-  // 3. Build period-by-period rows from project.monthly
-  const monthlyList = project.monthly || [];
+  // 3. Build chronologically sorted period-by-period rows from project.monthly
+  const rawMonthlyList = (project.monthly || []).filter(m => (m.month || '').trim());
+  const startDtParsed = project.startDate ? new Date(project.startDate) : null;
+  const hasValidStartDt = Boolean(startDtParsed && !Number.isNaN(startDtParsed.getTime()));
+
+  const monthlyListWithMeta = rawMonthlyList.map((m, origOrder) => {
+    const parsedM = parseMonthKey(m.month);
+    const sortKey = parsedM ? parsedM.year * 12 + parsedM.monthIndex : Number.MAX_SAFE_INTEGER;
+    return { m, origOrder, parsedM, sortKey };
+  });
+
+  const allHaveParsedMonth =
+    monthlyListWithMeta.length > 0 && monthlyListWithMeta.every(item => item.parsedM !== null);
+  const sortedMonthlyMeta = allHaveParsedMonth
+    ? [...monthlyListWithMeta].sort((a, b) => a.sortKey - b.sortKey || a.origOrder - b.origOrder)
+    : monthlyListWithMeta;
+
   let origReached100 = false;
   let revReached100 = false;
   let prevPvPct: number | null = null;
   let prevEvPct: number | null = null;
 
-  const periodRows: PeriodPerformanceRow[] = monthlyList
-    .map((m, idx) => {
-      const rawOrig = parseNum(m.originalPlan);
-      const rawRev = parseNum(m.revisedPlan);
-      const rawAct = parseNum(m.actual);
+  const periodRows: PeriodPerformanceRow[] = sortedMonthlyMeta.map(({ m, parsedM }, idx) => {
+    const rawOrig = parseNum(m.originalPlan);
+    const rawRev = parseNum(m.revisedPlan);
+    const rawAct = parseNum(m.actual);
 
-      let pvPct: number | null = null;
-      if (origReached100) {
-        pvPct = 100;
-      } else if (rawOrig !== null) {
-        pvPct = Math.min(100, Math.max(0, rawOrig));
-        if (pvPct >= 100) origReached100 = true;
+    let pvPct: number | null = null;
+    if (origReached100) {
+      pvPct = 100;
+    } else if (rawOrig !== null) {
+      pvPct = Math.min(100, Math.max(0, rawOrig));
+      if (pvPct >= 100) origReached100 = true;
+    }
+
+    let revPvPct: number | null = null;
+    if (revReached100) {
+      revPvPct = 100;
+    } else if (rawRev !== null) {
+      revPvPct = Math.min(100, Math.max(0, rawRev));
+      if (revPvPct >= 100) revReached100 = true;
+    }
+
+    const evPct = rawAct !== null && rawAct > 0 ? Math.max(0, rawAct) : null;
+
+    const periodPvPct =
+      pvPct !== null ? Math.max(0, prevPvPct !== null ? pvPct - prevPvPct : pvPct) : null;
+    const periodEvPct =
+      evPct !== null ? Math.max(0, prevEvPct !== null ? evPct - prevEvPct : evPct) : null;
+
+    if (pvPct !== null) prevPvPct = pvPct;
+    if (evPct !== null) prevEvPct = evPct;
+
+    const periodSpi =
+      periodPvPct !== null && periodPvPct > 0.05 && periodEvPct !== null
+        ? periodEvPct / periodPvPct
+        : null;
+    const cumSpi = pvPct !== null && pvPct > 0 && evPct !== null ? evPct / pvPct : null;
+
+    // Calendar month coordinate relative to startDate when both are valid
+    let monthCoord = idx + 1;
+    if (hasValidStartDt && startDtParsed && parsedM) {
+      const startY = startDtParsed.getFullYear();
+      const startM = startDtParsed.getMonth();
+      const rel = (parsedM.year - startY) * 12 + (parsedM.monthIndex - startM) + 1;
+      if (rel >= 1) {
+        monthCoord = rel;
       }
+    }
 
-      let revPvPct: number | null = null;
-      if (revReached100) {
-        revPvPct = 100;
-      } else if (rawRev !== null) {
-        revPvPct = Math.min(100, Math.max(0, rawRev));
-        if (revPvPct >= 100) revReached100 = true;
-      }
-
-      const evPct = rawAct !== null && rawAct > 0 ? Math.max(0, rawAct) : null;
-
-      const periodPvPct =
-        pvPct !== null ? Math.max(0, prevPvPct !== null ? pvPct - prevPvPct : pvPct) : null;
-      const periodEvPct =
-        evPct !== null ? Math.max(0, prevEvPct !== null ? evPct - prevEvPct : evPct) : null;
-
-      if (pvPct !== null) prevPvPct = pvPct;
-      if (evPct !== null) prevEvPct = evPct;
-
-      const periodSpi =
-        periodPvPct !== null && periodPvPct > 0.05 && periodEvPct !== null
-          ? periodEvPct / periodPvPct
-          : null;
-      const cumSpi = pvPct !== null && pvPct > 0 && evPct !== null ? evPct / pvPct : null;
-
-      return {
-        month: (m.month || '').trim(),
-        monthIndex: idx + 1,
-        pvPct,
-        revPvPct,
-        evPct,
-        periodPvPct,
-        periodEvPct,
-        pvEtb: pvPct !== null ? BAC * (pvPct / 100) : null,
-        evEtb: evPct !== null ? BAC * (evPct / 100) : null,
-        periodSpi,
-        cumSpi,
-      };
-    })
-    .filter(r => r.month);
+    return {
+      month: (m.month || '').trim(),
+      monthIndex: monthCoord,
+      pvPct,
+      revPvPct,
+      evPct,
+      periodPvPct,
+      periodEvPct,
+      pvEtb: pvPct !== null ? BAC * (pvPct / 100) : null,
+      evEtb: evPct !== null ? BAC * (evPct / 100) : null,
+      periodSpi,
+      cumSpi,
+    };
+  });
 
   // 4. Earned Schedule (Walt Lipke Method)
   const origDays = parseNum(project.origDays) ?? 0;
@@ -381,15 +419,43 @@ export function evaluateProjectEvm(
     }
   }
 
-  // Recent Monthly Velocity (used both by Earned Schedule Scenario 4 and Velocity Diagnostics)
-  const activePeriodsWithDelta = periodRows
-    .slice(0, activeIdx >= 0 ? activeIdx + 1 : periodRows.length)
-    .filter(r => r.periodEvPct !== null && r.periodEvPct > 0);
-  const recentSlice = activePeriodsWithDelta.slice(-6);
+  // Recent Monthly Velocity (inclusive of 0% / stalled months once execution begins)
+  const upToActiveRows = periodRows.slice(0, activeIdx >= 0 ? activeIdx + 1 : periodRows.length);
+  const firstActiveRowIdx = upToActiveRows.findIndex(r => r.evPct !== null && r.evPct > 0);
+  const executionRows =
+    firstActiveRowIdx >= 0 ? upToActiveRows.slice(firstActiveRowIdx) : [];
+
+  const recentSlice = executionRows.slice(-6);
+  const recent3Slice = executionRows.slice(-3);
+  const prev3Slice = executionRows.slice(-6, -3);
+
   const avgRecentMonthlyEarnedPct =
     recentSlice.length > 0
       ? recentSlice.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / recentSlice.length
       : null;
+  const recent3AvgPctPerMonth =
+    recent3Slice.length > 0
+      ? recent3Slice.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / recent3Slice.length
+      : null;
+  const prev3AvgPctPerMonth =
+    prev3Slice.length > 0
+      ? prev3Slice.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / prev3Slice.length
+      : null;
+
+  const stalledMonthsInWindow = recentSlice.filter(r => (r.periodEvPct ?? 0) <= 0.05).length;
+
+  let paceTrend: 'accelerating' | 'steady' | 'slowing' | 'stalled' | 'unknown' = 'unknown';
+  if (recent3Slice.length > 0) {
+    if ((recent3AvgPctPerMonth ?? 0) <= 0.05) {
+      paceTrend = 'stalled';
+    } else if (prev3AvgPctPerMonth !== null && prev3AvgPctPerMonth > 0.05) {
+      const ratio = (recent3AvgPctPerMonth ?? 0) / prev3AvgPctPerMonth;
+      paceTrend = ratio >= 1.15 ? 'accelerating' : ratio <= 0.8 ? 'slowing' : 'steady';
+    } else {
+      paceTrend = 'steady';
+    }
+  }
+
   const recentAvgEvEtbPerMonth =
     avgRecentMonthlyEarnedPct !== null && avgRecentMonthlyEarnedPct > 0
       ? BAC * (avgRecentMonthlyEarnedPct / 100)
@@ -411,11 +477,11 @@ export function evaluateProjectEvm(
   const isSpiConverging = plannedPct >= 90 && !isClosed;
 
   const pvPoints = periodRows
-    .map((r, i) => ({ t: i + 1, pvPct: r.pvPct, month: r.month }))
+    .map(r => ({ t: r.monthIndex, pvPct: r.pvPct, month: r.month }))
     .filter((p): p is { t: number; pvPct: number; month: string } => p.pvPct !== null);
 
   const explicitRevPoints = periodRows
-    .map((r, i) => ({ t: i + 1, pvPct: r.revPvPct, month: r.month }))
+    .map(r => ({ t: r.monthIndex, pvPct: r.revPvPct, month: r.month }))
     .filter((p): p is { t: number; pvPct: number; month: string } => p.pvPct !== null && p.pvPct > 0);
   const hasExplicitRevisedCurve =
     explicitRevPoints.length >= 2 && explicitRevPoints.some(p => p.pvPct > 0);
@@ -446,6 +512,9 @@ export function evaluateProjectEvm(
     return { esMonths: 0, esLabel: 'Start' };
   };
 
+  // Cap CPI cost-drag factor at 1.0 so unbilled IPC lag (CPI > 1) never artificially speeds up schedule forecasts
+  const effectiveCostDragFactor = CPI < 1.0 ? Math.max(0.2, CPI) : 1.0;
+
   const buildBaselineMetrics = (
     baselinePd: number,
     esM: number,
@@ -466,7 +535,7 @@ export function evaluateProjectEvm(
     const recoveryRem = remWorkT;
     const recoveryEac = atM + recoveryRem;
 
-    const dragDenom = spitVal !== null ? CPI * spitVal : 0;
+    const dragDenom = spitVal !== null ? effectiveCostDragFactor * spitVal : 0;
     const combinedRem =
       remWorkT <= 0.01 ? 0 : dragDenom > 0.05 ? remWorkT / dragDenom : null;
     const combinedEac = combinedRem !== null ? atM + combinedRem : null;
@@ -553,6 +622,19 @@ export function evaluateProjectEvm(
             ? addDaysIso(project.startDate, origDays + Math.max(0, eotDays) + interimEotDays)
             : null,
       },
+      paceAnalysis: {
+        paceTrend,
+        stalledMonthsInWindow,
+        recent3AvgPctPerMonth,
+        lifetimeAvgPctPerMonth: atFallback > 0 && actualPct > 0 ? actualPct / atFallback : null,
+        lifetimeAvgEtbPerMonth: atFallback > 0 && EV > 0 ? EV / atFallback : null,
+        requiredPctPerMonth: null,
+        requiredEtbPerMonth: null,
+        paceMultiple: null,
+        optimisticEacMonths: rateEacMonths,
+        conservativeEacMonths: rateEacMonths,
+        cautions: ['Add monthly baseline planned % entries to activate Earned Schedule analysis.'],
+      },
     };
 
     es = {
@@ -578,7 +660,15 @@ export function evaluateProjectEvm(
       timeForecast: emptyForecast,
     };
   } else {
-    const atMonths = periodRows[activeIdx].monthIndex;
+    const reportingAtMonths = periodRows[activeIdx].monthIndex;
+    const calendarElapsedMonths =
+      hasValidStartDt && startDtParsed
+        ? Math.max(0, (Date.now() - startDtParsed.getTime()) / (86_400_000 * DAYS_PER_MONTH))
+        : 0;
+    const atMonths =
+      !isClosed && !project.kpiActiveMonth && calendarElapsedMonths > reportingAtMonths
+        ? calendarElapsedMonths
+        : reportingAtMonths;
     const atLabel = periodRows[activeIdx].month;
     const evPctClamped = Math.min(100, Math.max(0, actualPct));
 
@@ -734,6 +824,56 @@ export function evaluateProjectEvm(
     const revisedTvacMonths =
       ieacTimeMonths !== null ? revisedDurationMonths - ieacTimeMonths : null;
 
+    const contractPdForPace = hasApprovedEot ? revisedDurationMonths : pdMonths;
+    const contractRemForPace = Math.max(0, contractPdForPace - atMonths);
+    const requiredPctPerMonth =
+      remPct > 0 && contractRemForPace > 0 ? remPct / contractRemForPace : null;
+    const requiredEtbPerMonth =
+      remainingWork > 0 && contractRemForPace > 0 ? remainingWork / contractRemForPace : null;
+    const paceMultiple =
+      requiredPctPerMonth !== null &&
+      avgRecentMonthlyEarnedPct !== null &&
+      avgRecentMonthlyEarnedPct > 0.05
+        ? requiredPctPerMonth / avgRecentMonthlyEarnedPct
+        : null;
+
+    const rangeCandidates = [
+      activeBaseline.recoveryEacMonths,
+      activeBaseline.trendEacMonths,
+      activeBaseline.combinedEacMonths,
+      rateEacMonths,
+    ].filter((v): v is number => v !== null && Number.isFinite(v) && v >= atMonths);
+
+    const optimisticEacMonths =
+      rangeCandidates.length > 0 ? Math.min(...rangeCandidates) : recommendedEacMonths;
+    const conservativeEacMonths =
+      rangeCandidates.length > 0 ? Math.max(...rangeCandidates) : recommendedEacMonths;
+
+    const cautions: string[] = [];
+    if (stalledMonthsInWindow > 0 && recentSlice.length > 0) {
+      cautions.push(
+        `${stalledMonthsInWindow} of the last ${recentSlice.length} reporting months recorded zero progress — recent pace reflects those pauses.`
+      );
+    }
+    if (paceTrend === 'slowing') {
+      cautions.push('Monthly work output slowed down over the last 3 months compared to the prior 3 months.');
+    }
+    if (!isClosed && !project.kpiActiveMonth && calendarElapsedMonths - reportingAtMonths >= 1.5) {
+      cautions.push(
+        `Latest monthly progress entry (${atLabel}, M${reportingAtMonths.toFixed(0)}) lags today’s calendar elapsed time (${calendarElapsedMonths.toFixed(1)} mo).`
+      );
+    }
+    if (hasApprovedEot && !hasExplicitRevisedCurve) {
+      cautions.push(
+        'Revised EoT curve is proportionally estimated because no explicit Revised Plan % series was entered.'
+      );
+    }
+    if (burnGapPct < -15 && CPI > 1.0) {
+      cautions.push(
+        `CPI (${CPI.toFixed(2)}) may be overstated due to uncertified IPCs; cost drag is capped at 1.00.`
+      );
+    }
+
     const timeForecast: EarnedScheduleTimeForecast = {
       activeScenario,
       scenarioTitle,
@@ -768,6 +908,19 @@ export function evaluateProjectEvm(
           hasPendingEot && origDays > 0
             ? addDaysIso(project.startDate, origDays + Math.max(0, eotDays) + interimEotDays)
             : null,
+      },
+      paceAnalysis: {
+        paceTrend,
+        stalledMonthsInWindow,
+        recent3AvgPctPerMonth,
+        lifetimeAvgPctPerMonth: atMonths > 0 && actualPct > 0 ? actualPct / atMonths : null,
+        lifetimeAvgEtbPerMonth: atMonths > 0 && EV > 0 ? EV / atMonths : null,
+        requiredPctPerMonth,
+        requiredEtbPerMonth,
+        paceMultiple,
+        optimisticEacMonths,
+        conservativeEacMonths,
+        cautions,
       },
     };
 
