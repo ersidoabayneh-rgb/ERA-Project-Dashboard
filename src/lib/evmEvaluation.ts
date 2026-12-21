@@ -3,6 +3,57 @@ import { EvmMetrics } from './evmCalculations';
 
 export type EvalTone = 'good' | 'watch' | 'risk' | 'critical';
 
+export type TimeScenarioNumber = 1 | 2 | 3 | 4;
+
+export interface TimeBaselineMetrics {
+  pdMonths: number;
+  esMonths: number;
+  svtMonths: number;
+  spit: number | null;
+  tspi: number | null;
+  trendEacMonths: number | null;       // PD / SPI(t) = AT + (PD - ES) / SPI(t)
+  trendRemMonths: number | null;       // (PD - ES) / SPI(t)
+  recoveryEacMonths: number | null;    // AT + (PD - ES)
+  recoveryRemMonths: number | null;    // PD - ES
+  combinedEacMonths: number | null;    // AT + (PD - ES) / (CPI * SPI(t))
+  combinedRemMonths: number | null;    // (PD - ES) / (CPI * SPI(t))
+  isAtCeiling: boolean;                // AT > PD or ES >= 99.5% of PV ceiling
+  esLabel: string;
+}
+
+export interface EarnedScheduleTimeForecast {
+  activeScenario: TimeScenarioNumber;
+  scenarioTitle: string;
+  scenarioConditionLabel: string;
+  recommendedFormulaLabel: string;
+  recommendedFormulaDetail: string;
+  recommendedEacMonths: number | null;
+  recommendedRemMonths: number | null;
+  recommendedFinishDate: string | null;
+  technicalRationale: string;
+  hasApprovedEot: boolean;
+  hasPendingEot: boolean;
+  eotDays: number;
+  eotMonths: number;
+  interimEotDays: number;
+  interimEotMonths: number;
+  hasExplicitRevisedCurve: boolean;
+  original: TimeBaselineMetrics;
+  revised: TimeBaselineMetrics;
+  productionRate: {
+    remainingWorkEtb: number;
+    remainingWorkPct: number;
+    recentMonthsCount: number;
+    recentAvgEvEtbPerMonth: number | null;
+    recentAvgEvPctPerMonth: number | null;
+    remainingMonths: number | null;
+    eacMonths: number | null;
+    finishDate: string | null;
+    pendingEotAdjustedPdMonths: number | null;
+    pendingEotAdjustedFinishDate: string | null;
+  };
+}
+
 export interface EarnedScheduleMetrics {
   available: boolean;
   reason?: string;
@@ -12,23 +63,25 @@ export interface EarnedScheduleMetrics {
   revisedDurationMonths: number; // PD + approved EOT in months
   svtMonths: number;         // SV(t) = ES - AT (negative = behind schedule in months)
   spit: number | null;       // SPI(t) = ES / AT (time-based schedule efficiency)
-  ieacTimeMonths: number | null; // IEAC(t) = PD / SPI(t) (total forecast duration)
+  ieacTimeMonths: number | null; // IEAC(t) = Active scenario forecast total duration
   tvacMonths: number | null; // TVAC = PD - IEAC(t) (negative = late finish vs original)
   revisedTvacMonths: number | null; // Revised Duration - IEAC(t)
   tspiOriginal: number | null; // (PD - ES) / (PD - AT)
-  tspiRevised: number | null;  // (PD_rev - ES) / (PD_rev - AT)
+  tspiRevised: number | null;  // (PD_rev - ES_rev) / (PD_rev - AT)
   originalFinishDate: string | null;
   revisedFinishDate: string | null;
   forecastFinishDate: string | null;
   atLabel: string;           // Reporting month label
   esLabel: string;           // Equivalent baseline month label
   isSpiConverging: boolean;  // True when plannedPct >= 90% (classical SPI converges toward 1.0)
+  timeForecast: EarnedScheduleTimeForecast;
 }
 
 export interface PeriodPerformanceRow {
   month: string;
   monthIndex: number;
   pvPct: number | null;
+  revPvPct: number | null;
   evPct: number | null;
   periodPvPct: number | null;
   periodEvPct: number | null;
@@ -251,12 +304,14 @@ export function evaluateProjectEvm(
   // 3. Build period-by-period rows from project.monthly
   const monthlyList = project.monthly || [];
   let origReached100 = false;
+  let revReached100 = false;
   let prevPvPct: number | null = null;
   let prevEvPct: number | null = null;
 
   const periodRows: PeriodPerformanceRow[] = monthlyList
     .map((m, idx) => {
       const rawOrig = parseNum(m.originalPlan);
+      const rawRev = parseNum(m.revisedPlan);
       const rawAct = parseNum(m.actual);
 
       let pvPct: number | null = null;
@@ -265,6 +320,14 @@ export function evaluateProjectEvm(
       } else if (rawOrig !== null) {
         pvPct = Math.min(100, Math.max(0, rawOrig));
         if (pvPct >= 100) origReached100 = true;
+      }
+
+      let revPvPct: number | null = null;
+      if (revReached100) {
+        revPvPct = 100;
+      } else if (rawRev !== null) {
+        revPvPct = Math.min(100, Math.max(0, rawRev));
+        if (revPvPct >= 100) revReached100 = true;
       }
 
       const evPct = rawAct !== null && rawAct > 0 ? Math.max(0, rawAct) : null;
@@ -287,6 +350,7 @@ export function evaluateProjectEvm(
         month: (m.month || '').trim(),
         monthIndex: idx + 1,
         pvPct,
+        revPvPct,
         evPct,
         periodPvPct,
         periodEvPct,
@@ -317,26 +381,184 @@ export function evaluateProjectEvm(
     }
   }
 
+  // Recent Monthly Velocity (used both by Earned Schedule Scenario 4 and Velocity Diagnostics)
+  const activePeriodsWithDelta = periodRows
+    .slice(0, activeIdx >= 0 ? activeIdx + 1 : periodRows.length)
+    .filter(r => r.periodEvPct !== null && r.periodEvPct > 0);
+  const recentSlice = activePeriodsWithDelta.slice(-6);
+  const avgRecentMonthlyEarnedPct =
+    recentSlice.length > 0
+      ? recentSlice.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / recentSlice.length
+      : null;
+  const recentAvgEvEtbPerMonth =
+    avgRecentMonthlyEarnedPct !== null && avgRecentMonthlyEarnedPct > 0
+      ? BAC * (avgRecentMonthlyEarnedPct / 100)
+      : null;
+  const remPct = Math.max(0, 100 - actualPct);
+
   // Determine planned duration PD in months from origDays or curve reaching 100%
   const curveReach100Idx = periodRows.findIndex(r => r.pvPct !== null && r.pvPct >= 100);
   const pdMonthsFromDays = origDays > 0 ? origDays / DAYS_PER_MONTH : 0;
   const pdMonthsFromCurve = curveReach100Idx !== -1 ? curveReach100Idx + 1 : periodRows.length;
   const pdMonths = pdMonthsFromDays > 0 ? pdMonthsFromDays : Math.max(0, pdMonthsFromCurve);
+  const hasApprovedEot = eotDays > 0;
+  const hasPendingEot = interimEotDays > 0;
+  const eotMonths = Math.max(0, eotDays) / DAYS_PER_MONTH;
+  const interimEotMonths = Math.max(0, interimEotDays) / DAYS_PER_MONTH;
   const revisedDurationMonths =
-    origDays > 0 ? (origDays + Math.max(0, eotDays)) / DAYS_PER_MONTH : pdMonths;
+    origDays > 0 ? (origDays + Math.max(0, eotDays)) / DAYS_PER_MONTH : pdMonths + eotMonths;
 
   const isSpiConverging = plannedPct >= 90 && !isClosed;
 
-  let es: EarnedScheduleMetrics;
   const pvPoints = periodRows
     .map((r, i) => ({ t: i + 1, pvPct: r.pvPct, month: r.month }))
     .filter((p): p is { t: number; pvPct: number; month: string } => p.pvPct !== null);
 
+  const explicitRevPoints = periodRows
+    .map((r, i) => ({ t: i + 1, pvPct: r.revPvPct, month: r.month }))
+    .filter((p): p is { t: number; pvPct: number; month: string } => p.pvPct !== null && p.pvPct > 0);
+  const hasExplicitRevisedCurve =
+    explicitRevPoints.length >= 2 && explicitRevPoints.some(p => p.pvPct > 0);
+
+  const interpolateEs = (
+    curve: Array<{ t: number; pvPct: number; month: string }>,
+    targetEvPct: number
+  ): { esMonths: number; esLabel: string } => {
+    const anchored: Array<{ t: number; pvPct: number; month: string }> = [
+      { t: 0, pvPct: 0, month: 'Start' },
+      ...curve,
+    ];
+    if (targetEvPct <= 0) return { esMonths: 0, esLabel: 'Start' };
+    if (targetEvPct >= anchored[anchored.length - 1].pvPct) {
+      const last = anchored[anchored.length - 1];
+      return { esMonths: last.t, esLabel: last.month };
+    }
+    for (let i = 0; i < anchored.length - 1; i++) {
+      const curr = anchored[i];
+      const next = anchored[i + 1];
+      if (targetEvPct >= curr.pvPct && targetEvPct <= next.pvPct) {
+        const span = next.pvPct - curr.pvPct;
+        const frac = span > 0 ? (targetEvPct - curr.pvPct) / span : 0;
+        const esM = curr.t + frac * (next.t - curr.t);
+        return { esMonths: esM, esLabel: frac < 0.5 ? curr.month : next.month };
+      }
+    }
+    return { esMonths: 0, esLabel: 'Start' };
+  };
+
+  const buildBaselineMetrics = (
+    baselinePd: number,
+    esM: number,
+    esLbl: string,
+    atM: number
+  ): TimeBaselineMetrics => {
+    const safeEs = Math.min(baselinePd > 0 ? baselinePd : esM, Math.max(0, esM));
+    const svt = safeEs - atM;
+    const spitVal = atM > 0 ? safeEs / atM : null;
+    const remWorkT = Math.max(0, baselinePd - safeEs);
+    const remPd = baselinePd - atM;
+    const tspi = remWorkT <= 0.05 ? 0 : remPd > 0 ? remWorkT / remPd : null;
+
+    const trendRem =
+      remWorkT <= 0.01 ? 0 : spitVal !== null && spitVal > 0.05 ? remWorkT / spitVal : null;
+    const trendEac = trendRem !== null ? atM + trendRem : null;
+
+    const recoveryRem = remWorkT;
+    const recoveryEac = atM + recoveryRem;
+
+    const dragDenom = spitVal !== null ? CPI * spitVal : 0;
+    const combinedRem =
+      remWorkT <= 0.01 ? 0 : dragDenom > 0.05 ? remWorkT / dragDenom : null;
+    const combinedEac = combinedRem !== null ? atM + combinedRem : null;
+
+    return {
+      pdMonths: baselinePd,
+      esMonths: safeEs,
+      svtMonths: svt,
+      spit: spitVal,
+      tspi,
+      trendEacMonths: trendEac,
+      trendRemMonths: trendRem,
+      recoveryEacMonths: recoveryEac,
+      recoveryRemMonths: recoveryRem,
+      combinedEacMonths: combinedEac,
+      combinedRemMonths: combinedRem,
+      isAtCeiling: atM > baselinePd || (baselinePd > 0 && safeEs >= baselinePd * 0.995),
+      esLabel: `${esLbl} (${formatMonthCoord(safeEs)})`,
+    };
+  };
+
+  const emptyBaseline: TimeBaselineMetrics = {
+    pdMonths,
+    esMonths: 0,
+    svtMonths: 0,
+    spit: null,
+    tspi: null,
+    trendEacMonths: null,
+    trendRemMonths: null,
+    recoveryEacMonths: null,
+    recoveryRemMonths: null,
+    combinedEacMonths: null,
+    combinedRemMonths: null,
+    isAtCeiling: false,
+    esLabel: '—',
+  };
+
+  let es: EarnedScheduleMetrics;
+
   if (pvPoints.length < 2 || activeIdx < 0 || pdMonths <= 0) {
+    const rateRemMonths =
+      remainingWork <= 1
+        ? 0
+        : recentAvgEvEtbPerMonth !== null && recentAvgEvEtbPerMonth > 0
+        ? remainingWork / recentAvgEvEtbPerMonth
+        : null;
+    const atFallback = Math.max(0, activeIdx + 1);
+    const rateEacMonths = rateRemMonths !== null ? atFallback + rateRemMonths : null;
+    const emptyForecast: EarnedScheduleTimeForecast = {
+      activeScenario: 1,
+      scenarioTitle: 'Within Original Contract Period',
+      scenarioConditionLabel: 'Insufficient monthly baseline data',
+      recommendedFormulaLabel: 'EACₜ = PD / SPIₜ',
+      recommendedFormulaDetail: 'Requires at least 2 monthly PV plan entries and an active reporting month.',
+      recommendedEacMonths: null,
+      recommendedRemMonths: null,
+      recommendedFinishDate: null,
+      technicalRationale: 'Add cumulative planned % entries across the project timeline to activate Earned Schedule forecasting.',
+      hasApprovedEot,
+      hasPendingEot,
+      eotDays,
+      eotMonths,
+      interimEotDays,
+      interimEotMonths,
+      hasExplicitRevisedCurve,
+      original: emptyBaseline,
+      revised: { ...emptyBaseline, pdMonths: revisedDurationMonths },
+      productionRate: {
+        remainingWorkEtb: remainingWork,
+        remainingWorkPct: remPct,
+        recentMonthsCount: recentSlice.length,
+        recentAvgEvEtbPerMonth,
+        recentAvgEvPctPerMonth: avgRecentMonthlyEarnedPct,
+        remainingMonths: rateRemMonths,
+        eacMonths: rateEacMonths,
+        finishDate:
+          rateEacMonths !== null && project.startDate
+            ? addDaysIso(project.startDate, rateEacMonths * DAYS_PER_MONTH)
+            : null,
+        pendingEotAdjustedPdMonths:
+          hasPendingEot ? revisedDurationMonths + interimEotMonths : null,
+        pendingEotAdjustedFinishDate:
+          hasPendingEot && origDays > 0
+            ? addDaysIso(project.startDate, origDays + Math.max(0, eotDays) + interimEotDays)
+            : null,
+      },
+    };
+
     es = {
       available: false,
       reason: 'Requires at least 2 monthly baseline plan entries and an active reporting month.',
-      atMonths: Math.max(0, activeIdx + 1),
+      atMonths: atFallback,
       esMonths: 0,
       pdMonths,
       revisedDurationMonths,
@@ -353,60 +575,206 @@ export function evaluateProjectEvm(
       atLabel: activeIdx >= 0 ? periodRows[activeIdx]?.month ?? '—' : '—',
       esLabel: '—',
       isSpiConverging,
+      timeForecast: emptyForecast,
     };
   } else {
     const atMonths = periodRows[activeIdx].monthIndex;
     const atLabel = periodRows[activeIdx].month;
     const evPctClamped = Math.min(100, Math.max(0, actualPct));
 
-    // Interpolate ES along the cumulative PV% curve (anchored at t=0, pv=0)
-    const anchored: Array<{ t: number; pvPct: number; month: string }> = [
-      { t: 0, pvPct: 0, month: 'Start' },
-      ...pvPoints,
-    ];
+    // Original baseline ES
+    const origInterp = interpolateEs(pvPoints, evPctClamped);
+    const originalBaseline = buildBaselineMetrics(
+      pdMonths,
+      origInterp.esMonths,
+      origInterp.esLabel,
+      atMonths
+    );
 
-    let esMonths = 0;
-    let esLabel = 'Start';
-    if (evPctClamped <= 0) {
-      esMonths = 0;
-      esLabel = 'Start';
-    } else if (evPctClamped >= anchored[anchored.length - 1].pvPct) {
-      esMonths = anchored[anchored.length - 1].t;
-      esLabel = anchored[anchored.length - 1].month;
-    } else {
-      for (let i = 0; i < anchored.length - 1; i++) {
-        const curr = anchored[i];
-        const next = anchored[i + 1];
-        if (evPctClamped >= curr.pvPct && evPctClamped <= next.pvPct) {
-          const span = next.pvPct - curr.pvPct;
-          const frac = span > 0 ? (evPctClamped - curr.pvPct) / span : 0;
-          esMonths = curr.t + frac * (next.t - curr.t);
-          esLabel = frac < 0.5 ? curr.month : next.month;
-          break;
-        }
+    // Revised baseline PV curve (explicit revisedPlan if populated, else proportional EoT re-spread without erasing actuals)
+    const stretchFactor = pdMonths > 0 ? revisedDurationMonths / pdMonths : 1;
+    const revisedCurve = hasExplicitRevisedCurve
+      ? explicitRevPoints
+      : pvPoints.map(p => ({
+          t: p.t * stretchFactor,
+          pvPct: p.pvPct,
+          month: p.month,
+        }));
+    const revInterp = interpolateEs(revisedCurve, evPctClamped);
+    const revisedBaseline = buildBaselineMetrics(
+      revisedDurationMonths,
+      revInterp.esMonths,
+      revInterp.esLabel,
+      atMonths
+    );
+
+    // Scenario 4 Production Rate Calculation: (BAC - EV) / Recent Avg EV Rate
+    const rateRemMonths =
+      remainingWork <= 1
+        ? 0
+        : recentAvgEvEtbPerMonth !== null && recentAvgEvEtbPerMonth > 0
+        ? remainingWork / recentAvgEvEtbPerMonth
+        : null;
+    const rateEacMonths = rateRemMonths !== null ? atMonths + rateRemMonths : null;
+    const rateFinishDate =
+      rateEacMonths !== null && project.startDate
+        ? addDaysIso(project.startDate, rateEacMonths * DAYS_PER_MONTH)
+        : null;
+
+    // Classify active project into one of the 4 progressive scenarios
+    let activeScenario: TimeScenarioNumber = 1;
+    let scenarioTitle = 'Within Original Contract Period, Behind Schedule';
+    let scenarioConditionLabel = 'AT ≤ PD_original';
+    let recommendedFormulaLabel = 'EACₜ = PD / SPIₜ';
+    let recommendedFormulaDetail = 'AT + (PD − ES) / SPIₜ';
+    let recommendedEacMonths: number | null = originalBaseline.trendEacMonths;
+    let recommendedRemMonths: number | null = originalBaseline.trendRemMonths;
+    let technicalRationale =
+      'Inside the original contract period, ES tracks true time-earned performance free of classic cost-based SPI distortion.';
+
+    if (actualPct >= 99.5 || isClosed) {
+      activeScenario = hasApprovedEot ? 2 : 1;
+      scenarioTitle = 'Scope Substantially Complete';
+      scenarioConditionLabel = 'EV ≥ 99.5% of BAC';
+      recommendedFormulaLabel = 'EACₜ = AT (Complete)';
+      recommendedFormulaDetail = 'Work earned matches full contract baseline';
+      recommendedEacMonths = atMonths;
+      recommendedRemMonths = 0;
+      technicalRationale = 'Baseline scope is complete; focus shifts from time forecasting to final account closeout.';
+    } else if (
+      (hasApprovedEot && atMonths > revisedDurationMonths) ||
+      (!hasApprovedEot && atMonths > pdMonths)
+    ) {
+      activeScenario = 4;
+      scenarioTitle = hasApprovedEot
+        ? 'Past Approved EoT Completion Date, Still Delayed'
+        : 'Past Original Completion Date (Pending / Unapproved EoT), Still Delayed';
+      scenarioConditionLabel = hasApprovedEot ? 'AT > PD_revised' : 'AT > PD_original (No Approved EoT)';
+      recommendedFormulaLabel = 'Rem. Time = (BAC − EV) / Recent Avg EV Rate';
+      recommendedFormulaDetail = 'EACₜ = AT + (BAC − EV) / Recent Avg EV Rate';
+      recommendedEacMonths = rateEacMonths ?? revisedBaseline.trendEacMonths;
+      recommendedRemMonths = rateRemMonths ?? revisedBaseline.trendRemMonths;
+      technicalRationale =
+        'Past completion date, ES hits the 100% PV ceiling and SPIₜ decays artificially as AT rises; recent physical EV velocity is the only reliable predictor of remaining time.';
+    } else if (hasApprovedEot) {
+      if (revisedBaseline.svtMonths < -0.05) {
+        activeScenario = 3;
+        scenarioTitle = 'Inside Approved EoT Period, Slipping Again';
+        scenarioConditionLabel = 'ES_revised < AT < PD_revised';
+        recommendedFormulaLabel =
+          CPI < 0.95
+            ? 'EACₜ = AT + (PD_rev − ES_rev) / (CPI × SPIₜ,rev)'
+            : 'EACₜ = PD_revised / SPIₜ,revised';
+        recommendedFormulaDetail =
+          CPI < 0.95
+            ? 'Combined cost-and-schedule drag against revised EoT baseline'
+            : 'Trend-based forecast against re-baselined EoT curve';
+        recommendedEacMonths =
+          CPI < 0.95 && revisedBaseline.combinedEacMonths !== null
+            ? revisedBaseline.combinedEacMonths
+            : revisedBaseline.trendEacMonths;
+        recommendedRemMonths =
+          CPI < 0.95 && revisedBaseline.combinedRemMonths !== null
+            ? revisedBaseline.combinedRemMonths
+            : revisedBaseline.trendRemMonths;
+        technicalRationale =
+          'Measures fresh slippage strictly against the approved EoT baseline while accounting for any compounding CPI resource/cashflow drag.';
+      } else {
+        activeScenario = 2;
+        scenarioTitle = 'Original Period Completed, Approved EoT Re-baselined';
+        scenarioConditionLabel =
+          atMonths > pdMonths
+            ? 'AT > PD_orig, Active inside PD_revised'
+            : 'Approved EoT Re-baselined (PD_revised)';
+        recommendedFormulaLabel = 'EACₜ = AT + (PD_rev − ES_rev) / SPIₜ,rev';
+        recommendedFormulaDetail = 'Re-baselined PD_revised with cumulative actuals preserved';
+        recommendedEacMonths = revisedBaseline.trendEacMonths;
+        recommendedRemMonths = revisedBaseline.trendRemMonths;
+        technicalRationale =
+          'Re-spreading remaining PV across PD_revised eliminates artificial post-PD_orig distortion without erasing historical EV or AC.';
       }
+    } else {
+      activeScenario = 1;
+      const isBehind = originalBaseline.svtMonths < -0.05;
+      scenarioTitle = isBehind
+        ? 'Within Original Contract Period, Behind Schedule'
+        : 'Within Original Contract Period, On / Ahead of Schedule';
+      scenarioConditionLabel = isBehind ? 'ES < AT ≤ PD_original' : 'ES ≥ AT ≤ PD_original';
+      recommendedFormulaLabel =
+        isBehind && CPI < 0.95
+          ? 'EACₜ = AT + (PD − ES) / (CPI × SPIₜ)'
+          : 'EACₜ = PD / SPIₜ';
+      recommendedFormulaDetail =
+        isBehind && CPI < 0.95
+          ? 'Trend adjusted for concurrent cost overrun drag'
+          : 'Earned Schedule trend-based duration forecast';
+      recommendedEacMonths =
+        isBehind && CPI < 0.95 && originalBaseline.combinedEacMonths !== null
+          ? originalBaseline.combinedEacMonths
+          : originalBaseline.trendEacMonths;
+      recommendedRemMonths =
+        isBehind && CPI < 0.95 && originalBaseline.combinedRemMonths !== null
+          ? originalBaseline.combinedRemMonths
+          : originalBaseline.trendRemMonths;
+      technicalRationale = isBehind
+        ? 'Compare Trend (PD/SPIₜ), Baseline-Recovery (AT + PD − ES), and Combined Drag (CPI × SPIₜ) to bound realistic completion.'
+        : 'Current time efficiency meets or exceeds the baseline schedule; maintain production velocity.';
     }
 
-    const svtMonths = esMonths - atMonths;
-    const spit = atMonths > 0 ? esMonths / atMonths : null;
-    const ieacTimeMonths =
-      spit !== null && spit > 0.05 ? pdMonths / spit : null;
+    const recommendedFinishDate =
+      recommendedEacMonths !== null && project.startDate
+        ? addDaysIso(project.startDate, recommendedEacMonths * DAYS_PER_MONTH)
+        : null;
+
+    const activeBaseline = hasApprovedEot ? revisedBaseline : originalBaseline;
+    const svtMonths = activeBaseline.svtMonths;
+    const spit = activeBaseline.spit;
+    const ieacTimeMonths = recommendedEacMonths ?? activeBaseline.trendEacMonths;
     const tvacMonths = ieacTimeMonths !== null ? pdMonths - ieacTimeMonths : null;
     const revisedTvacMonths =
       ieacTimeMonths !== null ? revisedDurationMonths - ieacTimeMonths : null;
 
-    const remPdOrig = pdMonths - atMonths;
-    const remPdRev = revisedDurationMonths - atMonths;
-    const remWorkTime = Math.max(0, pdMonths - esMonths);
-    const tspiOriginal =
-      remWorkTime <= 0.05 ? 0 : remPdOrig > 0 ? remWorkTime / remPdOrig : null;
-    const tspiRevised =
-      remWorkTime <= 0.05 ? 0 : remPdRev > 0 ? remWorkTime / remPdRev : null;
+    const timeForecast: EarnedScheduleTimeForecast = {
+      activeScenario,
+      scenarioTitle,
+      scenarioConditionLabel,
+      recommendedFormulaLabel,
+      recommendedFormulaDetail,
+      recommendedEacMonths,
+      recommendedRemMonths,
+      recommendedFinishDate,
+      technicalRationale,
+      hasApprovedEot,
+      hasPendingEot,
+      eotDays,
+      eotMonths,
+      interimEotDays,
+      interimEotMonths,
+      hasExplicitRevisedCurve,
+      original: originalBaseline,
+      revised: revisedBaseline,
+      productionRate: {
+        remainingWorkEtb: remainingWork,
+        remainingWorkPct: remPct,
+        recentMonthsCount: recentSlice.length,
+        recentAvgEvEtbPerMonth,
+        recentAvgEvPctPerMonth: avgRecentMonthlyEarnedPct,
+        remainingMonths: rateRemMonths,
+        eacMonths: rateEacMonths,
+        finishDate: rateFinishDate,
+        pendingEotAdjustedPdMonths:
+          hasPendingEot ? revisedDurationMonths + interimEotMonths : null,
+        pendingEotAdjustedFinishDate:
+          hasPendingEot && origDays > 0
+            ? addDaysIso(project.startDate, origDays + Math.max(0, eotDays) + interimEotDays)
+            : null,
+      },
+    };
 
     es = {
       available: true,
       atMonths,
-      esMonths,
+      esMonths: activeBaseline.esMonths,
       pdMonths,
       revisedDurationMonths,
       svtMonths,
@@ -414,31 +782,19 @@ export function evaluateProjectEvm(
       ieacTimeMonths,
       tvacMonths,
       revisedTvacMonths,
-      tspiOriginal,
-      tspiRevised,
+      tspiOriginal: originalBaseline.tspi,
+      tspiRevised: revisedBaseline.tspi,
       originalFinishDate: origDays > 0 ? addDaysIso(project.startDate, origDays) : null,
       revisedFinishDate:
         origDays > 0 && eotDays > 0 ? addDaysIso(project.startDate, origDays + eotDays) : null,
-      forecastFinishDate:
-        ieacTimeMonths !== null && project.startDate
-          ? addDaysIso(project.startDate, ieacTimeMonths * DAYS_PER_MONTH)
-          : null,
+      forecastFinishDate: recommendedFinishDate,
       atLabel,
-      esLabel: `${esLabel} (${formatMonthCoord(esMonths)})`,
+      esLabel: activeBaseline.esLabel,
       isSpiConverging,
+      timeForecast,
     };
   }
 
-  // 5. Recent Monthly Velocity vs Required Monthly Velocity
-  const activePeriodsWithDelta = periodRows
-    .slice(0, activeIdx >= 0 ? activeIdx + 1 : periodRows.length)
-    .filter(r => r.periodEvPct !== null && r.periodEvPct > 0);
-  const recentSlice = activePeriodsWithDelta.slice(-6);
-  const avgRecentMonthlyEarnedPct =
-    recentSlice.length > 0
-      ? recentSlice.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / recentSlice.length
-      : null;
-  const remPct = Math.max(0, 100 - actualPct);
   const remMonthsForVelocity = es.available
     ? Math.max(0, es.revisedDurationMonths - es.atMonths)
     : 0;

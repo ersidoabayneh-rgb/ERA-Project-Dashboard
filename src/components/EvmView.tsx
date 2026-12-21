@@ -25,6 +25,7 @@ import { exportEvmCsv, exportEvmExcel, exportEvmPdf } from '../lib/evmExports';
 import EacScenariosPanel from './EacScenariosPanel';
 import TcpiAnalysisPanel from './TcpiAnalysisPanel';
 import EvmEvaluationPanel from './EvmEvaluationPanel';
+import TimeForecastPanel from './TimeForecastPanel';
 
 interface EvmViewProps {
   project: Project;
@@ -33,7 +34,7 @@ interface EvmViewProps {
   tcpiAlertThreshold?: number;
 }
 
-type EvmTab = 'summary' | 'forecasts' | 'details';
+type EvmTab = 'summary' | 'forecasts' | 'time_forecast' | 'details';
 type DetailsView = 'metrics' | 'audit';
 
 const SCENARIO_SHORT_LABELS: Record<EacScenarioId, string> = {
@@ -237,12 +238,13 @@ export default function EvmView({
           </div>
         </div>
 
-        {/* 3 Clean Tabs */}
+        {/* 4 Clean Tabs */}
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg w-fit max-w-full overflow-x-auto">
           {(
             [
               { id: 'summary', label: 'Summary' },
               { id: 'forecasts', label: 'Forecasts (EAC)' },
+              { id: 'time_forecast', label: 'Time Forecast (EACₜ)' },
               { id: 'details', label: 'Details' },
             ] as const
           ).map(tab => (
@@ -328,10 +330,19 @@ export default function EvmView({
                   {SPI >= 1.0 ? 'On track' : SPI >= 0.9 ? 'Minor lag' : 'Delayed'}
                 </span>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
-                {evaluation.es.available && evaluation.es.spit !== null
-                  ? `SPI(t) ${evaluation.es.spit.toFixed(3)} · ${evaluation.es.svtMonths >= 0 ? '+' : ''}${evaluation.es.svtMonths.toFixed(1)} mo`
-                  : `${Math.round(SPI * 100)}% of planned pace`}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
+                <span>
+                  {evaluation.es.available && evaluation.es.spit !== null
+                    ? `SPI(t) ${evaluation.es.spit.toFixed(3)} · ${evaluation.es.svtMonths >= 0 ? '+' : ''}${evaluation.es.svtMonths.toFixed(1)} mo`
+                    : `${Math.round(SPI * 100)}% of planned pace`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('time_forecast')}
+                  className="font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  EACₜ
+                </button>
               </div>
             </div>
 
@@ -607,7 +618,12 @@ export default function EvmView({
         </div>
       )}
 
-      {/* TAB 3: DETAILS (METRICS TABLE | AUDIT & ACTIONS) */}
+      {/* TAB 3: TIME FORECAST (EAC_t & REMAINING TIME VIA EARNED SCHEDULE) */}
+      {activeTab === 'time_forecast' && (
+        <TimeForecastPanel evm={evm} evaluation={evaluation} />
+      )}
+
+      {/* TAB 4: DETAILS (METRICS TABLE | AUDIT & ACTIONS) */}
       {activeTab === 'details' && (
         <div className="space-y-4">
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg w-fit">
