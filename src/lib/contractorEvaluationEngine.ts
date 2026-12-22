@@ -10,7 +10,7 @@ import {
 import { ProgressKpiCalculationResult, calculateProgressKpiScores } from './kpiProgressCalculator';
 import { EvmMetrics, calculateProjectEvm } from './evmCalculations';
 import { isRfiRecord, deduplicateSubmittals, isSubmittalApproved, isSubmittalRejected } from './submittalHelpers';
-import { getBondEvaluation, isBondNeutralStatus } from './bondUtils';
+import { isBondNeutralStatus, isBondValidOrRecovered } from './bondUtils';
 import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
 import { resolveCurrentMonthKey } from './monthlySync';
 
@@ -1220,26 +1220,25 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     ]
   });
 
-  // 2.3 Cost-Schedule Index (CSI = CPI × SPI) & EAC Forecasting (5.0 pts)
-  const eacHealthPct = evmMetrics.BAC > 0 && evmMetrics.EAC > 0
-    ? (evmMetrics.EAC <= evmMetrics.budgetThreshold ? 100 : clampPct((evmMetrics.budgetThreshold / evmMetrics.EAC) * 100))
-    : 90;
+  // 2.3 Cost-Schedule Index (CSI = CPI × SPI) (5.0 pts)
   const csiHealthPct = computeEvmIndexScorePct(csiValue);
   const evRealizationPct = evmMetrics.PV > 0 ? clampPct(Math.min(100, (evmMetrics.EV / evmMetrics.PV) * 100)) : 0;
-  const evm3ScorePct = clampPct((eacHealthPct * 0.40) + (csiHealthPct * 0.35) + (evRealizationPct * 0.25));
+  const evm3ScorePct = csiHealthPct;
   const vacEtb = evmMetrics.BAC - evmMetrics.EAC;
   const paScenario = evmMetrics.eacScenarios?.find(s => s.id === 'remaining_plus_pa_trend');
   const evm3Sub = buildSubCriterion({
     id: 'G2-3',
-    name: 'Integrated CSI (CPI × SPI) & EAC Forecasting',
+    name: 'Cost-Schedule Index (CSI = CPI × SPI)',
     maxPoints: 5.0,
     scorePct: evm3ScorePct,
-    ruleApplied: 'EAC vs Budget Ceiling (40%), Critical Ratio CSI = CPI × SPI (35%; >=1.00=100%, <1.00 linear to 0 at <=0), and EV/PV Realization (25%).',
-    deductionJustification: evm3ScorePct >= 99.5
-      ? `No deduction: Critical Ratio CSI is ${csiValue.toFixed(3)} (>= 1.000), EV/PV realization ${evRealizationPct.toFixed(1)}%, and EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M within ceiling.`
-      : `Deducted ${round2(5.0 * (1 - evm3ScorePct / 100)).toFixed(2)} pts: CSI (CPI×SPI) = ${csiValue.toFixed(3)}, EV/PV = ${evRealizationPct.toFixed(1)}%, EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M (VAC: ETB ${(vacEtb / 1e6).toFixed(2)}M).`,
+    ruleApplied: 'CSI >= 1.00 = Full marks (100%); CSI < 1.00 = proportional deduction (CSI × 100%) down to 0% at CSI <= 0.00.',
+    deductionJustification: csiValue >= 1.0
+      ? `No deduction: Cost-Schedule Index CSI is ${csiValue.toFixed(3)} (>= 1.000 = 100% full marks; CPI ${evmMetrics.CPI.toFixed(3)} × SPI ${spiValue.toFixed(3)}). Ref — EV/PV: ${evRealizationPct.toFixed(1)}%, EAC: ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M.`
+      : csiValue <= 0
+        ? `Full deduction (-5.00 pts): Cost-Schedule Index CSI is ${csiValue.toFixed(3)} (<= 0.000 = 0% score); EV/PV = ${evRealizationPct.toFixed(1)}%, EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M.`
+        : `Deducted ${round2(5.0 * (1 - evm3ScorePct / 100)).toFixed(2)} pts: CSI (CPI×SPI) is ${csiValue.toFixed(3)} (< 1.000, ${(100 - evm3ScorePct).toFixed(1)}% combined efficiency deficit); EV/PV = ${evRealizationPct.toFixed(1)}%, EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M (VAC: ETB ${(vacEtb / 1e6).toFixed(2)}M).`,
     evidenceMetrics: [
-      { label: 'Critical Ratio (CSI)', value: csiValue.toFixed(3), status: csiValue >= 0.9 ? 'positive' : csiValue >= 0.75 ? 'warning' : 'critical' },
+      { label: 'Critical Ratio (CSI)', value: `${csiValue.toFixed(3)} (${evm3ScorePct.toFixed(1)}%)`, status: csiValue >= 1.0 ? 'positive' : csiValue >= 0.85 ? 'warning' : 'critical' },
       { label: 'EV / PV Realization', value: `${evRealizationPct.toFixed(1)}%`, status: evRealizationPct >= 90 ? 'positive' : 'warning' },
       { label: 'BAC vs EAC (VAC)', value: `ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M / ${(evmMetrics.EAC / 1e6).toFixed(1)}M`, status: evmMetrics.EAC <= evmMetrics.budgetThreshold ? 'positive' : 'critical' },
       ...(paScenario && paForecast?.forecastRemainingPa > 0
@@ -1680,36 +1679,50 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   });
 
   // 6.4 Guarantee & Insurance Validity — KPI Page SC12.3 + Bonds Register (3.0 pts)
-  const bondsList = (project.bonds || []).filter(b => b.status !== 'N/A');
-  const expiredBonds = bondsList.filter(b => !isBondNeutralStatus(b.status) && getBondEvaluation(b).isExpired);
+  const isBondExpiredInAudit = (b: { status?: string | null; expireDate?: string | null }): boolean => {
+    if (isBondNeutralStatus(b.status)) return false;
+    const st = String(b.status || '').trim().toLowerCase();
+    if (st === 'expired') return true;
+    if (b.expireDate) {
+      const exp = new Date(b.expireDate);
+      if (!isNaN(exp.getTime()) && exp < todayRef) return true;
+    }
+    return false;
+  };
+  const bondsList = (project.bonds || []).filter(b => String(b.status || '').trim().toLowerCase() !== 'n/a');
+  const expiredBonds = bondsList.filter(isBondExpiredInAudit);
+  const validOrRecoveredBonds = bondsList.filter(b => isBondValidOrRecovered(b.status) && !isBondExpiredInAudit(b));
+  const nonCompliantBonds = bondsList.filter(b => !isBondValidOrRecovered(b.status) || isBondExpiredInAudit(b));
+  const allGuaranteesValidOrRecovered = bondsList.length > 0 && nonCompliantBonds.length === 0;
+
   const perfBonds = bondsList.filter(b => b.type.toLowerCase().includes('performance'));
   const advBonds = bondsList.filter(b => b.type.toLowerCase().includes('advance') || b.type.toLowerCase().includes('mobil'));
   const insPolicies = bondsList.filter(b => b.category === 'Insurance' || b.type.toLowerCase().includes('insur') || b.type.toLowerCase().includes('car') || b.type.toLowerCase().includes('policy') || b.type.toLowerCase().includes('liability'));
 
-  const requiredPerfVal = origContractVal * 0.10;
-  const validPerfBondSum = perfBonds.filter(b => !getBondEvaluation(b).isExpired).reduce((s, b) => s + (b.amount || 0), 0);
   const expiredPerfCount = expiredBonds.filter(b => perfBonds.includes(b)).length;
+  const expiredAdvCount = expiredBonds.filter(b => advBonds.includes(b)).length;
   const expiredInsCount = expiredBonds.filter(b => insPolicies.includes(b)).length;
-  const otherExpiredCount = Math.max(0, expiredBonds.length - expiredPerfCount - expiredBonds.filter(b => advBonds.includes(b)).length - expiredInsCount);
+  const otherExpiredCount = Math.max(0, expiredBonds.length - expiredPerfCount - expiredAdvCount - expiredInsCount);
 
-  const perfAdequate = perfBonds.length > 0 && expiredPerfCount === 0 && (requiredPerfVal <= 0 || validPerfBondSum <= 0 || validPerfBondSum >= requiredPerfVal * 0.95);
-  const advAdequate = advBonds.length === 0
-    ? unamortizedAdvanceEtb <= 0
-    : advBonds.every(b => isBondNeutralStatus(b.status) || !getBondEvaluation(b).isExpired);
-  const insValidCount = insPolicies.filter(b => isBondNeutralStatus(b.status) || !getBondEvaluation(b).isExpired).length;
+  const perfAdequate = expiredPerfCount === 0;
+  const advAdequate = expiredAdvCount === 0;
+  const insValidCount = insPolicies.filter(b => isBondValidOrRecovered(b.status) && !isBondExpiredInAudit(b)).length;
   const sc123Raw = getSscScore('SC12.3');
 
   let bondsRegScorePct = 100;
-  if (bondsList.length > 0) {
-    if (!perfAdequate) bondsRegScorePct -= 30;
-    if (!advAdequate) bondsRegScorePct -= 25;
+  if (bondsList.length > 0 && !allGuaranteesValidOrRecovered) {
+    if (expiredPerfCount > 0) bondsRegScorePct -= 30;
+    if (expiredAdvCount > 0) bondsRegScorePct -= 25;
     if (expiredInsCount > 0) bondsRegScorePct -= Math.min(30, expiredInsCount * 15);
     if (otherExpiredCount > 0) bondsRegScorePct -= Math.min(20, otherExpiredCount * 10);
+    if (bondsRegScorePct >= 100) {
+      bondsRegScorePct = (validOrRecoveredBonds.length / bondsList.length) * 100;
+    }
   }
   bondsRegScorePct = clampPct(bondsRegScorePct);
 
   const g6_4BondScorePct = bondsList.length > 0
-    ? (sc123Raw >= 0 ? clampPct((bondsRegScorePct * 0.60) + (sc123Raw * 0.40)) : bondsRegScorePct)
+    ? (allGuaranteesValidOrRecovered ? 100 : bondsRegScorePct)
     : Math.max(0, sc123Raw >= 0 ? sc123Raw : g12Score);
   const g6_4BondSub = buildSubCriterion({
     id: 'G6-4',
@@ -1717,13 +1730,15 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
     maxPoints: 3.0,
     scorePct: g6_4BondScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: 'Blends live Bonds & Insurance Register validation (60%: Perf. Bond, Advance Guarantee & CAR/Liability expiry checks) with KPI page SC12.3 (40%).',
-    deductionJustification: expiredBonds.length === 0 && perfAdequate && advAdequate && g6_4BondScorePct >= 99.5
-      ? `No deduction: All ${bondsList.length} securities & insurance policies (${insPolicies.length} insurance) are valid and KPI SC12.3 is compliant.`
-      : `Deducted ${round2(3.0 * (1 - g6_4BondScorePct / 100)).toFixed(2)} pts: ${expiredBonds.length} expired instrument(s); Perf Bond ${perfAdequate ? 'adequate' : 'deficient/expired'}; Adv Guarantee ${advAdequate ? 'valid' : 'deficient'}; Insurance ${insValidCount}/${insPolicies.length} active; SC12.3 KPI ${sc123Raw >= 0 ? sc123Raw.toFixed(0) + '%' : 'N/A'}.`,
+    ruleApplied: 'All guarantees/insurances valid or recovered/returned/amortized = 100% full score. Any expired or non-valid instrument incurs deductions. Falls back to KPI SC12.3 if no bonds are logged.',
+    deductionJustification: allGuaranteesValidOrRecovered || (bondsList.length === 0 && g6_4BondScorePct >= 99.5)
+      ? bondsList.length > 0
+        ? `No deduction: All ${bondsList.length} guarantee(s) & insurance policy(ies) are valid or recovered (100% full score).`
+        : `No deduction: Guarantee & Insurance KPI SC12.3 is fully compliant (${g6_4BondScorePct.toFixed(0)}%).`
+      : `Deducted ${round2(3.0 * (1 - g6_4BondScorePct / 100)).toFixed(2)} pts: ${expiredBonds.length} expired / ${nonCompliantBonds.length} non-compliant instrument(s); Perf Bond ${perfAdequate ? 'valid/recovered' : 'expired'}; Adv Guarantee ${advAdequate ? 'valid/recovered' : 'expired'}; Insurance ${insValidCount}/${insPolicies.length} valid; SC12.3 KPI ${sc123Raw >= 0 ? sc123Raw.toFixed(0) + '%' : 'N/A'}.`,
     evidenceMetrics: [
-      { label: 'Active vs Expired Bonds', value: `${bondsList.length - expiredBonds.length}/${bondsList.length} Valid (${expiredBonds.length} Exp)`, status: expiredBonds.length === 0 ? 'positive' : 'critical' },
-      { label: 'SC12.3 Guarantee KPI', value: sc123Raw >= 0 ? `${sc123Raw.toFixed(1)}%` : 'Auto-tracked', status: sc123Raw >= 85 || sc123Raw < 0 ? 'positive' : 'warning' },
+      { label: 'Valid / Recovered Bonds', value: bondsList.length > 0 ? `${validOrRecoveredBonds.length}/${bondsList.length} Valid/Rec (${expiredBonds.length} Exp)` : 'None logged', status: nonCompliantBonds.length === 0 ? 'positive' : 'critical' },
+      { label: 'SC12.3 Guarantee KPI', value: sc123Raw >= 0 ? `${sc123Raw.toFixed(1)}%` : 'Auto-tracked', status: allGuaranteesValidOrRecovered || sc123Raw >= 85 || sc123Raw < 0 ? 'positive' : 'warning' },
       { label: 'Insurance Policies', value: `${insValidCount}/${insPolicies.length} Active`, status: insValidCount === insPolicies.length ? 'positive' : 'critical' }
     ]
   });
@@ -2036,7 +2051,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       case 'G2-2':
         return `Enforce cost-control measures to improve EVM CPI from ${evmMetrics.CPI.toFixed(3)} toward >= 1.000 and contain cost variance (CV ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M).`;
       case 'G2-3':
-        return `Reconcile Earned Value S-curve baseline and update Estimate at Completion (EAC ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M).`;
+        return `Improve combined Cost-Schedule Index from CSI ${csiValue.toFixed(3)} toward >= 1.000 (CPI ${evmMetrics.CPI.toFixed(3)} × SPI ${spiValue.toFixed(3)}) and review EAC (ETB ${(evmMetrics.EAC / 1e6).toFixed(1)}M vs BAC ETB ${(evmMetrics.BAC / 1e6).toFixed(1)}M).`;
       case 'G3-1':
         return `Mobilize deficient fleet units (${resSummary.equipmentDeficit} shortfall) and reduce idle/breakdown plant ratio (${idleRatioPct.toFixed(0)}%) for ${selectedMonth}.`;
       case 'G3-2':

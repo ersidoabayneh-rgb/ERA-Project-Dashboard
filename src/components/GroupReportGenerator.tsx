@@ -496,19 +496,6 @@ export default function GroupReportGenerator({
   const [isInstitutesModalOpen, setIsInstitutesModalOpen] = useState(false);
   const [institutesModalTab, setInstitutesModalTab] = useState<'institutes' | 'guaranties'>('guaranties');
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
-  const [isAuditPdfModalOpen, setIsAuditPdfModalOpen] = useState(false);
-  const [auditPdfSections, setAuditPdfSections] = useState({
-    kpiSummary: true,
-    methodology: true,
-    summaryMatrix: true,
-    consultantDossier: true,
-    dossierExecutiveSummary: true,
-    dossierMonthlyPlan: true,
-    dossierLinearLayers: true,
-    dossierCriteriaBreakdown: true,
-    dossierActionPlan: true,
-    signatureBlock: true
-  });
 
   useEffect(() => {
     if (!isAuthorizedAuditAdmin && auditPerspective !== 'contractor') {
@@ -4777,8 +4764,17 @@ export default function GroupReportGenerator({
   };
 
   // Export beautiful Project Compliance & Performance Audit Report (PDF)
-  const handleExportAuditPDF = (sectionsOverride?: typeof auditPdfSections) => {
-    const pdfSections = sectionsOverride || auditPdfSections;
+  const handleExportAuditPDF = () => {
+    const pdfSections = {
+      kpiSummary: true,
+      methodology: true,
+      summaryMatrix: true,
+      consultantDossier: true,
+      dossierExecutiveSummary: true,
+      dossierMonthlyPlan: true,
+      dossierLinearLayers: true,
+      signatureBlock: true
+    };
     const doc = new jsPDF('l', 'pt', 'a4'); // Landscape A4 (841.89 pt x 595.28 pt)
     
     // Redirect helvetica to times for Times New Roman font support
@@ -4791,7 +4787,7 @@ export default function GroupReportGenerator({
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
     const isConsultantAudit = groupType === 'consultant' || auditPerspective === 'consultant';
-    const hasPartIContent = Boolean(pdfSections.kpiSummary || pdfSections.methodology || pdfSections.summaryMatrix);
+    const hasPartIContent = Boolean(pdfSections.kpiSummary || (isConsultantAudit && pdfSections.methodology) || pdfSections.summaryMatrix);
     
     let curY = 110;
     let pageCount = 1;
@@ -5030,9 +5026,9 @@ export default function GroupReportGenerator({
     curY = cardY + cardHeight + 20;
     }
 
-    // Render Compliance Rating Weightage Explanation Box
-    if (pdfSections.methodology) {
-    const methBoxH = isConsultantAudit ? 32 : 36;
+    // Render Compliance Rating Weightage Explanation Box (Supervision Consultant only)
+    if (pdfSections.methodology && isConsultantAudit) {
+    const methBoxH = 32;
     doc.setFillColor(248, 250, 252);
     doc.rect(40, curY, pageWidth - 80, methBoxH, 'F');
     doc.setDrawColor(203, 213, 225);
@@ -5042,37 +5038,21 @@ export default function GroupReportGenerator({
     doc.setFontSize(7.5);
     doc.setTextColor(30, 41, 59);
     doc.text(
-      isConsultantAudit 
-        ? "SUPERVISION CONSULTANT COMPLIANCE & PERFORMANCE AUDIT SCORING WEIGHTS & PENALTY METHODOLOGY"
-        : "COMPLIANCE RATING WEIGHT DISTRIBUTION & BREACH PENALTY METHODOLOGY", 
-      48, 
+      "SUPERVISION CONSULTANT COMPLIANCE & PERFORMANCE AUDIT SCORING WEIGHTS & PENALTY METHODOLOGY",
+      48,
       curY + 10
     );
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.3);
     doc.setTextColor(71, 85, 105);
-    if (isConsultantAudit) {
-      const nc = normalizeConsultantScoringWeights(consultantWeights);
-      doc.text(
-        `• SLA (${nc.sla}%) • Staff (${nc.staff}%) • IPC (${nc.ipc}%) • Claims (${nc.claims}%) • Quality/WIR (${nc.quality}%) • Cost Overrun (${nc.costOverrun}%) • Time Overrun (${nc.timeOverrun}%) • Elapsed Time (${nc.elapsedTime}%) • FIDIC (${nc.fidicCompliance}%)`, 48, curY + 18
-      );
-      doc.text(
-        "• Cost: <5%=100%, 5-10%=75%, 10-15%=50%, >15%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89%) C(60-74%) D(50-59%) Failed(<50%)", 48, curY + 25.5
-      );
-    } else {
-      const nw = normalizeContractorScoringWeights(contractorWeights);
-      const g3s = normalizeContractorGroup3SubWeights(nw.group3SubWeights);
-      doc.text(
-        `• G1 Linear Progress (${nw.scheduleProgress}%) • G2 EVM: CPI/SPI (${nw.evmPerformance}%) • G3 Resource Mob. (${nw.resourceRisk}%) • G4 QA/QC KPI (${nw.qaQc}%) • G5 Perf. Overrun (${nw.costTimeCompliance}%: Time ${g3s.timeOverrun}% / Cost ${g3s.costOverrun}% / Elapsed ${g3s.elapsedTime}%) • G6 KPIs (${nw.kpisGovernance}%)`, 48, curY + 17.5
-      );
-      doc.text(
-        "• Scoring Rules: EVM >=1.00=100% (<1.00 proportional down to 0% at <=0.00) | Cost Overrun: <5%=100%, 5-10%=75%, 10-15%=50%, >15%=0% | Time Overrun: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0% to 100%→100% linear", 48, curY + 24.5
-      );
-      doc.text(
-        "• Breaches (expired bonds/insurance, critical/overdue NCRs, idle fleet, overrun breaches) are explicitly deducted per criterion.   • Grade Scale: A(>=90%) | B(75-89%) | C(60-74%) | D(45-59%) | F(<45%)", 48, curY + 31.5
-      );
-    }
+    const nc = normalizeConsultantScoringWeights(consultantWeights);
+    doc.text(
+      `• SLA (${nc.sla}%) • Staff (${nc.staff}%) • IPC (${nc.ipc}%) • Claims (${nc.claims}%) • Quality/WIR (${nc.quality}%) • Cost Overrun (${nc.costOverrun}%) • Time Overrun (${nc.timeOverrun}%) • Elapsed Time (${nc.elapsedTime}%) • FIDIC (${nc.fidicCompliance}%)`, 48, curY + 18
+    );
+    doc.text(
+      "• Cost: <5%=100%, 5-10%=75%, 10-15%=50%, >15%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89%) C(60-74%) D(50-59%) Failed(<50%)", 48, curY + 25.5
+    );
 
     curY += methBoxH + 10;
     }
@@ -5383,7 +5363,7 @@ export default function GroupReportGenerator({
       const g2Lines = [
         ...doc.splitTextToSize(`CPI: ${audit.CPI.toFixed(3)} (${audit.CPI >= 1.0 ? 'OK' : 'Over'})`, g2W),
         ...doc.splitTextToSize(`SPI: ${audit.SPI.toFixed(3)} (${audit.SPI >= 1.0 ? 'OK' : 'Lag'})`, g2W),
-        ...doc.splitTextToSize(`CSI: ${csiVal.toFixed(3)}`, g2W)
+        ...doc.splitTextToSize(`CSI: ${csiVal.toFixed(3)} (${csiVal >= 1.0 ? 'OK' : `${Math.min(100, csiVal * 100).toFixed(0)}%`})`, g2W)
       ];
       const g2ScoreStr = g2 ? `Score: ${g2.earnedPoints.toFixed(2)}/${g2.maxWeight.toFixed(0)} (${g2.scorePct.toFixed(1)}%)` : 'Score: N/A';
 
@@ -5883,9 +5863,7 @@ export default function GroupReportGenerator({
       const includeAnyContractorDossier =
         pdfSections.dossierExecutiveSummary ||
         pdfSections.dossierMonthlyPlan ||
-        pdfSections.dossierLinearLayers ||
-        pdfSections.dossierCriteriaBreakdown ||
-        pdfSections.dossierActionPlan;
+        pdfSections.dossierLinearLayers;
 
       if (includeAnyContractorDossier) {
       let wrotePartIIPage = false;
@@ -5909,7 +5887,7 @@ export default function GroupReportGenerator({
         doc.setFontSize(9.5);
         doc.setTextColor(255, 255, 255);
         doc.text(
-          `CONTRACTOR EVALUATION DOSSIER (${spec.groups.length}-GROUP SPECIALIST AUDIT) — ${p.name.toUpperCase()} (${spec.selectedMonth})`,
+          `${p.name.toUpperCase()} (${spec.selectedMonth})`,
           48,
           curY + 15
         );
@@ -6168,205 +6146,6 @@ export default function GroupReportGenerator({
           curY + 11
         );
         curY += totLayerH + 10;
-        }
-
-        // 2. Group Breakdown & Specific Criteria Weightage Score Table
-        if (pdfSections.dossierCriteriaBreakdown) {
-        const gColW = { group: 175, maxW: 56, earned: 66, deduct: 52, pct: 46, justification: 366.89 };
-        const gColX = {
-          group: 40,
-          maxW: 40 + gColW.group,
-          earned: 40 + gColW.group + gColW.maxW,
-          deduct: 40 + gColW.group + gColW.maxW + gColW.earned,
-          pct: 40 + gColW.group + gColW.maxW + gColW.earned + gColW.deduct,
-          justification: 40 + gColW.group + gColW.maxW + gColW.earned + gColW.deduct + gColW.pct
-        };
-
-        const drawSpecHdr = (y: number) => {
-          doc.setFillColor(30, 41, 59);
-          doc.rect(40, y, pageWidth - 80, 18, 'F');
-          doc.setFont('times', 'bold');
-          doc.setFontSize(7.2);
-          doc.setTextColor(255, 255, 255);
-          doc.text('GROUP & SPECIFIC CRITERION', gColX.group + 4, y + 12);
-          doc.text('WEIGHT / MAX', gColX.maxW + 3, y + 12);
-          doc.text('WT SCORE GIVEN', gColX.earned + 3, y + 12);
-          doc.text('DEDUCTED', gColX.deduct + 4, y + 12);
-          doc.text('SCORE %', gColX.pct + 4, y + 12);
-          doc.text('ITEMIZED DEDUCTIONS & SUPPORTING EVIDENCE / METRICS', gColX.justification + 4, y + 12);
-          return 18;
-        };
-
-        if (curY + 46 > pageHeight - 55) {
-          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
-        }
-        curY += drawSpecHdr(curY);
-
-        const totalPossibleWeight = spec.finalScore.totalMaxWeight || 100;
-
-        spec.groups.forEach((grp) => {
-          // 2A. Group Subtotal / Header Row
-          doc.setFont('times', 'bold');
-          doc.setFontSize(8);
-          const grpTitleLines = doc.splitTextToSize(`GROUP ${grp.groupNumber}: ${grp.name.toUpperCase()}`, gColW.group - 8);
-          doc.setFont('times', 'normal');
-          doc.setFontSize(7.5);
-          const grpJustLines = doc.splitTextToSize(`Group Summary: ${grp.summaryFinding}`, gColW.justification - 8);
-          const grpRowH = Math.max(grpTitleLines.length * 9.5 + 8, grpJustLines.length * 9 + 8, 20);
-
-          if (curY + grpRowH > pageHeight - 55) {
-            doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
-            curY += drawSpecHdr(curY);
-          }
-
-          doc.setFillColor(226, 232, 240); // slate-200 group subtotal strip
-          doc.rect(40, curY, pageWidth - 80, grpRowH, 'F');
-          doc.setDrawColor(148, 163, 184);
-          doc.rect(40, curY, pageWidth - 80, grpRowH, 'S');
-          doc.line(gColX.maxW, curY, gColX.maxW, curY + grpRowH);
-          doc.line(gColX.earned, curY, gColX.earned, curY + grpRowH);
-          doc.line(gColX.deduct, curY, gColX.deduct, curY + grpRowH);
-          doc.line(gColX.pct, curY, gColX.pct, curY + grpRowH);
-          doc.line(gColX.justification, curY, gColX.justification, curY + grpRowH);
-
-          doc.setFont('times', 'bold');
-          doc.setFontSize(7.8);
-          doc.setTextColor(15, 23, 42);
-          let gy = curY + 10;
-          grpTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 4, gy); gy += 9.5; });
-
-          doc.text(`${grp.maxWeight.toFixed(1)}% (${grp.maxWeight.toFixed(1)}p)`, gColX.maxW + 3, curY + 11);
-          doc.setTextColor(30, 58, 138);
-          doc.text(`${grp.earnedPoints.toFixed(2)} / ${grp.maxWeight.toFixed(2)}`, gColX.earned + 3, curY + 11);
-          doc.setTextColor(185, 28, 28);
-          doc.text(`-${grp.deductionPoints.toFixed(2)}`, gColX.deduct + 4, curY + 11);
-          doc.setTextColor(15, 23, 42);
-          doc.text(`${grp.scorePct.toFixed(1)}%`, gColX.pct + 4, curY + 11);
-
-          doc.setFont('times', 'bold');
-          doc.setFontSize(7.3);
-          doc.setTextColor(30, 41, 59);
-          let gjy = curY + 10;
-          grpJustLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, gjy); gjy += 9; });
-
-          curY += grpRowH;
-
-          // 2B. Specific Sub-Criterion Rows with Explicit Weightage Score, Rule & Breach Highlight
-          grp.subCriteria.forEach((sc, scIdx) => {
-            const isBreach = sc.scorePct === 0 || sc.deductionJustification.includes('BREACH') || (sc.id === 'G6-4' && sc.deductionPoints > 0 && audit.expiredBondsCount > 0);
-            doc.setFont('times', 'bold');
-            doc.setFontSize(7.5);
-            const scTitleLines = doc.splitTextToSize(`${sc.id}: ${sc.name}${isBreach ? ' [BREACH]' : ''}`, gColW.group - 12);
-            const evidenceStr = (sc.evidenceMetrics || [])
-              .slice(0, 4)
-              .map(em => `${em.label}: ${em.value}`)
-              .join(' | ');
-            const ruleLine = sc.ruleApplied ? `Rule: ${sc.ruleApplied} — ` : '';
-            const scDescText = evidenceStr
-              ? `${ruleLine}${sc.deductionJustification} [Metrics: ${evidenceStr}]`
-              : `${ruleLine}${sc.deductionJustification}`;
-            doc.setFont('times', 'normal');
-            doc.setFontSize(7.0);
-            const scJustLines = doc.splitTextToSize(scDescText, gColW.justification - 8);
-            const scRowH = Math.max(scTitleLines.length * 9 + 8, scJustLines.length * 8.2 + 8, 22);
-
-            if (curY + scRowH > pageHeight - 55) {
-              doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
-              curY += drawSpecHdr(curY);
-            }
-
-            if (isBreach) {
-              doc.setFillColor(254, 242, 242);
-            } else {
-              doc.setFillColor(scIdx % 2 === 0 ? 255 : 248, scIdx % 2 === 0 ? 255 : 250, scIdx % 2 === 0 ? 255 : 252);
-            }
-            doc.rect(40, curY, pageWidth - 80, scRowH, 'F');
-            doc.setDrawColor(isBreach ? 252 : 203, isBreach ? 165 : 213, isBreach ? 165 : 225);
-            doc.rect(40, curY, pageWidth - 80, scRowH, 'S');
-            doc.line(gColX.maxW, curY, gColX.maxW, curY + scRowH);
-            doc.line(gColX.earned, curY, gColX.earned, curY + scRowH);
-            doc.line(gColX.deduct, curY, gColX.deduct, curY + scRowH);
-            doc.line(gColX.pct, curY, gColX.pct, curY + scRowH);
-            doc.line(gColX.justification, curY, gColX.justification, curY + scRowH);
-
-            doc.setFont('times', isBreach ? 'bold' : 'normal');
-            doc.setFontSize(7.3);
-            doc.setTextColor(isBreach ? 153 : 30, isBreach ? 27 : 41, isBreach ? 27 : 59);
-            let sy = curY + 10;
-            scTitleLines.forEach((l: string) => { doc.text(l, gColX.group + 8, sy); sy += 9; });
-
-            const scWeightPct = totalPossibleWeight > 0 ? (sc.maxPoints / totalPossibleWeight) * 100 : 0;
-            doc.setFont('times', 'normal');
-            doc.setFontSize(7.3);
-            doc.setTextColor(71, 85, 105);
-            doc.text(`${scWeightPct.toFixed(1)}% (${sc.maxPoints.toFixed(2)})`, gColX.maxW + 3, curY + 10);
-
-            doc.setFont('times', 'bold');
-            doc.setTextColor(15, 23, 42);
-            doc.text(`${sc.earnedPoints.toFixed(2)} / ${sc.maxPoints.toFixed(2)}`, gColX.earned + 3, curY + 10);
-
-            doc.setFont('times', 'normal');
-            doc.setTextColor(sc.deductionPoints > 0 ? 185 : 22, sc.deductionPoints > 0 ? 28 : 163, sc.deductionPoints > 0 ? 28 : 74);
-            doc.text(`-${sc.deductionPoints.toFixed(2)}`, gColX.deduct + 4, curY + 10);
-
-            doc.setFont('times', 'bold');
-            if (sc.scorePct >= 85) doc.setTextColor(22, 163, 74);
-            else if (sc.scorePct >= 65) doc.setTextColor(217, 119, 6);
-            else doc.setTextColor(185, 28, 28);
-            doc.text(`${sc.scorePct.toFixed(1)}%`, gColX.pct + 4, curY + 10);
-
-            doc.setFont('times', 'normal');
-            doc.setFontSize(6.9);
-            doc.setTextColor(51, 65, 85);
-            let sjy = curY + 9.5;
-            scJustLines.forEach((l: string) => { doc.text(l, gColX.justification + 4, sjy); sjy += 8.2; });
-
-            curY += scRowH;
-          });
-        });
-
-        // Grand Total Row on Criteria Table
-        const grandRowH = 20;
-        if (curY + grandRowH > pageHeight - 55) {
-          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
-        }
-        doc.setFillColor(30, 41, 59);
-        doc.rect(40, curY, pageWidth - 80, grandRowH, 'F');
-        doc.setFont('times', 'bold');
-        doc.setFontSize(7.8);
-        doc.setTextColor(255, 255, 255);
-        doc.text(`TOTAL WEIGHTED COMPLIANCE (${spec.groups.length} GROUPS)`, gColX.group + 4, curY + 13);
-        doc.text(`100% (${spec.finalScore.totalMaxWeight.toFixed(0)})`, gColX.maxW + 3, curY + 13);
-        doc.text(`${spec.finalScore.totalEarnedPoints.toFixed(2)} / ${spec.finalScore.totalMaxWeight.toFixed(0)}`, gColX.earned + 3, curY + 13);
-        doc.text(`-${spec.finalScore.totalDeductions.toFixed(2)}`, gColX.deduct + 4, curY + 13);
-        doc.text(`${spec.finalScore.compositeScorePct.toFixed(1)}%`, gColX.pct + 4, curY + 13);
-        doc.text(
-          `${spec.finalScore.classification}  |  Scale ${spec.finalScore.scaleValue.toFixed(2)} / 5.00`,
-          gColX.justification + 4,
-          curY + 13
-        );
-        curY += grandRowH + 4;
-        }
-
-        // 3. Action Plan & 4. Final Weighted Score Footer Box
-        if (pdfSections.dossierActionPlan) {
-        const actSummary = spec.actionPlan.slice(0, 4).map(a => `[${a.priority} • Due ${a.deadline}] ${a.area}: ${a.requiredAction}`).join(' | ');
-        const finalText = `FINAL WEIGHTED SCORE: ${spec.finalScore.totalEarnedPoints.toFixed(2)} / ${spec.finalScore.totalMaxWeight.toFixed(0)} pts (${spec.finalScore.compositeScorePct.toFixed(1)}%) — ${spec.finalScore.classification} (Scale ${spec.finalScore.scaleValue.toFixed(2)}/5.00, Deductions: -${spec.finalScore.totalDeductions.toFixed(2)} pts) | ACTION PLAN: ${actSummary}`;
-        doc.setFont('times', 'bold');
-        doc.setFontSize(7.5);
-        const finalLines = doc.splitTextToSize(finalText, pageWidth - 96);
-        const finalH = finalLines.length * 9.5 + 10;
-        if (curY + finalH > pageHeight - 55) {
-          doc.addPage(); pageCount++; curY = 60; drawHeaderFooter();
-        }
-        doc.setFillColor(238, 242, 255);
-        doc.rect(40, curY + 4, pageWidth - 80, finalH, 'F');
-        doc.setDrawColor(165, 180, 252);
-        doc.rect(40, curY + 4, pageWidth - 80, finalH, 'S');
-        doc.setTextColor(30, 27, 75);
-        let fy = curY + 15;
-        finalLines.forEach((l: string) => { doc.text(l, 48, fy); fy += 9.5; });
-        curY += finalH + 14;
         }
       });
       }
@@ -11857,7 +11636,7 @@ export default function GroupReportGenerator({
               <>
                 {isAuthorizedAuditAdmin && (
                   <button
-                    onClick={() => setIsAuditPdfModalOpen(true)}
+                    onClick={handleExportAuditPDF}
                     id="btn-export-audit-pdf"
                     disabled={processedProjects.length === 0}
                     className="w-full flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white py-2 rounded-lg text-xs font-extrabold shadow-2xs transition cursor-pointer"
@@ -16201,148 +15980,6 @@ export default function GroupReportGenerator({
           </div>
         </div>
       )}
-
-      {/* Compliance Audit PDF Section Selector Modal */}
-      {isAuditPdfModalOpen && (() => {
-        const isConsultantMode = groupType === 'consultant' || auditPerspective === 'consultant';
-        const sectionOptions: Array<{
-          key: keyof typeof auditPdfSections;
-          title: string;
-          desc: string;
-        }> = isConsultantMode
-          ? [
-              { key: 'kpiSummary', title: 'KPI Summary Cards', desc: 'Supervised contracts, avg score, SLA rate, and staff mobilization.' },
-              { key: 'methodology', title: 'Scoring Weights & Rating Scale', desc: '50% SLA / 50% technical audit methodology and A–F grading scale.' },
-              { key: 'summaryMatrix', title: 'Consultant Summary Matrix Table', desc: 'Side-by-side overview table of all evaluated consultants.' },
-              { key: 'consultantDossier', title: 'Part II: Evaluation Criteria Matrix', desc: 'Detailed 5-dimension audit, FIDIC clauses, and directives per project.' },
-              { key: 'signatureBlock', title: 'Review & Signature Block', desc: 'Official sign-off lines at the end of the report.' }
-            ]
-          : [
-              { key: 'kpiSummary', title: 'KPI Summary Cards', desc: 'Audited projects, avg score, schedule slippage, and guarantee/risk counts.' },
-              { key: 'methodology', title: 'Scoring Weights & Rating Scale', desc: '6-group weight distribution and A–F performance scale.' },
-              { key: 'summaryMatrix', title: 'Contractor Summary Matrix Table', desc: 'Part I overview table comparing all audited projects.' },
-              { key: 'dossierExecutiveSummary', title: 'Dossier: Executive Summary', desc: 'Overall rating, narrative, highlights, and red flags per project.' },
-              { key: 'dossierMonthlyPlan', title: 'Dossier: Monthly Physical Plan vs. Actual', desc: 'Contractor monthly plan accomplishment and weighted score box.' },
-              { key: 'dossierLinearLayers', title: 'Dossier: Specific Pavement Layers (km)', desc: 'Layer-by-layer linear execution vs. planned kilometres.' },
-              { key: 'dossierCriteriaBreakdown', title: 'Dossier: 6-Group Criteria & Deductions', desc: 'Itemized sub-criteria weights, deductions, and supporting metrics.' },
-              { key: 'dossierActionPlan', title: 'Dossier: Final Score & Action Plan', desc: 'Final weighted classification box with prioritized corrective actions.' },
-              { key: 'signatureBlock', title: 'Review & Signature Block', desc: 'Official sign-off lines at the end of the report.' }
-            ];
-
-        const selectedCount = sectionOptions.filter(opt => auditPdfSections[opt.key]).length;
-        const setAllVisible = (checked: boolean) => {
-          setAuditPdfSections(prev => {
-            const next = { ...prev };
-            sectionOptions.forEach(opt => { next[opt.key] = checked; });
-            return next;
-          });
-        };
-
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
-              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50">
-                <div>
-                  <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                    <Download className="w-4 h-4 text-red-600" />
-                    Select Compliance Audit PDF Sections
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Choose which sections to include in the {isConsultantMode ? 'Consultant' : 'Contractor'} audit PDF.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsAuditPdfModalOpen(false)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:hover:text-white dark:hover:bg-slate-700 transition cursor-pointer"
-                  aria-label="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="px-5 py-3 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 text-[11px]">
-                <span className="font-bold text-slate-600 dark:text-slate-300">
-                  {selectedCount} of {sectionOptions.length} sections selected
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAllVisible(true)}
-                    className="font-bold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 cursor-pointer"
-                  >
-                    Select All
-                  </button>
-                  <span className="text-slate-300 dark:text-slate-600">|</span>
-                  <button
-                    type="button"
-                    onClick={() => setAllVisible(false)}
-                    className="font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    Clear All
-                  </button>
-                </div>
-              </div>
-
-              <div className="px-5 py-3 max-h-[55vh] overflow-y-auto space-y-2">
-                {sectionOptions.map(opt => {
-                  const checked = auditPdfSections[opt.key];
-                  return (
-                    <label
-                      key={opt.key}
-                      className={`flex items-start gap-3 p-2.5 rounded-xl border cursor-pointer transition ${
-                        checked
-                          ? 'bg-red-50/40 dark:bg-red-950/20 border-red-200 dark:border-red-900/60'
-                          : 'bg-slate-50/50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setAuditPdfSections(prev => ({ ...prev, [opt.key]: !prev[opt.key] }))
-                        }
-                        className="mt-0.5 w-4 h-4 rounded accent-red-600 cursor-pointer shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                          {opt.title}
-                        </div>
-                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
-                          {opt.desc}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAuditPdfModalOpen(false)}
-                  className="px-3.5 py-2 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={selectedCount === 0}
-                  onClick={() => {
-                    const chosen = { ...auditPdfSections };
-                    setIsAuditPdfModalOpen(false);
-                    handleExportAuditPDF(chosen);
-                  }}
-                  className="px-4 py-2 rounded-lg text-xs font-extrabold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download Audit PDF
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
     </motion.div>
   );
 }
