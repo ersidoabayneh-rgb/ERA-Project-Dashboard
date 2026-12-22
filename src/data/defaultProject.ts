@@ -15,9 +15,41 @@ import {
 } from '../types';
 import { parseLocalDate, getRevisedCompletionDate } from '../lib/dateUtils';
 import { calculateProjectEvm } from '../lib/evmCalculations';
-import { getProjectConsultantEvaluation } from './consultantEvaluationMatrix';
+import { getProjectConsultantEvaluation, evaluateQualitativeGrade, DEFAULT_GRADE_THRESHOLDS } from './consultantEvaluationMatrix';
 import { calculateProgressKpiScores } from '../lib/kpiProgressCalculator';
 import { isRfiRecord, deduplicateSubmittals, isSubmittalApproved, isSubmittalRejected } from '../lib/submittalHelpers';
+
+export function getContractorEvalGradeFromScore(scorePct: number): 'A' | 'B' | 'C' | 'D' | 'F' {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(scorePct) ? scorePct : 0));
+  if (clamped >= 90) return 'A';
+  if (clamped >= 75) return 'B';
+  if (clamped >= 60) return 'C';
+  if (clamped >= 45) return 'D';
+  return 'F';
+}
+
+export function getContractorEvalStandingFromScore(scorePct: number): string {
+  const g = getContractorEvalGradeFromScore(scorePct);
+  if (g === 'A') return 'Excellent — Exceeds Contractual Requirements';
+  if (g === 'B') return 'Good — Consistently Meets Contractual Standards';
+  if (g === 'C') return 'Satisfactory — Meets Minimum Requirements';
+  if (g === 'D') return 'Marginal — Recurring Deficiencies / Lag';
+  return 'Unsatisfactory — Major Contractual / Schedule Deficit';
+}
+
+export function getConsultantEvalGradeFromScore(
+  scorePct: number,
+  customThresholds = DEFAULT_GRADE_THRESHOLDS
+): { grade: string; standing: string } {
+  const matched = evaluateQualitativeGrade(
+    Math.max(0, Math.min(100, Number.isFinite(scorePct) ? scorePct : 0)),
+    customThresholds && customThresholds.length > 0 ? customThresholds : DEFAULT_GRADE_THRESHOLDS
+  );
+  return {
+    grade: matched.grade.replace('Grade ', '').trim(),
+    standing: matched.standing
+  };
+}
 
 export const MILLION = 1_000_000;
 
@@ -2102,8 +2134,15 @@ export function resolveConsultantForPeriod(project: Project, periodStr?: string)
     }
   }
 
-  // Active consultant - retrieve exact values from Consultant SLA Response Performance & Weighted Evaluation Matrix
+  // Active consultant - check saved monthly evaluation for this month first, then fall back to live evaluation matrix
+  const savedMonthlyEval = normPeriod ? project.supervisionConsultant?.monthlyEvaluations?.[normPeriod] : undefined;
   const activeEval = getProjectConsultantEvaluation(project);
+  const consThresholds = project.supervisionConsultant?.customGradeThresholds || DEFAULT_GRADE_THRESHOLDS;
+  const evalScore = typeof savedMonthlyEval?.overallScore === 'number'
+    ? savedMonthlyEval.overallScore
+    : (activeEval.compositeScore ?? activeEval.overallScore ?? 84.0);
+  const matchedConsGrade = getConsultantEvalGradeFromScore(evalScore, consThresholds);
+
   return {
     isHistorical: false,
     isBeforeAssignmentDate: isBeforeActive,
@@ -2112,11 +2151,11 @@ export function resolveConsultantForPeriod(project: Project, periodStr?: string)
     residentEngineer: activeEval.residentEngineer || activeRE,
     assignmentDate: activeCommencementDate,
     handoverDate: undefined,
-    officialGrade: (activeEval.officialGrade || 'B') as 'A' | 'B' | 'C' | 'D' | 'F',
-    overallScore: activeEval.compositeScore ?? activeEval.overallScore ?? 84.0,
-    slaScore: activeEval.slaTurnaroundScore ?? 88.0,
-    fiveDimScore: activeEval.fiveDimScore ?? 82.0,
-    standing: activeEval.officialStanding || 'Satisfactory / Standard Standing'
+    officialGrade: (matchedConsGrade.grade || activeEval.officialGrade || 'B') as 'A' | 'B' | 'C' | 'D' | 'F',
+    overallScore: evalScore,
+    slaScore: typeof savedMonthlyEval?.slaTurnaroundScore === 'number' ? savedMonthlyEval.slaTurnaroundScore : (activeEval.slaTurnaroundScore ?? 88.0),
+    fiveDimScore: typeof savedMonthlyEval?.fiveDimScore === 'number' ? savedMonthlyEval.fiveDimScore : (activeEval.fiveDimScore ?? 82.0),
+    standing: savedMonthlyEval?.officialStanding || savedMonthlyEval?.standing || matchedConsGrade.standing || activeEval.officialStanding || 'Satisfactory / Standard Standing'
   };
 }
 
@@ -2202,6 +2241,10 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
         ? consInfo.standing
         : (r.consultantStanding || consInfo.standing);
 
+      const consThresholds = project.supervisionConsultant?.customGradeThresholds || DEFAULT_GRADE_THRESHOLDS;
+      const normalizedContractorGrade = getContractorEvalGradeFromScore(contractorScore);
+      const normalizedConsultantMeta = getConsultantEvalGradeFromScore(consultantOverallScore, consThresholds);
+
       return {
         ...r,
         month: exactMonth,
@@ -2223,13 +2266,13 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
         contractorVariance,
         contractorSpi,
         contractorScore,
-        contractorGrade: r.contractorGrade || (contractorScore >= 90 ? 'A' : contractorScore >= 80 ? 'B' : contractorScore >= 65 ? 'C' : 'D'),
-        contractorStanding: isCurr ? 'Open / Provisional (Pending Month-End Finalization)' : (r.contractorStanding || (contractorScore >= 80 ? 'Satisfactory / Standard Standing' : 'Caution / Needs Improvement')),
+        contractorGrade: normalizedContractorGrade,
+        contractorStanding: isCurr ? 'Open / Provisional (Pending Month-End Finalization)' : getContractorEvalStandingFromScore(contractorScore),
         consultantSlaTurnaroundScore,
         consultantFiveDimScore,
         consultantOverallScore,
-        consultantGrade,
-        consultantStanding,
+        consultantGrade: shouldUseLiveMatrix ? consInfo.officialGrade : normalizedConsultantMeta.grade,
+        consultantStanding: shouldUseLiveMatrix ? consInfo.standing : normalizedConsultantMeta.standing,
         consultantOnTimeRate: typeof r.consultantOnTimeRate === 'number' ? r.consultantOnTimeRate : consultantSlaTurnaroundScore,
         consultantAvgRfiDays: typeof r.consultantAvgRfiDays === 'number' ? r.consultantAvgRfiDays : 5.5,
         notes: r.notes || `Specific project audit cycle: ${project.name} (${project.id})`
@@ -2262,9 +2305,9 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
         else if (spi >= 0.75) score = 72;
         else score = Math.max(40, Number((60 - (0.75 - spi) * 40).toFixed(1)));
 
-        const grade: 'A' | 'B' | 'C' | 'D' | 'F' = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 65 ? 'C' : score >= 50 ? 'D' : 'F';
+        const grade: 'A' | 'B' | 'C' | 'D' | 'F' = getContractorEvalGradeFromScore(score);
         const isCurr = isCurrentMonth(h.monthLabel);
-        const standing = isCurr ? 'Open / Provisional (Pending Month-End Finalization)' : (score >= 90 ? 'Superior / Accelerated Progress' : score >= 80 ? 'Satisfactory / Standard Execution' : score >= 65 ? 'Caution / Tolerable Lag' : 'Critical Delay / Underperforming');
+        const standing = isCurr ? 'Open / Provisional (Pending Month-End Finalization)' : getContractorEvalStandingFromScore(score);
 
         return {
           id: `mgrad_${project.id}_${h.id || (h.monthLabel || 'm').replace(/[^a-zA-Z0-9]/g, '_')}`,
@@ -2344,9 +2387,9 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
       else if (spi >= 0.75) score = 72;
       else score = Math.max(40, Number((60 - (0.75 - spi) * 40).toFixed(1)));
 
-      const grade: 'A' | 'B' | 'C' | 'D' | 'F' = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 65 ? 'C' : score >= 50 ? 'D' : 'F';
+      const grade: 'A' | 'B' | 'C' | 'D' | 'F' = getContractorEvalGradeFromScore(score);
       const isCurr = isCurrentMonth(m.month);
-      const standing = isCurr ? 'Open / Provisional (Pending Month-End Finalization)' : (score >= 90 ? 'Superior / Accelerated Progress' : score >= 80 ? 'Satisfactory / Standard Execution' : score >= 65 ? 'Caution / Tolerable Lag' : 'Critical Delay / Underperforming');
+      const standing = isCurr ? 'Open / Provisional (Pending Month-End Finalization)' : getContractorEvalStandingFromScore(score);
 
       generated.push({
         id: `mgrad_${project.id}_${(m.month || 'm').replace(/[^a-zA-Z0-9]/g, '_')}`,
@@ -2417,7 +2460,7 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
     const variance = Number((actualMonthly - planMonthly).toFixed(2));
     const spi = planMonthly > 0 ? Number((actualMonthly / planMonthly).toFixed(2)) : 1.0;
     const score = spi >= 1.0 ? 88.0 : Math.max(50, Number((80 - (1 - spi) * 40).toFixed(1)));
-    const grade: 'A' | 'B' | 'C' | 'D' | 'F' = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 65 ? 'C' : 'D';
+    const grade: 'A' | 'B' | 'C' | 'D' | 'F' = getContractorEvalGradeFromScore(score);
 
     return {
       id: `mgrad_${project.id}_${month.replace('-', '_')}`,
@@ -2435,7 +2478,7 @@ export function resolveProjectMonthlyGrading(project: Project): MonthlyGradingRe
       contractorSpi: spi,
       contractorScore: score,
       contractorGrade: grade,
-      contractorStanding: score >= 80 ? 'Satisfactory / Standard Standing' : 'Caution / Needs Improvement',
+      contractorStanding: getContractorEvalStandingFromScore(score),
       contractorRemarks: `Monthly progress audit logged for ${project.name}.`,
       consultantName: consInfo.firmName,
       residentEngineer: consInfo.residentEngineer,
@@ -2944,8 +2987,8 @@ export function getSixMonthCumulativeGrading(records: MonthlyGradingRecord[]): S
 
     const sumContractorScore = sortedRecs.reduce((acc, r) => acc + (typeof r.contractorScore === 'number' ? r.contractorScore : 80), 0);
     const contractorAvgScore = Number((sumContractorScore / count).toFixed(1));
-    const contractorGrade: 'A' | 'B' | 'C' | 'D' | 'F' = contractorAvgScore >= 90 ? 'A' : contractorAvgScore >= 80 ? 'B' : contractorAvgScore >= 65 ? 'C' : 'D';
-    const contractorStanding = contractorAvgScore >= 80 ? 'Satisfactory / Standard Standing' : 'Caution / Needs Improvement';
+    const contractorGrade: 'A' | 'B' | 'C' | 'D' | 'F' = getContractorEvalGradeFromScore(contractorAvgScore);
+    const contractorStanding = getContractorEvalStandingFromScore(contractorAvgScore);
 
     const contractorTotalPlanMonthly = Number(sortedRecs.reduce((acc, r) => acc + (r.contractorPlanMonthly ?? 0), 0).toFixed(2));
     const contractorTotalActualMonthly = Number(sortedRecs.reduce((acc, r) => acc + (r.contractorActualMonthly ?? 0), 0).toFixed(2));
@@ -2960,8 +3003,9 @@ export function getSixMonthCumulativeGrading(records: MonthlyGradingRecord[]): S
     const sumCombinedScore = sortedRecs.reduce((acc, r) => acc + (typeof r.consultantOverallScore === 'number' ? r.consultantOverallScore : 82.5), 0);
     const consultantAvgCombinedScore = Number((sumCombinedScore / count).toFixed(1));
 
-    const consultantGrade: 'A' | 'B' | 'C' | 'D' | 'F' = consultantAvgCombinedScore >= 90 ? 'A' : consultantAvgCombinedScore >= 80 ? 'B' : consultantAvgCombinedScore >= 65 ? 'C' : 'D';
-    const consultantStanding = consultantAvgCombinedScore >= 80 ? 'Satisfactory / Standard Standing' : 'Caution / Below SLA Standard';
+    const consGradeMeta = getConsultantEvalGradeFromScore(consultantAvgCombinedScore);
+    const consultantGrade = consGradeMeta.grade as 'A' | 'B' | 'C' | 'D' | 'F';
+    const consultantStanding = consGradeMeta.standing;
 
     results.push({
       semesterKey: group.semesterKey,
@@ -2992,6 +3036,149 @@ export function getSixMonthCumulativeGrading(records: MonthlyGradingRecord[]): S
   return results.sort((a, b) => {
     if (a.fyStartYear !== b.fyStartYear) return b.fyStartYear - a.fyStartYear;
     return a.semesterType === 'H2' ? -1 : 1;
+  });
+}
+
+export interface QuarterlyCumulativeGrading {
+  quarterKey: string;
+  fiscalYearLabel: string;
+  quarterLabel: string;
+  quarterType: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+  quarterNum: 1 | 2 | 3 | 4;
+  fyStartYear: number;
+  fyEndYear: number;
+  monthsCount: number;
+  monthsList: string[];
+  records: MonthlyGradingRecord[];
+
+  contractorAvgScore: number;
+  contractorGrade: 'A' | 'B' | 'C' | 'D' | 'F';
+  contractorStanding: string;
+
+  consultantAvgCombinedScore: number;
+  consultantGrade: string;
+  consultantStanding: string;
+}
+
+export function getQuarterlyCumulativeGrading(
+  records: MonthlyGradingRecord[],
+  consultantThresholds = DEFAULT_GRADE_THRESHOLDS
+): QuarterlyCumulativeGrading[] {
+  if (!records || records.length === 0) return [];
+
+  const quarterMap = new Map<string, {
+    quarterKey: string;
+    fiscalYearLabel: string;
+    quarterLabel: string;
+    quarterType: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+    quarterNum: 1 | 2 | 3 | 4;
+    fyStartYear: number;
+    fyEndYear: number;
+    records: MonthlyGradingRecord[];
+  }>();
+
+  records.forEach(r => {
+    const ym = parseMonthToYyyyMm(r.month || r.recordedDate);
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return;
+
+    const yyyy = parseInt(ym.substring(0, 4), 10);
+    const mm = parseInt(ym.substring(5, 7), 10);
+
+    let fyStartYear: number;
+    let fyEndYear: number;
+    let quarterType: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+    let quarterNum: 1 | 2 | 3 | 4;
+    let quarterLabel: string;
+
+    if (mm >= 7 && mm <= 9) {
+      fyStartYear = yyyy;
+      fyEndYear = yyyy + 1;
+      quarterType = 'Q1';
+      quarterNum = 1;
+      quarterLabel = 'Quarter 1 (Jul - Sep)';
+    } else if (mm >= 10 && mm <= 12) {
+      fyStartYear = yyyy;
+      fyEndYear = yyyy + 1;
+      quarterType = 'Q2';
+      quarterNum = 2;
+      quarterLabel = 'Quarter 2 (Oct - Dec)';
+    } else if (mm >= 1 && mm <= 3) {
+      fyStartYear = yyyy - 1;
+      fyEndYear = yyyy;
+      quarterType = 'Q3';
+      quarterNum = 3;
+      quarterLabel = 'Quarter 3 (Jan - Mar)';
+    } else {
+      fyStartYear = yyyy - 1;
+      fyEndYear = yyyy;
+      quarterType = 'Q4';
+      quarterNum = 4;
+      quarterLabel = 'Quarter 4 (Apr - Jun)';
+    }
+
+    const fyShort = `${fyStartYear}/${String(fyEndYear).slice(-2)}`;
+    const quarterKey = `${fyShort}-${quarterType}`;
+    const fiscalYearLabel = `FY ${fyShort}`;
+
+    if (!quarterMap.has(quarterKey)) {
+      quarterMap.set(quarterKey, {
+        quarterKey,
+        fiscalYearLabel,
+        quarterLabel,
+        quarterType,
+        quarterNum,
+        fyStartYear,
+        fyEndYear,
+        records: []
+      });
+    }
+
+    quarterMap.get(quarterKey)!.records.push(r);
+  });
+
+  const results: QuarterlyCumulativeGrading[] = [];
+
+  quarterMap.forEach((group) => {
+    const sortedRecs = [...group.records].sort((a, b) => compareMonthsDesc(b.month, a.month, b.recordedDate, a.recordedDate));
+    const count = sortedRecs.length;
+    if (count === 0) return;
+
+    const monthsList = sortedRecs.map(r => r.monthName || r.month);
+
+    const sumContractorScore = sortedRecs.reduce((acc, r) => acc + (typeof r.contractorScore === 'number' ? r.contractorScore : 80), 0);
+    const contractorAvgScore = Number((sumContractorScore / count).toFixed(1));
+    const contractorGrade = getContractorEvalGradeFromScore(contractorAvgScore);
+    const contractorStanding = getContractorEvalStandingFromScore(contractorAvgScore);
+
+    const sumCombinedScore = sortedRecs.reduce((acc, r) => acc + (typeof r.consultantOverallScore === 'number' ? r.consultantOverallScore : 82.5), 0);
+    const consultantAvgCombinedScore = Number((sumCombinedScore / count).toFixed(1));
+    const consGradeMeta = getConsultantEvalGradeFromScore(consultantAvgCombinedScore, consultantThresholds);
+
+    results.push({
+      quarterKey: group.quarterKey,
+      fiscalYearLabel: group.fiscalYearLabel,
+      quarterLabel: group.quarterLabel,
+      quarterType: group.quarterType,
+      quarterNum: group.quarterNum,
+      fyStartYear: group.fyStartYear,
+      fyEndYear: group.fyEndYear,
+      monthsCount: count,
+      monthsList,
+      records: sortedRecs,
+
+      contractorAvgScore,
+      contractorGrade,
+      contractorStanding,
+
+      consultantAvgCombinedScore,
+      consultantGrade: consGradeMeta.grade,
+      consultantStanding: consGradeMeta.standing
+    });
+  });
+
+  return results.sort((a, b) => {
+    if (a.fyStartYear !== b.fyStartYear) return b.fyStartYear - a.fyStartYear;
+    return b.quarterNum - a.quarterNum;
   });
 }
 

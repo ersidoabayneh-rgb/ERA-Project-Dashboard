@@ -1769,7 +1769,6 @@ export default function DashboardView({
             label="Project Progress" 
             kpiCode="G1"
             kpiScore={getKpiGoalScore('G1')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('seriesEditor')}
             variant="master"
           />
           {/* Inline Editor (Allowed for Supervision Consultant approver, ERA editor, ERA Approver, and PMO admin only when project is not closed) */}
@@ -1827,7 +1826,6 @@ export default function DashboardView({
           isElapsed
           kpiCode="G4"
           kpiScore={getKpiGoalScore('G4')}
-          onKpiClick={() => onSwitchTab && onSwitchTab('progressPlanEditor')}
           variant="master"
         />
 
@@ -1837,7 +1835,6 @@ export default function DashboardView({
           label="Progress Vs Elapsed Time" 
           kpiCode="G2"
           kpiScore={getKpiGoalScore('G2')}
-          onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           variant="master"
         />
       </section>
@@ -2924,7 +2921,6 @@ export default function DashboardView({
             isCost 
             kpiCode="G3"
             kpiScore={getKpiGoalScore('G3')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('seriesEditor')}
           />
 
           {/* Time Gauge */}
@@ -2935,7 +2931,6 @@ export default function DashboardView({
             isCost 
             kpiCode="G4"
             kpiScore={getKpiGoalScore('G4')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('workProgram')}
           />
 
           {/* Quality Gauge */}
@@ -2944,7 +2939,6 @@ export default function DashboardView({
             label="Quality Management" 
             kpiCode="G5"
             kpiScore={getKpiGoalScore('G5')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           />
 
           {/* Design Gauge */}
@@ -2953,7 +2947,6 @@ export default function DashboardView({
             label="Design Management" 
             kpiCode="G6"
             kpiScore={getKpiGoalScore('G6')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           />
 
           {/* Claims Gauge */}
@@ -2962,18 +2955,15 @@ export default function DashboardView({
             label="Claim & Dispute" 
             kpiCode="G7"
             kpiScore={getKpiGoalScore('G7')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           />
 
           {/* Risk (G8) Custom Gauge Card */}
           <div 
-            onClick={() => onSwitchTab && onSwitchTab('risks')}
-            className={`col-span-2 sm:col-span-2 md:col-span-2 flex flex-col justify-between bg-white dark:bg-slate-800 p-2.5 sm:p-3 rounded-xl border border-slate-100 dark:border-slate-700/50 shadow-2xs hover:shadow-xs transition-all duration-300 w-full cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 relative overflow-hidden group min-h-[160px] sm:min-h-[185px] ${
+            className={`col-span-2 sm:col-span-2 md:col-span-2 flex flex-col justify-between bg-white dark:bg-slate-800 p-2.5 sm:p-3 rounded-xl border border-slate-100 dark:border-slate-700/50 shadow-2xs hover:shadow-xs transition-all duration-300 w-full relative overflow-hidden group min-h-[160px] sm:min-h-[185px] ${
               hasHighValueRisk 
                 ? 'animate-[pulse_1.8s_infinite] shadow-[0_0_12px_rgba(239,68,68,0.2)] border-rose-300 dark:border-rose-900/50 bg-rose-500/[0.02]' 
                 : ''
             }`}
-            title="Click to view & manage full Risk Register"
           >
             <div className="absolute inset-0 bg-gradient-to-br from-slate-50/50 to-transparent dark:from-slate-700/10 dark:to-transparent pointer-events-none" />
             
@@ -3058,9 +3048,6 @@ export default function DashboardView({
               </div>
             </div>
 
-            <div className="w-full text-right text-[8px] font-bold text-slate-400 group-hover:text-blue-500 transition-colors pt-0.5 border-t border-slate-100 dark:border-slate-700/40">
-              Click to view & manage Risk Register ➔
-            </div>
           </div>
 
           {/* ESOHS Gauge */}
@@ -3069,7 +3056,6 @@ export default function DashboardView({
             label="ESOHS Management" 
             kpiCode="G9"
             kpiScore={getKpiGoalScore('G9')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           />
 
           {/* ROW Gauge */}
@@ -3078,7 +3064,6 @@ export default function DashboardView({
             label="ROW Management" 
             kpiCode="G10"
             kpiScore={getKpiGoalScore('G10')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('rowEditor')}
           />
 
           {/* Stakeholder Gauge */}
@@ -3087,7 +3072,6 @@ export default function DashboardView({
             label="Stakeholder Management" 
             kpiCode="G11"
             kpiScore={getKpiGoalScore('G11')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           />
 
           {/* Contract Gauge */}
@@ -3096,7 +3080,6 @@ export default function DashboardView({
             label="Contract Compliance" 
             kpiCode="G12"
             kpiScore={getKpiGoalScore('G12')}
-            onKpiClick={() => onSwitchTab && onSwitchTab('kpiEditor')}
           />
         </div>
       </section>
