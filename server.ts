@@ -244,10 +244,10 @@ Always provide structured, clear, professional responses formatted with clean ma
         if (Array.isArray(history) && history.length > 0) {
           const recentHistory = history.slice(-6);
           for (const msg of recentHistory) {
-            if (msg.role === 'user' || msg.role === 'assistant') {
+            if (msg && (msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
               contents.push({
                 role: msg.role === 'assistant' ? 'model' : 'user',
-                parts: [{ text: String(msg.content || '') }]
+                parts: [{ text: msg.content.slice(0, 8000) }]
               });
             }
           }
@@ -324,7 +324,12 @@ app.post('/api/backup/progress-plan-history', async (req: Request, res: Response
 
   try {
     // 1. Write to persistent filesystem storage (sanitize projectId against path traversal)
-    const safeId = path.basename(String(projectId)).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const rawId = typeof projectId === 'string' ? projectId.trim() : '';
+    if (!/^[a-zA-Z0-9_.\-@]{1,128}$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid projectId.' });
+      return;
+    }
+    const safeId = path.basename(rawId).replace(/[^a-zA-Z0-9._-]/g, '_');
     const filePath = path.resolve(BACKUP_DIR, `${safeId}.json`);
     if (!filePath.startsWith(BACKUP_DIR + path.sep)) {
       res.status(400).json({ error: 'Invalid projectId.' });
@@ -356,15 +361,19 @@ app.post('/api/backup/progress-plan-history', async (req: Request, res: Response
     });
   } catch (err: any) {
     console.error('[ERA Backup] Error saving progress plan history backup:', err);
-    res.status(500).json({ error: 'Failed to persist progress plan history backup', details: err?.message });
+    res.status(500).json({ error: 'Failed to persist progress plan history backup' });
   }
 });
 
 app.get('/api/backup/progress-plan-history/:projectId', async (req: Request, res: Response): Promise<void> => {
-  const { projectId } = req.params;
-  
+  const rawProjectId = String(req.params.projectId || '').trim();
+  if (!/^[a-zA-Z0-9_.\-@]{1,128}$/.test(rawProjectId)) {
+    res.status(400).json({ error: 'Invalid projectId.' });
+    return;
+  }
+
   // 1. Try local disk backup first
-  const safeId = path.basename(String(projectId)).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeId = path.basename(rawProjectId).replace(/[^a-zA-Z0-9._-]/g, '_');
   const filePath = path.resolve(BACKUP_DIR, `${safeId}.json`);
   if (filePath.startsWith(BACKUP_DIR + path.sep) && fs.existsSync(filePath)) {
     try {
@@ -393,10 +402,22 @@ app.get('/api/backup/progress-plan-history/:projectId', async (req: Request, res
   res.status(404).json({ error: 'No persistent backup found for project' });
 });
 
+const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_.\-@]{1,128}$/;
+
 app.post('/api/projects/:projectId/contract-amount', requireAuth, checkRole(['director_general', 'master_admin', 'cpm_admin']), async (req: any, res: Response): Promise<void> => {
-  const { projectId } = req.params;
-  const { contractAmountEtb } = req.body;
-  
+  const projectId = String(req.params.projectId || '').trim();
+  const rawAmount = req.body?.contractAmountEtb;
+  const contractAmountEtb = typeof rawAmount === 'number' ? rawAmount : Number(rawAmount);
+
+  if (!SAFE_DOC_ID_RE.test(projectId)) {
+    res.status(400).json({ error: 'Invalid projectId.' });
+    return;
+  }
+  if (!Number.isFinite(contractAmountEtb) || contractAmountEtb < 0) {
+    res.status(400).json({ error: 'contractAmountEtb must be a finite non-negative number.' });
+    return;
+  }
+
   try {
     const projDoc = await db.collection('projects').doc(projectId).get();
     if (projDoc.exists && projDoc.data()?.contractAmountStatus === 'Validated') {
@@ -409,13 +430,17 @@ app.post('/api/projects/:projectId/contract-amount', requireAuth, checkRole(['di
       lastModifiedBy: req.user?.uid
     });
     res.json({ success: true });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to update contract amount' });
   }
 });
 
 app.post('/api/projects/:projectId/contract-amount/submit', requireAuth, async (req: any, res: Response) => {
-  const { projectId } = req.params;
+  const projectId = String(req.params.projectId || '').trim();
+  if (!SAFE_DOC_ID_RE.test(projectId)) {
+    res.status(400).json({ error: 'Invalid projectId.' });
+    return;
+  }
   try {
     await db.collection('projects').doc(projectId).update({
       contractAmountStatus: 'Submitted',
@@ -423,13 +448,17 @@ app.post('/api/projects/:projectId/contract-amount/submit', requireAuth, async (
       lastModifiedBy: req.user?.uid
     });
     res.json({ success: true });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to submit contract amount' });
   }
 });
 
 app.post('/api/projects/:projectId/contract-amount/validate', requireAuth, checkRole(['director_general', 'master_admin', 'cpm_admin']), async (req: any, res: Response) => {
-  const { projectId } = req.params;
+  const projectId = String(req.params.projectId || '').trim();
+  if (!SAFE_DOC_ID_RE.test(projectId)) {
+    res.status(400).json({ error: 'Invalid projectId.' });
+    return;
+  }
   try {
     await db.collection('projects').doc(projectId).update({
       contractAmountStatus: 'Validated',
@@ -437,25 +466,53 @@ app.post('/api/projects/:projectId/contract-amount/validate', requireAuth, check
       lastModifiedBy: req.user?.uid
     });
     res.json({ success: true });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to validate contract amount' });
   }
 });
 
 app.post('/api/projects/:projectId/supervision-consultant-contracts', requireAuth, async (req: any, res: Response) => {
-  const { projectId } = req.params;
-  const contract = req.body;
+  const projectId = String(req.params.projectId || '').trim();
+  if (!SAFE_DOC_ID_RE.test(projectId)) {
+    res.status(400).json({ error: 'Invalid projectId.' });
+    return;
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const position = typeof body.position === 'string' ? body.position.trim().slice(0, 255) : '';
+  const unit = typeof body.unit === 'string' ? body.unit.trim().slice(0, 50) : '';
+  const rate = Number(body.rate);
+  const total = Number(body.total);
+  if (!position || !unit || !Number.isFinite(rate) || rate < 0 || !Number.isFinite(total) || total < 0) {
+    res.status(400).json({ error: 'Valid position, unit, rate, and total are required.' });
+    return;
+  }
   try {
     const docRef = db.collection('projects').doc(projectId).collection('supervision_consultant_contracts').doc();
-    await docRef.set({ ...contract, id: docRef.id, status: 'Draft' });
+    await docRef.set({
+      id: docRef.id,
+      position,
+      unit,
+      rate,
+      total,
+      ...(typeof body.quantity === 'number' && Number.isFinite(body.quantity) ? { quantity: body.quantity } : {}),
+      ...(typeof body.notes === 'string' ? { notes: body.notes.slice(0, 1000) } : {}),
+      createdAt: new Date().toISOString(),
+      createdBy: req.user?.uid || null,
+      status: 'Draft'
+    });
     res.json({ success: true, id: docRef.id });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to add contract' });
   }
 });
 
 app.post('/api/projects/:projectId/supervision-consultant-contracts/:contractId/approve', requireAuth, checkRole(['directorate_admin']), async (req: any, res: Response) => {
-  const { projectId, contractId } = req.params;
+  const projectId = String(req.params.projectId || '').trim();
+  const contractId = String(req.params.contractId || '').trim();
+  if (!SAFE_DOC_ID_RE.test(projectId) || !SAFE_DOC_ID_RE.test(contractId)) {
+    res.status(400).json({ error: 'Invalid projectId or contractId.' });
+    return;
+  }
   try {
     await db.collection('projects').doc(projectId).collection('supervision_consultant_contracts').doc(contractId).update({
       status: 'Approved',
@@ -463,7 +520,7 @@ app.post('/api/projects/:projectId/supervision-consultant-contracts/:contractId/
       approvedBy: req.user?.uid
     });
     res.json({ success: true });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to approve contract' });
   }
 });
@@ -528,6 +585,15 @@ app.post(
   }
 );
 
+const SAFE_INLINE_ATTACHMENT_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'text/plain',
+]);
+
 app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
   const attachmentId = String(req.params.attachmentId || '');
   const paths = resolveAttachmentPaths(attachmentId);
@@ -541,13 +607,19 @@ app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void =>
   if (fs.existsSync(paths.metaPath)) {
     try {
       const meta = JSON.parse(fs.readFileSync(paths.metaPath, 'utf-8'));
-      if (meta?.fileName) fileName = String(meta.fileName).replace(/[\r\n"]/g, '_');
-      if (meta?.fileType) fileType = String(meta.fileType);
+      if (meta?.fileName) fileName = path.basename(String(meta.fileName)).replace(/[\r\n"\\]/g, '_');
+      if (meta?.fileType) fileType = String(meta.fileType).split(';')[0].trim().toLowerCase();
     } catch {}
   }
 
-  res.setHeader('Content-Type', fileType);
-  res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+  const isSafeInline = SAFE_INLINE_ATTACHMENT_TYPES.has(fileType);
+  const servedType = isSafeInline ? fileType : 'application/octet-stream';
+  const disposition = isSafeInline ? 'inline' : 'attachment';
+
+  res.setHeader('Content-Type', servedType);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${fileName}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(paths.binPath);
 });

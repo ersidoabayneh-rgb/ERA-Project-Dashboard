@@ -67,3 +67,24 @@ export function isSubmittalRejected(status?: string): boolean {
   const s = String(status || '').trim().toLowerCase();
   return s === 'rejected' || s === 'revise and resubmit' || s === 'resubmit';
 }
+
+export function getSafeAttachmentUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/api/attachments/')) return trimmed;
+  if (trimmed.startsWith('blob:')) return trimmed;
+  if (/^data:(application\/pdf|image\/(png|jpeg|jpg|webp|gif))(;|,)/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject malformed or dangerous schemes (e.g. javascript:, data:text/html)
+  }
+  return null;
+}
+

@@ -15,6 +15,7 @@ import {
   X
 } from 'lucide-react';
 import { ConsultantSubmittalKpi } from '../types';
+import { getSafeAttachmentUrl } from '../lib/submittalHelpers';
 
 interface SubmittalEditModalProps {
   mode: 'add' | 'edit' | null;
@@ -385,9 +386,9 @@ export function SubmittalEditModal({
                           )}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          {att.url && (
+                          {getSafeAttachmentUrl(att.url) && (
                             <a
-                              href={att.url}
+                              href={getSafeAttachmentUrl(att.url)!}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-500 hover:text-indigo-600"
@@ -700,9 +701,9 @@ export function SubmittalAttachmentsModal({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0 ml-2">
-                          {att.url ? (
+                          {getSafeAttachmentUrl(att.url) ? (
                             <a
-                              href={att.url}
+                              href={getSafeAttachmentUrl(att.url)!}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="p-1.5 hover:bg-indigo-50 dark:hover:bg-indigo-950 rounded-lg text-indigo-600 dark:text-indigo-400 font-semibold text-xs flex items-center gap-1"

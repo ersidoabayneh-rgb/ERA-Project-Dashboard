@@ -25,6 +25,7 @@ import {
   resolveMonthlyProgressTargetKey
 } from '../lib/efyPlanSync';
 import { EfyPlanTableSection } from './EfyPlanTableSection';
+import { SubmittalConfirmModal, ConfirmDialogState } from './SubmittalModals';
 
 interface MonthlyScurveViewProps {
   project: Project;
@@ -143,6 +144,7 @@ export default function MonthlyScurveView({
 
   const currentMonthKey = resolveCurrentMonthKey(project);
   const [tableError, setTableError] = useState<string | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [syncPulseTick, setSyncPulseTick] = useState(0);
   const [months, setMonths] = useState<MonthlyProgress[]>(() => {
     return ensureLiveRowForActual(project.monthly || [], currentMonthKey, project.physicalProgress, project.status);
@@ -269,27 +271,8 @@ export default function MonthlyScurveView({
     setTableError(null);
   };
 
-  const handleToggleLockMonthlyPlans = () => {
+  const executeToggleLockMonthlyPlans = (currentlyLocked: boolean) => {
     if (!onProjectUpdate) return;
-    const currentlyLocked = Boolean(project.isMonthlyPlansLocked);
-    if (currentlyLocked) {
-      if (!isMasterAdmin) {
-        alert('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
-        return;
-      }
-      if (!window.confirm('Unlock Monthly Cumulative Plans so authorized personnel can edit plan rows until Directorate Admin re-approves and locks them?')) {
-        return;
-      }
-    } else {
-      if (!isDirectorateAdmin) {
-        alert('Unauthorized: Approving and locking Monthly Cumulative Plans is restricted exclusively to Directorate Admin.');
-        return;
-      }
-      if (!window.confirm('Approve & Lock Monthly Cumulative Plans (Original Plan %, Revised Plan %, and Actual %)? Once locked, all entries and rows will be read-only for all users until unlocked by Master Admin.')) {
-        return;
-      }
-    }
-
     const nowIso = new Date().toISOString();
     const actorName =
       currentUser?.fullName ||
@@ -311,6 +294,40 @@ export default function MonthlyScurveView({
         ? `Directorate Admin (${actorName}) approved & locked Monthly Cumulative Plans`
         : `Master Admin (${actorName}) unlocked Monthly Cumulative Plans`
     );
+  };
+
+  const handleToggleLockMonthlyPlans = () => {
+    if (!onProjectUpdate) return;
+    const currentlyLocked = Boolean(project.isMonthlyPlansLocked);
+    if (currentlyLocked) {
+      if (!isMasterAdmin) {
+        setTableError('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+        return;
+      }
+      setConfirmDialog({
+        title: 'Unlock Monthly Cumulative Plans',
+        message: 'Unlock Monthly Cumulative Plans so authorized personnel can edit plan rows until Directorate Admin re-approves and locks them?',
+        confirmLabel: 'Unlock Plans',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          executeToggleLockMonthlyPlans(true);
+        }
+      });
+    } else {
+      if (!isDirectorateAdmin) {
+        setTableError('Unauthorized: Approving and locking Monthly Cumulative Plans is restricted exclusively to Directorate Admin.');
+        return;
+      }
+      setConfirmDialog({
+        title: 'Approve & Lock Monthly Cumulative Plans',
+        message: 'Approve and lock Original Plan %, Revised Plan %, and Actual %? Once locked, all entries and rows will be read-only for all users until unlocked by Master Admin.',
+        confirmLabel: 'Approve & Lock',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          executeToggleLockMonthlyPlans(false);
+        }
+      });
+    }
   };
 
   // Auto-dismiss table error after 6 seconds
@@ -1127,6 +1144,8 @@ export default function MonthlyScurveView({
           </table>
         </div>
       </div>
+
+      <SubmittalConfirmModal dialog={confirmDialog} onCancel={() => setConfirmDialog(null)} />
     </div>
   );
 }

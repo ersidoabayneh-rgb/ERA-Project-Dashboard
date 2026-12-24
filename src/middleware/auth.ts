@@ -71,9 +71,19 @@ export const checkRole = (allowedRoles: string[]) => async (
     return;
   }
   try {
-    const userDoc = await adminDb.collection('users').doc(uid).get();
-    const userRole = userDoc.data()?.role;
-    if (allowedRoles.includes(userRole)) {
+    let userDoc = await adminDb.collection('users').doc(uid).get();
+    if (!userDoc.exists && req.user?.email) {
+      const byEmail = await adminDb
+        .collection('users')
+        .where('email', '==', req.user.email)
+        .limit(1)
+        .get();
+      if (!byEmail.empty) {
+        userDoc = byEmail.docs[0];
+      }
+    }
+    const userRole = userDoc.exists ? userDoc.data()?.role : undefined;
+    if (typeof userRole === 'string' && allowedRoles.includes(userRole)) {
       req.user = { ...req.user, uid, role: userRole };
       next();
     } else {

@@ -21,6 +21,7 @@ import {
   X
 } from 'lucide-react';
 import { ConsultantSubmittalKpi, Project, SupervisionConsultantInfo, User } from '../types';
+import { getSafeAttachmentUrl } from '../lib/submittalHelpers';
 
 export const RFI_INSPECTION_CATEGORY_OPTIONS = [
   '1.1) Horizontal and Vertical Alignment Check',
@@ -1851,11 +1852,12 @@ interface RfiPdfPreviewModalProps {
 }
 
 export function RfiPdfPreviewModal({ url, title, onClose }: RfiPdfPreviewModalProps) {
-  useEscapeClose(Boolean(url), onClose);
+  const safeUrl = getSafeAttachmentUrl(url);
+  useEscapeClose(Boolean(safeUrl), onClose);
 
   return (
     <AnimatePresence>
-      {url && (
+      {safeUrl && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs"
           onClick={e => {
@@ -1878,7 +1880,7 @@ export function RfiPdfPreviewModal({ url, title, onClose }: RfiPdfPreviewModalPr
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <a
-                  href={url}
+                  href={safeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5"
@@ -1898,7 +1900,7 @@ export function RfiPdfPreviewModal({ url, title, onClose }: RfiPdfPreviewModalPr
             </div>
 
             <div className="flex-1 mt-3 bg-slate-100 dark:bg-slate-950 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800">
-              <iframe src={url} title={title || 'PDF Preview'} className="w-full h-full" />
+              <iframe src={safeUrl} title={title || 'PDF Preview'} className="w-full h-full" />
             </div>
           </motion.div>
         </div>

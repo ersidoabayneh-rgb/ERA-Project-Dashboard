@@ -40,6 +40,7 @@ import {
   getMonthlyDailyProductionTotalsMap,
 } from '../lib/dailyActivitiesSync';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
+import { SubmittalConfirmModal, ConfirmDialogState } from './SubmittalModals';
 
 interface AccountingInputProps {
   value: number;
@@ -334,6 +335,7 @@ export default function ResourceMobilizationView({
   const [personnelSearch, setPersonnelSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [notice, setNotice] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   const [showAddEquipPanel, setShowAddEquipPanel] = useState(false);
   const [newEquipType, setNewEquipType] = useState('');
@@ -861,54 +863,22 @@ export default function ResourceMobilizationView({
       });
       return;
     }
-    if (
-      !window.confirm(
-        `Delete the monthly record for ${target?.monthName || 'this month'}? This cannot be undone.`
-      )
-    ) {
-      return;
-    }
-
-    const updated = monthlyRecords.filter((r) => r.id !== recordId);
-    persistRecords(updated, `Deleted monthly record for ${target?.monthName}`);
-    if (selectedMonthId === recordId) {
-      setSelectedMonthId(updated[0].id);
-    }
+    setConfirmDialog({
+      title: 'Delete Monthly Record',
+      message: `Delete the monthly record for ${target?.monthName || 'this month'}? This cannot be undone.`,
+      confirmLabel: 'Delete Record',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        const updated = monthlyRecords.filter((r) => r.id !== recordId);
+        persistRecords(updated, `Deleted monthly record for ${target?.monthName}`);
+        if (selectedMonthId === recordId && updated[0]) {
+          setSelectedMonthId(updated[0].id);
+        }
+      },
+    });
   };
 
-  const handleToggleLockMonth = (targetRecord: MonthlyResourceRecord, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (isReadonly) return;
-    const currentlyLocked = Boolean(targetRecord.isLocked);
-
-    if (currentlyLocked) {
-      if (!isMasterAdmin) {
-        setNotice({
-          type: 'error',
-          message: `Only Master Admin can unlock ${targetRecord.monthName} once approved and locked.`,
-        });
-        return;
-      }
-      if (!window.confirm(`Unlock ${targetRecord.monthName} so authorized users can edit it?`)) {
-        return;
-      }
-    } else {
-      if (!isDirectorateAdmin) {
-        setNotice({
-          type: 'error',
-          message: 'Only Directorate Admin can approve and lock monthly logistics records.',
-        });
-        return;
-      }
-      if (
-        !window.confirm(
-          `Approve and lock ${targetRecord.monthName}? Figures will become read-only until unlocked by Master Admin.`
-        )
-      ) {
-        return;
-      }
-    }
-
+  const executeToggleLockMonth = (targetRecord: MonthlyResourceRecord, currentlyLocked: boolean) => {
     const nowIso = new Date().toISOString();
     const actorName =
       resolvedCurrentUser?.fullName ||
@@ -951,6 +921,48 @@ export default function ResourceMobilizationView({
         ? `Directorate Admin (${actorName}) approved & locked ${targetRecord.monthName} Logistics data`
         : `Master Admin (${actorName}) reverted lock to edit format for ${targetRecord.monthName} Logistics data`
     );
+  };
+
+  const handleToggleLockMonth = (targetRecord: MonthlyResourceRecord, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (isReadonly) return;
+    const currentlyLocked = Boolean(targetRecord.isLocked);
+
+    if (currentlyLocked) {
+      if (!isMasterAdmin) {
+        setNotice({
+          type: 'error',
+          message: `Only Master Admin can unlock ${targetRecord.monthName} once approved and locked.`,
+        });
+        return;
+      }
+      setConfirmDialog({
+        title: `Unlock ${targetRecord.monthName}`,
+        message: `Unlock ${targetRecord.monthName} so authorized users can edit it?`,
+        confirmLabel: 'Unlock Month',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          executeToggleLockMonth(targetRecord, true);
+        },
+      });
+    } else {
+      if (!isDirectorateAdmin) {
+        setNotice({
+          type: 'error',
+          message: 'Only Directorate Admin can approve and lock monthly logistics records.',
+        });
+        return;
+      }
+      setConfirmDialog({
+        title: `Approve & Lock ${targetRecord.monthName}`,
+        message: `Approve and lock ${targetRecord.monthName}? Figures will become read-only until unlocked by Master Admin.`,
+        confirmLabel: 'Approve & Lock',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          executeToggleLockMonth(targetRecord, false);
+        },
+      });
+    }
   };
 
   const handleExportCSV = () => {
@@ -2536,6 +2548,8 @@ export default function ResourceMobilizationView({
           </div>
         </div>
       )}
+
+      <SubmittalConfirmModal dialog={confirmDialog} onCancel={() => setConfirmDialog(null)} />
     </div>
   );
 }
