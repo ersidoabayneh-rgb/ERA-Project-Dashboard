@@ -2391,7 +2391,7 @@ export default function DashboardView({
                   width={130}
                 />
                 <Tooltip 
-                  formatter={(v) => [`${parseFloat(v.toString()).toFixed(2)}%`]} 
+                  formatter={(v) => [`${parseFloat(String(v ?? 0)).toFixed(2)}%`]} 
                   contentStyle={{ backgroundColor: '#0f172a', border: 'none', borderRadius: '8px', color: '#fff', fontSize: '10px' }} 
                 />
                 <Bar dataKey="Progress %" radius={[0, 4, 4, 0]}>

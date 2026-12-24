@@ -746,7 +746,7 @@ export interface Project {
   hasSpurRoad?: boolean;
   classification: string;
   contractorGrade?: string;
-  contractType: 'DB' | 'DBB';
+  contractType: 'DB' | 'DBB' | 'EPC' | 'BOOT' | 'ItemRate' | string;
   fidicContractType?: string;
   programDirectorate?: string;
   pmo?: string;
@@ -1168,6 +1168,7 @@ export interface ConsultantPersonnel {
   status: 'Active' | 'Demobilized' | 'Replaced' | 'On Leave';
   manMonthsAllocated?: number;
   manMonthsInput?: number;
+  manMonthsExpended?: number;
   monthlyBillingRate?: number;
   dailyReimbursableRate?: number;
   predecessorId?: string;
@@ -1505,6 +1506,7 @@ export interface ContractStaffRateCondition1 {
   position: string;
   name: string;
   category?: 'Key Professional' | 'Intermediate' | 'Support' | 'Head Office' | string;
+  unit?: string;
   mmConstr: number;
   mmDlp: number;
   totalMm: number;
@@ -1513,7 +1515,7 @@ export interface ContractStaffRateCondition1 {
   rateUsd?: number;
   totalUsd?: number;
   // USD / ETB Specific Split Settings
-  splitType?: 'percentage' | 'fixed';
+  splitType?: 'percentage' | 'fixed' | 'fixed_amount';
   usdPercentage?: number;
   etbPercentage?: number;
   fixedUsdRate?: number;

@@ -460,7 +460,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
   const currentMonthKey = useMemo(
     () => resolveCurrentMonthForProject(project),
-    [project.id, project.status, project.baselineEndDate, project.monthly]
+    [project.id, project.status, project.startDate, project.origDays, project.eotDays, project.monthly]
   );
 
   const matchedMonthly = useMemo(
@@ -1223,7 +1223,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     }
 
     const nowIso = new Date().toISOString();
-    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || (isCurrentlyLocked ? 'Master Admin' : 'Directorate Admin');
+    const actorName = currentUser?.fullName || currentUser?.username || (isCurrentlyLocked ? 'Master Admin' : 'Directorate Admin');
     const updatedItem: ProgressPlanHistoryItem = {
       ...item,
       isLocked: !isCurrentlyLocked,
@@ -3281,7 +3281,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
                     onClick={() => {
                       if (!window.confirm(`Unlock monthly record for "${editingItem.monthLabel}"?`)) return;
                       const nowIso = new Date().toISOString();
-                      const actorName = currentUser?.fullName || currentUser?.name || currentUser?.username || 'Master Admin';
+                      const actorName = currentUser?.fullName || currentUser?.username || 'Master Admin';
                       const unlockedDraft: ProgressPlanHistoryItem = {
                         ...editingItem,
                         isLocked: false,

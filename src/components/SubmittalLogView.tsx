@@ -170,6 +170,13 @@ export default function SubmittalLogView({
     }
     return {
       firmName: project.consultant || 'Supervision Consultant JV',
+      contractRefNo: 'ERA/SC/01',
+      contractSignDate: project.signDate || '',
+      commencementDate: project.startDate || '',
+      originalCompletionDate: '',
+      originalFeeEtb: 0,
+      personnel: [],
+      invoices: [],
       submittalKpis: project.id === 'proj_default' ? DEFAULT_SUBMITTAL_KPIS : [],
       targetOverrides: DEFAULT_SLA_TARGETS
     };
@@ -562,7 +569,7 @@ export default function SubmittalLogView({
     const nextNo = getNextUniqueSubmittalNo(submittalsList);
     setNewSubmittalForm({
       submittalNo: nextNo,
-      type: defaultCategory,
+      type: defaultCategory as ConsultantSubmittalKpi['type'],
       title: '',
       submittedDate: new Date().toISOString().split('T')[0],
       respondedDate: '',

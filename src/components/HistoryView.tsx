@@ -4888,45 +4888,6 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
                       </div>
                     </div>
 
-                    {/* Audit Narrative / Findings */}
-                    <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/20 border border-slate-200 dark:border-slate-800 text-[11px]">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block font-mono">
-                        Auditor Findings & Operational Remarks
-                      </span>
-                      <div className="space-y-1.5 text-slate-700 dark:text-slate-300">
-                        <p>
-                          <strong>Contractor Remarks:</strong> {selectedGradingDetailModal.contractorRemarks || 'Physical output tracked within contractual tolerance without active non-conformity notices.'}
-                        </p>
-                        <p>
-                          <strong>Consultant Remarks:</strong> {selectedGradingDetailModal.consultantRemarks || 'Supervisory team responded to RFI submittals and site work inspection requests within prescribed SLA limits.'}
-                        </p>
-                        {recQuarter && (
-                          <div className="grid grid-cols-2 gap-3 text-[11px] pt-1">
-                            <div className="p-2.5 bg-amber-50 dark:bg-amber-950/20 rounded-lg border border-amber-200 dark:border-amber-900">
-                              <span className="block font-semibold text-amber-800 dark:text-amber-300">
-                                Quarterly Contractor Grade ({recQuarter.fiscalYearLabel} • {recQuarter.quarterLabel})
-                              </span>
-                              <span className="text-base font-black text-amber-900 dark:text-amber-100">
-                                Grade {recQuarter.contractorGrade} • {recQuarter.contractorStanding}
-                              </span>
-                            </div>
-                            <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/20 rounded-lg border border-indigo-200 dark:border-indigo-900">
-                              <span className="block font-semibold text-indigo-800 dark:text-indigo-300">
-                                Quarterly Consultant Grade ({recQuarter.fiscalYearLabel} • {recQuarter.quarterLabel})
-                              </span>
-                              <span className="text-base font-black text-indigo-900 dark:text-indigo-100">
-                                Grade {recQuarter.consultantGrade} • {recQuarter.consultantStanding}
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                        {selectedGradingDetailModal.notes && (
-                          <p>
-                            <strong>Audit Notes:</strong> {selectedGradingDetailModal.notes}
-                          </p>
-                        )}
-                      </div>
-                    </div>
                   </div>
                 );
               })()}

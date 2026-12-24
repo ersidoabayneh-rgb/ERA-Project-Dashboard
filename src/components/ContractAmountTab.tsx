@@ -91,12 +91,12 @@ export const ContractAmountTab: React.FC<Props> = ({
     );
   }, [currentUser]);
 
-  const consultant = propConsultant || project.supervisionConsultant || {
+  const consultant: SupervisionConsultantInfo = propConsultant || project.supervisionConsultant || {
     firmName: project.consultant || 'Supervision Consultant',
     enableUsdPayments: false,
     personnel: [],
     invoices: [],
-    contractRefNo: project.contractNo || 'ERA/SC/01',
+    contractRefNo: 'ERA/SC/01',
     contractSignDate: project.signDate || '',
     commencementDate: project.startDate || '',
     originalCompletionDate: '',
@@ -324,7 +324,7 @@ export const ContractAmountTab: React.FC<Props> = ({
     }
   };
 
-  const effRate = exchangeRate && exchangeRate > 0 ? exchangeRate : (consultant?.exchangeRate || project?.exchangeRate || 125.0);
+  const effRate = exchangeRate && exchangeRate > 0 ? exchangeRate : (consultant?.exchangeRate || project?.usdExchangeRate || 125.0);
   const [rateInput, setRateInput] = useState<number>(effRate);
 
   useEffect(() => {
@@ -459,7 +459,11 @@ export const ContractAmountTab: React.FC<Props> = ({
       groups: constructionSubtotals.groups,
       dlpGroups: dlpSubtotals.groups,
       totalConstrMm,
+      totalConstrEtb: constructionSubtotals.totalConstrEtb,
+      totalConstrUsd: constructionSubtotals.totalConstrUsd,
       totalDlpMm,
+      totalDlpEtb: dlpSubtotals.totalDlpEtb,
+      totalDlpUsd: dlpSubtotals.totalDlpUsd,
       grandTotalMm,
       grandTotalFeesEtb,
       grandTotalFeesUsd
@@ -526,6 +530,10 @@ export const ContractAmountTab: React.FC<Props> = ({
         reimbursableList: updatedList,
         reimbursableTotal: newTotal,
         summary: {
+          fees: currentSchedule.summary?.fees ?? 0,
+          contingency: currentSchedule.summary?.contingency ?? 0,
+          vat: currentSchedule.summary?.vat ?? 0,
+          subTotal: currentSchedule.summary?.subTotal ?? 0,
           ...(currentSchedule.summary || {}),
           reimbursableExpenses: newTotal
         }
@@ -1055,7 +1063,7 @@ export const ContractAmountTab: React.FC<Props> = ({
       onUpdateProject({
         supervisionConsultant: updatedConsultant,
         enableUsdPayments: true,
-        exchangeRate: newExchangeRate
+        usdExchangeRate: newExchangeRate
       }, 'currency_split');
     }
 

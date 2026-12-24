@@ -191,13 +191,13 @@ export default function ConsultantPerformanceKpiWidget({
   }, [isViewingHistorical, selectedTenureConsultantId, consultant.previousConsultants]);
 
   // Evaluation Criteria & Weightage state
-  const evaluationCriteria = useMemo(() => {
+  const evaluationCriteria: EvaluationCriteriaItem[] = useMemo(() => {
     if (isViewingHistorical && historicalConsultant?.evaluationCriteria && historicalConsultant.evaluationCriteria.length > 0) {
       return historicalConsultant.evaluationCriteria;
     }
     return consultant.evaluationCriteria && consultant.evaluationCriteria.length > 0
       ? consultant.evaluationCriteria
-      : DEFAULT_EVALUATION_CRITERIA;
+      : (DEFAULT_EVALUATION_CRITERIA as EvaluationCriteriaItem[]);
   }, [consultant.evaluationCriteria, isViewingHistorical, historicalConsultant]);
 
   const targetOverrides = useMemo(() => {
@@ -631,10 +631,10 @@ export default function ConsultantPerformanceKpiWidget({
               ...r,
               consultantName: updatedConsultant.firmName || r.consultantName,
               residentEngineer: updatedConsultant.residentEngineerName || r.residentEngineer,
-              consultantSlaTurnaroundScore: nextMonthlyRec.slaTurnaroundScore,
-              consultantFiveDimScore: nextMonthlyRec.fiveDimScore,
-              consultantOverallScore: nextMonthlyRec.overallScore,
-              consultantGrade: nextMonthlyRec.officialGrade.replace('Grade ', '').trim() || r.consultantGrade,
+              consultantSlaTurnaroundScore: nextMonthlyRec.slaTurnaroundScore ?? r.consultantSlaTurnaroundScore,
+              consultantFiveDimScore: nextMonthlyRec.fiveDimScore ?? r.consultantFiveDimScore,
+              consultantOverallScore: nextMonthlyRec.overallScore ?? r.consultantOverallScore,
+              consultantGrade: (nextMonthlyRec.officialGrade || '').replace('Grade ', '').trim() || r.consultantGrade,
               consultantStanding: nextMonthlyRec.officialStanding || nextMonthlyRec.standing || r.consultantStanding,
               ...gradingPatch
             }
@@ -1649,7 +1649,21 @@ export default function ConsultantPerformanceKpiWidget({
             </div>
             <ComprehensiveConsultantEvaluationMatrixView
               project={project}
-              consultant={isViewingHistorical && historicalConsultant ? historicalConsultant : consultant}
+              consultant={
+                isViewingHistorical && historicalConsultant
+                  ? {
+                      ...consultant,
+                      ...historicalConsultant,
+                      associationType: (historicalConsultant.associationType as SupervisionConsultantInfo['associationType']) ?? consultant.associationType,
+                      performanceRating: (historicalConsultant.performanceRating as SupervisionConsultantInfo['performanceRating']) ?? consultant.performanceRating,
+                      contractSignDate: consultant.contractSignDate,
+                      originalCompletionDate: historicalConsultant.originalCompletionDate ?? consultant.originalCompletionDate,
+                      originalFeeEtb: historicalConsultant.originalFeeEtb ?? consultant.originalFeeEtb,
+                      personnel: historicalConsultant.personnel ?? [],
+                      invoices: historicalConsultant.invoices ?? []
+                    }
+                  : consultant
+              }
               onUpdateConsultant={onUpdateConsultant}
               isReadonly={effectiveReadonly}
               isAdmin={isAdmin || isEraUser || isContractorUser}

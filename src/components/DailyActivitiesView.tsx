@@ -1183,7 +1183,7 @@ export default function DailyActivitiesView({
       toolboxAttendees: Number(s.toolboxAttendees) || 0,
       safetyChecklistNote: s.safetyChecklistNote || '',
       updatedAt: nowIso,
-      updatedBy: s.currentUserObj?.username || s.currentUserObj?.name || 'Construction Manager'
+      updatedBy: s.currentUserObj?.username || s.currentUserObj?.fullName || 'Construction Manager'
     };
 
     const prevDayProductionList = s.project.dailySiteLogs?.[s.selectedDate]?.productionList || [];

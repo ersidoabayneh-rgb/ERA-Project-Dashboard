@@ -563,7 +563,8 @@ export default function GroupReportGenerator({
     q4Era: number;
     contractorMonths: number[]; // 12 numbers
     eraMonths: number[];        // 12 numbers
-    efyLabel: string;
+    efyLabel?: string;
+    isDeleted?: boolean;
   }
 
   // List of available EFY baseline plan years in the system (supporting past and future fiscal years)
@@ -1157,8 +1158,17 @@ export default function GroupReportGenerator({
       currentYearDrafts[project.id] = {
         contractorEfy: 0,
         eraEfy: 0,
+        q1Contractor: 0,
+        q2Contractor: 0,
+        q3Contractor: 0,
+        q4Contractor: 0,
+        q1Era: 0,
+        q2Era: 0,
+        q3Era: 0,
+        q4Era: 0,
         contractorMonths: Array(12).fill(0),
         eraMonths: Array(12).fill(0),
+        efyLabel: selectedPlanningEfy,
         isDeleted: true
       };
       return {
@@ -2370,6 +2380,9 @@ export default function GroupReportGenerator({
     const resolvedSubmittalsCount = resolvedSubmittals.length;
     const onTimeSubmittalsCount = resolvedSubmittals.filter(s => s.isOnTime).length;
     const overdueSubmittalsCount = submittalsList.filter(s => s.isOverdue || s.status === 'Overdue').length;
+    const pendingRfisCount = submittalsList.filter(
+      s => s.type === 'RFI' && (s.actualDays === undefined || s.actualDays === null) && s.status !== 'Approved / Closed' && s.status !== 'Approved with Comments'
+    ).length;
 
     const slaComplianceRatePct = resolvedSubmittalsCount > 0
       ? Math.round((onTimeSubmittalsCount / resolvedSubmittalsCount) * 100)
@@ -2706,6 +2719,7 @@ export default function GroupReportGenerator({
       resolvedSubmittalsCount,
       onTimeSubmittalsCount,
       overdueSubmittalsCount,
+      pendingRfisCount,
       slaComplianceRatePct,
       avgTurnaroundDays,
       avgRfiDays,
@@ -3322,6 +3336,7 @@ export default function GroupReportGenerator({
         avgSlaRate: 0,
         avgTurnaroundDays: 0,
         totalOverdueSubmittals: 0,
+        totalPendingRfis: 0,
         totalKeyStaff: 0,
         activeKeyStaff: 0,
         mobilizationRatePct: 0,
@@ -3343,6 +3358,7 @@ export default function GroupReportGenerator({
     let sumSlaRate = 0;
     let sumTurnaround = 0;
     let totalOverdueSubmittals = 0;
+    let totalPendingRfis = 0;
     let totalKeyStaff = 0;
     let activeKeyStaff = 0;
     let maturedIpcCount = 0;
@@ -3356,6 +3372,7 @@ export default function GroupReportGenerator({
       sumSlaRate += c.slaComplianceRatePct;
       sumTurnaround += c.avgTurnaroundDays;
       totalOverdueSubmittals += c.overdueSubmittalsCount;
+      totalPendingRfis += c.pendingRfisCount;
       totalKeyStaff += c.keyStaffCount;
       activeKeyStaff += c.activeKeyStaffCount;
       maturedIpcCount += c.maturedIpcCount;
@@ -3389,6 +3406,7 @@ export default function GroupReportGenerator({
       avgSlaRate: Math.round((sumSlaRate / totalCount) * 10) / 10,
       avgTurnaroundDays: Math.round((sumTurnaround / totalCount) * 10) / 10,
       totalOverdueSubmittals,
+      totalPendingRfis,
       totalKeyStaff,
       activeKeyStaff,
       mobilizationRatePct,
@@ -3966,7 +3984,7 @@ export default function GroupReportGenerator({
           }
 
           totalAllocatedMM += (person.manMonthsAllocated || 0);
-          totalExpendedMM += (person.manMonthsExpended || 0);
+          totalExpendedMM += (person.manMonthsInput ?? person.manMonthsExpended ?? 0);
         });
 
         const invoices = sc.invoices || [];
@@ -8887,7 +8905,7 @@ export default function GroupReportGenerator({
     totalTodateVar: number;
     todateRatio: number;
     avgTodatePct: number;
-    healthStatus: 'Ahead' | 'On Track' | 'Lagging' | 'Critical';
+    healthStatus: 'Ahead' | 'On Track' | 'Good' | 'Needs Improvement' | 'Lagging' | 'Critical';
   }
 
   const directorateComparisonSummary = useMemo<GroupProgressAggregate[]>(() => {
@@ -8935,7 +8953,7 @@ export default function GroupReportGenerator({
 
       return {
         name,
-        type: 'directorate',
+        type: 'directorate' as const,
         projectCount: count,
         totalLengthKm: totalLen,
         avgLengthKm: avgLen,
@@ -9018,7 +9036,7 @@ export default function GroupReportGenerator({
 
       return {
         name,
-        type: 'pmo',
+        type: 'pmo' as const,
         projectCount: count,
         totalLengthKm: totalLen,
         avgLengthKm: avgLen,
@@ -9848,7 +9866,7 @@ export default function GroupReportGenerator({
       doc.text(`${idx + 1}`, 40 + 3, y + 12);
       
       let textY = y + 10;
-      cellText.forEach((line) => {
+      cellText.forEach((line: string) => {
         doc.text(line, 40 + staticW.no + 4, textY);
         textY += 7.5;
       });
@@ -11700,35 +11718,6 @@ export default function GroupReportGenerator({
                   className="w-full flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 disabled:opacity-50 text-slate-700 dark:text-slate-200 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer border border-slate-200 dark:border-slate-600"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> Export Bonds CSV
-                </button>
-              </>
-            ) : reportMode === 'progressComparison' ? (
-              <>
-                <button
-                  onClick={handleExportProgressComparisonPDF}
-                  id="btn-export-comparison-pdf"
-                  disabled={groupComparisonMatrix.length === 0 || !activeMilestone}
-                  className="w-full flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-2 rounded-lg text-xs font-extrabold shadow-2xs transition cursor-pointer"
-                  title="Export Group Portfolio Comparison Summary PDF for all multiple projects"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Export Portfolio PDF
-                </button>
-                <button
-                  onClick={handleExportDirectoratePmoSummaryPDF}
-                  id="btn-export-directorate-pmo-summary-sidebar"
-                  disabled={!activeMilestone}
-                  className="w-full flex items-center justify-center gap-1.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white py-1.5 rounded-lg text-xs font-bold shadow-2xs transition cursor-pointer"
-                  title="Export aggregated Directorate & PMO Group Performance Summary PDF"
-                >
-                  <Building2 className="w-3.5 h-3.5" /> Export Directorate & PMO PDF
-                </button>
-                <button
-                  onClick={handleExportProgressComparisonCSV}
-                  id="btn-export-comparison-csv"
-                  disabled={groupComparisonMatrix.length === 0 || !activeMilestone}
-                  className="w-full flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-650 disabled:opacity-50 text-slate-700 dark:text-slate-200 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer border border-slate-200 dark:border-slate-600"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Export Comparison CSV
                 </button>
               </>
             ) : (
@@ -14835,7 +14824,7 @@ export default function GroupReportGenerator({
                                           <Users className="w-3.5 h-3.5" /> Supervision Consultant Staff Roster & Workload Ledger
                                         </h4>
                                         <p className="text-[10px] text-slate-450 dark:text-slate-500 font-bold uppercase mt-0.5">
-                                          Firm: {sc?.firmName || p.consultant || 'N/A'} • Contract Ref: {sc?.contractRef || 'Standard FIDIC White Book'}
+                                          Firm: {sc?.firmName || p.consultant || 'N/A'} • Contract Ref: {sc?.contractRefNo || 'Standard FIDIC White Book'}
                                         </p>
                                       </div>
                                       <div className="flex items-center gap-2">

@@ -153,7 +153,7 @@ export default function SettingsView({
         (!currentProject?.id || l.projectId === currentProject.id)
     );
     const loggedHistoryIds = new Set(validLogs.map(l => l.draftId).filter(Boolean));
-    const extraHistory = (currentProject?.history || []).filter(h => h && !loggedHistoryIds.has(h.id)).length;
+    const extraHistory = (currentProject?.history || []).filter(h => h && h.id && !loggedHistoryIds.has(h.id)).length;
     return validLogs.length + extraHistory;
   }, [auditLogs, currentProject]);
   const [tcpiThresholdDraft, setTcpiThresholdDraft] = useState<number>(() => {

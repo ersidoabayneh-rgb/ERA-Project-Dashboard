@@ -1309,7 +1309,7 @@ export default function SupervisionConsultantView({
   };
 
   // Helper to commit consultant changes to project
-  const saveConsultantData = (updatedConsultant: SupervisionConsultantInfo, actionDescription: string) => {
+  const saveConsultantData = (updatedConsultant: SupervisionConsultantInfo, actionDescription: string = 'Updated consultant record') => {
     if (!onUpdateProject) return;
     const cleanFirmName = (updatedConsultant.firmName || '').trim();
     onUpdateProject({
@@ -3998,7 +3998,7 @@ export default function SupervisionConsultantView({
                           <span className="text-slate-500 text-[11px] font-medium">Contract Rate (ETB):</span>
                           <button
                             type="button"
-                            onClick={() => setActiveTab('contract_amount')}
+                            onClick={() => setActiveTab('contract_data')}
                             className="font-mono font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
                             title="Inspect in Table 2 / Table 3 of Contract Amount"
                           >
@@ -4013,7 +4013,7 @@ export default function SupervisionConsultantView({
                             <span className="text-purple-700 dark:text-purple-300 text-[11px] font-semibold">Contract Rate (USD):</span>
                             <button
                               type="button"
-                              onClick={() => setActiveTab('contract_amount')}
+                              onClick={() => setActiveTab('contract_data')}
                               className="font-mono font-bold text-purple-700 dark:text-purple-300 hover:underline flex items-center gap-1 cursor-pointer"
                               title="Inspect in USD Split Settings of Contract Amount"
                             >
@@ -4299,7 +4299,7 @@ export default function SupervisionConsultantView({
                             <td className="py-3 px-3 text-right">
                               <button
                                 type="button"
-                                onClick={() => setActiveTab('contract_amount')}
+                                onClick={() => setActiveTab('contract_data')}
                                 className="font-mono font-bold text-xs text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
                                 title="Inspect in Table 2 / Table 3 of Contract Amount"
                               >
@@ -4312,7 +4312,7 @@ export default function SupervisionConsultantView({
                               <td className="py-3 px-3 text-right bg-purple-50/20 dark:bg-purple-950/10">
                                 <button
                                   type="button"
-                                  onClick={() => setActiveTab('contract_amount')}
+                                  onClick={() => setActiveTab('contract_data')}
                                   className="font-mono font-bold text-xs text-purple-600 dark:text-purple-400 hover:underline cursor-pointer"
                                   title="Inspect in USD Split Settings of Contract Amount"
                                 >
@@ -4586,7 +4586,7 @@ export default function SupervisionConsultantView({
               }}
               onBackToLedger={() => setInvoiceViewMode('table')}
               onSelectInvoice={(inv) => setSelectedInvoiceForPdfModal(inv)}
-              onNavigateToContractAmount={() => setActiveTab('contract_amount')}
+              onNavigateToContractAmount={() => setActiveTab('contract_data')}
             />
           ) : invoiceViewMode === 'cards' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

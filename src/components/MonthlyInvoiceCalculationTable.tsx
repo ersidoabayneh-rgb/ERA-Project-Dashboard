@@ -66,6 +66,7 @@ export interface EditableStaffRow {
   precedingAmount: number;
   precedingAmountUsd?: number;
   thisInvoiceAmount?: number;
+  thisInvoiceAmountUsd?: number;
   dailyReimbursableRate?: number;
   // Directory Linkage & Replacement Tracking
   status?: 'Active' | 'Demobilized' | 'Replaced' | 'On Leave' | string;
@@ -105,6 +106,7 @@ export interface EditableDefectLiabilityRow {
   id: string;
   position: string;
   name?: string;
+  category?: string;
   unit: string;
   rate: number;
   rateUsd?: number;
@@ -239,7 +241,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   const [bankName, setBankName] = useState<string>('Commercial Bank Of Ethiopia');
   const [bankBranch, setBankBranch] = useState<string>('Finfine Branch');
   const [bankAccountNo, setBankAccountNo] = useState<string>('1000001814226');
-  const [projectContractNo, setProjectContractNo] = useState<string>(project.contractNo || 'S/71/NCB/RP/GOE/2012');
+  const [projectContractNo, setProjectContractNo] = useState<string>(consultant.contractRefNo || 'S/71/NCB/RP/GOE/2012');
 
   // Workflow / Payment fields
   const [status, setStatus] = useState<ConsultantInvoice['status']>('Submitted');
@@ -267,7 +269,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   const [reimbursableRows, setReimbursableRows] = useState<EditableReimbursableRow[]>(() => {
     const list = consultant.contractAmountSchedule?.condition1?.reimbursableList;
     const hasOldPlaceholder = list && list.length === 3 && list[0].item === 'Per diem';
-    const sourceList = (list && list.length > 0 && !hasOldPlaceholder)
+    const sourceList: ContractReimbursableCondition1[] = (list && list.length > 0 && !hasOldPlaceholder)
       ? list
       : OFFICIAL_DKS_REIMBURSABLE_DEFAULT.map(d => ({
           id: d.id,
@@ -276,8 +278,10 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           description: d.description,
           unit: d.unit,
           rate: d.rate,
+          rateUsd: d.rateUsd,
           contractQty: d.contractQty,
           amountEtb: d.contractAmount,
+          amountUsd: d.contractAmountUsd,
           contractAmount: d.contractAmount,
           basis: d.basis || ''
         }));
@@ -528,7 +532,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
       // Match cumulative preceding values
       const pId = matchedPersonnel?.id || s.id;
-      const cumulative = cumulativeInputs[s.id] || (matchedPersonnel ? cumulativeInputs[matchedPersonnel.id] : undefined) || cumulativeInputs[pId] || { qty: 0, amount: 0 };
+      const cumulative = (s.id ? cumulativeInputs[s.id] : undefined) || (matchedPersonnel?.id ? cumulativeInputs[matchedPersonnel.id] : undefined) || (pId ? cumulativeInputs[pId] : undefined) || { qty: 0, amount: 0 };
 
       const staffName = (matchedPersonnel?.name && matchedPersonnel.name !== 'To be nominated' && matchedPersonnel.name !== 'TBN')
         ? matchedPersonnel.name
@@ -816,7 +820,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
     // Always link staff rows from assigned personnel directory
     syncStaffRowsFromAssignedPersonnel();
-  }, [activeInvoice, consultant.personnel, consultant.firmName, consultant.residentEngineerName, project.contractNo]);
+  }, [activeInvoice, consultant.personnel, consultant.firmName, consultant.residentEngineerName, consultant.contractRefNo]);
 
   useEffect(() => {
     setTotalDaysInMonth(new Date(billingYear, new Date(`${billingMonth} 1, ${billingYear}`).getMonth() + 1, 0).getDate());
@@ -1804,7 +1808,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
     if (consultant.enableUsdPayments) {
       const c1 = consultant.contractAmountSchedule?.condition1;
-      const c1ExchangeRate = Number(c1?.currencySplitExchangeRate || c1?.exchangeRate || 120);
+      const c1ExchangeRate = Number(c1?.currencySplitSettings?.exchangeRate || consultant.exchangeRate || project.usdExchangeRate || 120);
 
       staffRows.forEach(s => {
         const qty = s.daysWorked > 0 ? Number((s.daysWorked / totalDaysInMonth).toFixed(2)) : 0;
@@ -1813,7 +1817,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         );
         let usdRateForStaff = 0;
         if (matchedC1) {
-          if (matchedC1.splitType === 'fixed_amount' && matchedC1.fixedUsdRate !== undefined) {
+          if ((matchedC1.splitType === 'fixed' || matchedC1.splitType === 'fixed_amount') && matchedC1.fixedUsdRate !== undefined) {
             usdRateForStaff = Number(matchedC1.fixedUsdRate) || 0;
           } else if (matchedC1.usdPercentage && matchedC1.usdPercentage > 0) {
             usdRateForStaff = Number(((s.rate * matchedC1.usdPercentage / 100) / (c1ExchangeRate || 120)).toFixed(2));
@@ -1830,7 +1834,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         );
         let usdAmount = 0;
         if (matchedReimb) {
-          if (matchedReimb.splitType === 'fixed_amount' && matchedReimb.fixedUsdAmount !== undefined) {
+          if ((matchedReimb.splitType === 'fixed' || matchedReimb.splitType === 'fixed_amount') && matchedReimb.fixedUsdAmount !== undefined) {
             const ratio = (Number(matchedReimb.amountEtb) || 1) > 0 ? (r.thisInvoiceAmount / Number(matchedReimb.amountEtb)) : 1;
             usdAmount = Number((matchedReimb.fixedUsdAmount * ratio).toFixed(2));
           } else if (matchedReimb.usdPercentage && matchedReimb.usdPercentage > 0) {
@@ -2141,7 +2145,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
     if (consultant.enableUsdPayments) {
       const c1 = consultant.contractAmountSchedule?.condition1;
-      const c1ExchangeRate = Number(c1?.currencySplitExchangeRate || c1?.exchangeRate || 120);
+      const c1ExchangeRate = Number(c1?.currencySplitSettings?.exchangeRate || consultant.exchangeRate || project.usdExchangeRate || 120);
 
       // 1. Staff fees USD portion
       staffRows.forEach(s => {
@@ -2152,7 +2156,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
         let usdRateForStaff = 0;
         if (matchedC1) {
-          if (matchedC1.splitType === 'fixed_amount' && matchedC1.fixedUsdRate !== undefined) {
+          if ((matchedC1.splitType === 'fixed' || matchedC1.splitType === 'fixed_amount') && matchedC1.fixedUsdRate !== undefined) {
             usdRateForStaff = Number(matchedC1.fixedUsdRate) || 0;
           } else if (matchedC1.usdPercentage && matchedC1.usdPercentage > 0) {
             usdRateForStaff = Number(((s.rate * matchedC1.usdPercentage / 100) / (c1ExchangeRate || 120)).toFixed(2));
@@ -2178,7 +2182,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         );
         let usdAmount = 0;
         if (matchedReimb) {
-          if (matchedReimb.splitType === 'fixed_amount' && matchedReimb.fixedUsdAmount !== undefined) {
+          if ((matchedReimb.splitType === 'fixed' || matchedReimb.splitType === 'fixed_amount') && matchedReimb.fixedUsdAmount !== undefined) {
             const ratio = (Number(matchedReimb.amountEtb) || 1) > 0 ? (r.thisInvoiceAmount / Number(matchedReimb.amountEtb)) : 1;
             usdAmount = Number((matchedReimb.fixedUsdAmount * ratio).toFixed(2));
           } else if (matchedReimb.usdPercentage && matchedReimb.usdPercentage > 0) {

@@ -417,8 +417,8 @@ export default function KpiProgressTrendsChart({
         latestActual: 0,
         latestVariance: 0,
         latestSpi: 1.0,
-        sixMonthGainTarget: 0,
-        sixMonthGainActual: 0,
+        twelveMonthGainTarget: 0,
+        twelveMonthGainActual: 0,
         avgMonthlyRate: 0,
         avgTargetRate: 0,
         status: 'On Track' as const

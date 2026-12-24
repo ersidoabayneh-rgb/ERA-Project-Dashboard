@@ -527,7 +527,7 @@ export function setStandardRiskEvaluationWeights(
   return { ...normalized };
 }
 
-export function buildKpiHierarchy(ct: 'DB' | 'DBB', project?: Project) {
+export function buildKpiHierarchy(ct: 'DB' | 'DBB' | string, project?: Project) {
   const goals = [
     { id: 'G1', name: 'Physical Progress', wt: 100, sscs: [
         { id: 'SC1.1', name: 'Monthly Progress', wt: 25, items: [
@@ -992,7 +992,7 @@ export function flattenKpi(goals: ReturnType<typeof buildKpiHierarchy>, zeroDefa
   return arr;
 }
 
-export function generateKpiAllocated(ct: 'DB' | 'DBB', zeroDefault: boolean = false): KpiAllocatedItem[] {
+export function generateKpiAllocated(ct: 'DB' | 'DBB' | string, zeroDefault: boolean = false): KpiAllocatedItem[] {
   return flattenKpi(buildKpiHierarchy(ct), zeroDefault);
 }
 

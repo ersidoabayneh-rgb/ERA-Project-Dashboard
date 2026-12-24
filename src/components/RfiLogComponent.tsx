@@ -3350,7 +3350,7 @@ export default function RfiLogComponent({
                             {att.url && (
                               <button
                                 type="button"
-                                onClick={() => handleViewPdf(att.url, att.name)}
+                                onClick={() => handleViewPdf(att.url || '', att.name)}
                                 className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 text-indigo-600 rounded-lg"
                                 title="Preview PDF"
                               >
@@ -3606,7 +3606,7 @@ export default function RfiLogComponent({
                       <div className="flex items-center gap-1.5 shrink-0 ml-2">
                         {att.url && (
                           <button
-                            onClick={() => handleViewPdf(att.url, att.name)}
+                            onClick={() => handleViewPdf(att.url || '', att.name)}
                             className="px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 font-bold rounded-xl text-xs flex items-center gap-1 transition"
                             title="Preview PDF document"
                           >

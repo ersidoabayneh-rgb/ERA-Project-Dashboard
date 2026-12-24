@@ -512,7 +512,9 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
   }, [dynamicCriteriaList, evaluations]);
 
   // UI Filter states
-  const [contractTypeFilter, setContractTypeFilter] = useState<'ALL' | 'DB' | 'DBB'>(() => project.contractType || 'DBB');
+  const [contractTypeFilter, setContractTypeFilter] = useState<'ALL' | 'DB' | 'DBB'>(() =>
+    (project.contractType === 'DB' || project.contractType === 'DBB') ? project.contractType : 'DBB'
+  );
   const [selectedDimension, setSelectedDimension] = useState<DimensionId | 'ALL'>('A');
   const [selectedParentId, setSelectedParentId] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -528,7 +530,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
   // Sync contractTypeFilter if project.contractType updates
   useEffect(() => {
-    if (project.contractType) {
+    if (project.contractType === 'DB' || project.contractType === 'DBB') {
       setContractTypeFilter(project.contractType);
     }
   }, [project.contractType]);
@@ -1138,7 +1140,33 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
       activeEvaluationTarget: activeEvaluationEntity,
       enableMemberBreakdown: enableMemberBreakdown,
       evaluationChangeLog: changeLog,
-      dimensionScores: averagedScoreResult.dimensionScores,
+      dimensionScores: {
+        A: {
+          earnedScore: averagedScoreResult.dimensionBreakdown.A.earned,
+          maxScore: averagedScoreResult.dimensionBreakdown.A.maxWeight,
+          scorePct: averagedScoreResult.dimensionBreakdown.A.percentage
+        },
+        B: {
+          earnedScore: averagedScoreResult.dimensionBreakdown.B.earned,
+          maxScore: averagedScoreResult.dimensionBreakdown.B.maxWeight,
+          scorePct: averagedScoreResult.dimensionBreakdown.B.percentage
+        },
+        C: {
+          earnedScore: averagedScoreResult.dimensionBreakdown.C.earned,
+          maxScore: averagedScoreResult.dimensionBreakdown.C.maxWeight,
+          scorePct: averagedScoreResult.dimensionBreakdown.C.percentage
+        },
+        D: {
+          earnedScore: averagedScoreResult.dimensionBreakdown.D.earned,
+          maxScore: averagedScoreResult.dimensionBreakdown.D.maxWeight,
+          scorePct: averagedScoreResult.dimensionBreakdown.D.percentage
+        },
+        E: {
+          earnedScore: averagedScoreResult.dimensionBreakdown.E.earned,
+          maxScore: averagedScoreResult.dimensionBreakdown.E.maxWeight,
+          scorePct: averagedScoreResult.dimensionBreakdown.E.percentage
+        }
+      },
       overallEvaluationScore: averagedScoreResult.totalScore,
       officialEvaluationGrade: averagedScoreResult.officialGrade as any,
       performanceRating: averagedScoreResult.totalScore as any,
@@ -2443,7 +2471,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
               <div className="space-y-2.5">
                 {customThresholds.map((tier, tierIdx) => {
-                  const isCurrent = evaluationResult.compositeScore >= tier.minScore && evaluationResult.compositeScore <= tier.maxScore;
+                  const isCurrent = evaluationResult.compositeScore >= tier.minScore && evaluationResult.compositeScore <= (tier.maxScore ?? 100);
                   return (
                     <div
                       key={`thresh-view-${tier.id || 'tier'}-${tierIdx}`}
@@ -2759,7 +2787,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
-                All ({dynamicCriteriaList.filter(c => selectedDimension === 'ALL' || c.dim === selectedDimension).length})
+                All ({dynamicCriteriaList.filter(c => c.dim === selectedDimension).length})
               </button>
               <button
                 type="button"
@@ -2772,7 +2800,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 title="Criteria auto-calculated from Submittals and Project Database"
               >
                 <Zap className="w-3 h-3" />
-                Auto-Calculated ({dynamicCriteriaList.filter(c => (selectedDimension === 'ALL' || c.dim === selectedDimension) && (getCriterionSourceInfo(c).source === 'auto_submittal' || getCriterionSourceInfo(c).source === 'auto_database')).length})
+                Auto-Calculated ({dynamicCriteriaList.filter(c => c.dim === selectedDimension && (getCriterionSourceInfo(c).source === 'auto_submittal' || getCriterionSourceInfo(c).source === 'auto_database')).length})
               </button>
               <button
                 type="button"
@@ -2785,7 +2813,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 title="Submittal Logs & Turnaround SLAs"
               >
                 <FileText className="w-3 h-3" />
-                Submittals ({dynamicCriteriaList.filter(c => (selectedDimension === 'ALL' || c.dim === selectedDimension) && getCriterionSourceInfo(c).source === 'auto_submittal').length})
+                Submittals ({dynamicCriteriaList.filter(c => c.dim === selectedDimension && getCriterionSourceInfo(c).source === 'auto_submittal').length})
               </button>
               <button
                 type="button"
@@ -2798,7 +2826,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 title="Project Database (IPCs, SPI, Staff, Invoices, Safety)"
               >
                 <Database className="w-3 h-3" />
-                Project DB ({dynamicCriteriaList.filter(c => (selectedDimension === 'ALL' || c.dim === selectedDimension) && getCriterionSourceInfo(c).source === 'auto_database').length})
+                Project DB ({dynamicCriteriaList.filter(c => c.dim === selectedDimension && getCriterionSourceInfo(c).source === 'auto_database').length})
               </button>
               <button
                 type="button"
@@ -2811,7 +2839,7 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
                 title="Qualitative Supervisory Performance Criteria requiring User Evaluation"
               >
                 <Award className="w-3 h-3 text-amber-500" />
-                User Evaluation Option ({dynamicCriteriaList.filter(c => (selectedDimension === 'ALL' || c.dim === selectedDimension) && getCriterionSourceInfo(c).source === 'user_evaluation').length})
+                User Evaluation Option ({dynamicCriteriaList.filter(c => c.dim === selectedDimension && getCriterionSourceInfo(c).source === 'user_evaluation').length})
               </button>
               {overriddenCount > 0 && (
                 <button

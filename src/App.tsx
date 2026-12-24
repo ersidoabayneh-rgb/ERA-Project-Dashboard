@@ -1046,7 +1046,7 @@ export default function App() {
   const [showAdmin, setShowAdmin] = useState(false);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [selectedAdminUser, setSelectedAdminUser] = useState<string | null>(null);
-  const [selectedAdminTab, setSelectedAdminTab] = useState<'projects' | 'credentials' | 'activities'>('projects');
+  const [selectedAdminTab, setSelectedAdminTab] = useState<'projects' | 'pages' | 'credentials' | 'activities'>('projects');
   const [showApprovals, setShowApprovals] = useState(false);
   const [showDraftsPlayground, setShowDraftsPlayground] = useState(false);
   const [showProjectApprovalBanner, setShowProjectApprovalBanner] = useState(true);
@@ -3223,10 +3223,10 @@ let isBatchSyncRunning = false;
     // Clean up any user assignments for this project
     setUsersListState(prev => {
       const updatedUsers = prev.map(u => {
-        if (u.assignedProjects && u.assignedProjects.includes(id)) {
+        if (u.accessibleProjects && u.accessibleProjects.includes(id)) {
           return {
             ...u,
-            assignedProjects: u.assignedProjects.filter(pid => pid !== id)
+            accessibleProjects: u.accessibleProjects.filter((pid: string) => pid !== id)
           };
         }
         return u;
@@ -3236,7 +3236,7 @@ let isBatchSyncRunning = false;
       return updatedUsers;
     });
 
-    safeDeleteProject(id, projToDelete.name, currentUserObj?.name || currentUserObj?.username).catch(err => {
+    safeDeleteProject(id, projToDelete.name, currentUserObj?.fullName || currentUserObj?.username).catch(err => {
       console.warn('Cloud delete project warning:', err);
     });
 
@@ -3345,7 +3345,7 @@ let isBatchSyncRunning = false;
   };
 
   // General atomic updates to active project
-  const handleProjectUpdate = (fields: Partial<Project>, sectionName: string) => {
+  const handleProjectUpdate = (fields: Partial<Project>, sectionName: string = 'Project Update') => {
     if (!currentProject || !currentUserObj) return;
     const isAiChatUpdate = fields.aiChatHistory !== undefined || sectionName.includes('AI Chat');
 
@@ -4198,7 +4198,7 @@ let isBatchSyncRunning = false;
       alert('🔒 ACCESS RESTRICTED: Only Directorate Admin or Master Admin can validate and lock Project Information.');
       return;
     }
-    const lockedBy = currentUserObj.name || currentUserObj.username || 'Directorate Admin';
+    const lockedBy = currentUserObj.fullName || currentUserObj.username || 'Directorate Admin';
     handleProjectUpdate({
       isProjectInfoLocked: true,
       projectInfoLockedBy: lockedBy,
@@ -5090,7 +5090,7 @@ let isBatchSyncRunning = false;
                   }
                 }
                 const isUrgent = daysLeft !== null;
-                const isCritical = isUrgent && daysLeft <= 7;
+                const isCritical = daysLeft !== null && daysLeft <= 7;
 
                 return (
                   <div
@@ -6546,7 +6546,10 @@ let isBatchSyncRunning = false;
                   </div>
                   {currentUserObj?.assignedPages && currentUserObj.assignedPages.length > 0 && (
                     <button
-                      onClick={() => setActiveTab(currentUserObj.assignedPages[0])}
+                      onClick={() => {
+                        const firstPage = currentUserObj.assignedPages?.[0];
+                        if (firstPage) setActiveTab(firstPage);
+                      }}
                       className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition shadow-sm cursor-pointer"
                     >
                       Go to My Assigned Page
@@ -6817,7 +6820,7 @@ let isBatchSyncRunning = false;
               {activeTab === 'bonds' && (
                 <BondsGuaranteeView
                   project={currentProject}
-                  currentUser={currentUser}
+                  currentUser={currentUserObj || undefined}
                   onUpdateBonds={(bonds) => handleProjectUpdate({ bonds }, 'Bonds escrow amended')}
                 />
               )}
@@ -8834,6 +8837,7 @@ let isBatchSyncRunning = false;
                     </button>
                     <button
                       onClick={() => {
+                        if (!currentUserObj) return;
                         const approvedList = pendingApprovals.map(x => x.id === a.id ? { ...x, status: 'approved' as const, approvedBy: currentUserObj.username, approvedAt: new Date().toISOString() } : x);
                         setPendingApprovals(approvedList);
                         safeSetItem('era_appr_v28', JSON.stringify(approvedList));

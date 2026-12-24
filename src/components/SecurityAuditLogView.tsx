@@ -79,7 +79,7 @@ export const SecurityAuditLogView = ({
     // Include real project history actions that aren't already represented in workflowAuditLogs
     const loggedDraftIds = new Set(forProject.map(l => l.draftId).filter(Boolean));
     const historyEntries: WorkflowAuditLogEntry[] = (currentProject.history || [])
-      .filter(h => h && h.id && !loggedDraftIds.has(h.id))
+      .filter((h): h is NonNullable<typeof h> & { id: string } => Boolean(h && h.id && !loggedDraftIds.has(h.id)))
       .map(h => ({
         id: h.id,
         timestamp: h.timestamp,
