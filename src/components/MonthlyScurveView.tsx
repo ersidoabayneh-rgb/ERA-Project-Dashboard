@@ -565,8 +565,16 @@ export default function MonthlyScurveView({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Header and Controls */}
+    <div className="space-y-6">
+      {/* EFY Plan & Pavement Progress Schedule (Km) */}
+      <EfyPlanTableSection
+        project={project}
+        isReadonly={isReadonly}
+        currentUser={currentUser}
+        onSaveEfyPlans={onUpdateEfyPlans}
+      />
+
+      {/* S-Curve Analysis (Monthly Cumulative %) */}
       <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
@@ -1119,14 +1127,6 @@ export default function MonthlyScurveView({
           </table>
         </div>
       </div>
-
-      {/* EFY Plan & Pavement Progress Schedule (Km) */}
-      <EfyPlanTableSection
-        project={project}
-        isReadonly={isReadonly}
-        currentUser={currentUser}
-        onSaveEfyPlans={onUpdateEfyPlans}
-      />
     </div>
   );
 }

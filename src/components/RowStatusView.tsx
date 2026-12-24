@@ -1,29 +1,27 @@
-import React, { useMemo } from 'react';
-import { motion } from 'motion/react';
-import { 
-  ShieldCheck, 
-  Plus, 
-  Trash2, 
-  CheckCircle2, 
-  Coins, 
-  MapPin, 
-  Users, 
-  HelpCircle, 
-  TrendingUp, 
-  AlertCircle,
+import React, { useMemo, useState } from 'react';
+import {
+  Plus,
+  Trash2,
   AlertTriangle,
-  Zap,
-  Wrench,
-  Target,
+  CheckCircle2,
   Clock,
-  ArrowRight,
-  Scale,
-  Calendar
+  MapPin,
+  Filter,
 } from 'lucide-react';
-import { Project, RowMetric, RowCompensationItem, UtilityCompensationItem, RowStatusItem, formatAccounting } from '../types';
+import {
+  Project,
+  RowMetric,
+  RowCompensationItem,
+  UtilityCompensationItem,
+  RowStatusItem,
+  formatAccounting,
+} from '../types';
 import { defaultZeroRowMetrics, defaultProjectTemplate } from '../data/defaultProject';
 import { parseLocalDate, toInputDateStr, formatShortDateStr } from '../lib/dateUtils';
-import { getEffectiveRowEvaluation, normalizeRowSectionStatus as sharedNormalizeRowSectionStatus } from '../lib/rowUtils';
+import {
+  getEffectiveRowEvaluation,
+  normalizeRowSectionStatus as sharedNormalizeRowSectionStatus,
+} from '../lib/rowUtils';
 
 interface RowStatusViewProps {
   project: Project;
@@ -33,68 +31,83 @@ interface RowStatusViewProps {
   onUpdateRowStatus: (rowStatus: RowStatusItem[]) => void;
 }
 
-export default function RowStatusView({ 
-  project, 
-  onUpdateRowMetrics, 
+type SectionTab = 'all' | 'sections' | 'compensation' | 'utilities' | 'parameters';
+
+const TYPICAL_WOREDA_COMPENSATION_LIMIT_M = 500;
+const TYPICAL_PAP_LIMIT_PER_WOREDA = 5000;
+const TYPICAL_CORRIDOR_LENGTH_LIMIT_KM = 1000;
+
+export default function RowStatusView({
+  project,
+  onUpdateRowMetrics,
   onUpdateRowCompensation,
   onUpdateUtilityCompensation,
-  onUpdateRowStatus
+  onUpdateRowStatus,
 }: RowStatusViewProps) {
-  const metrics = (project.rowMetrics && project.rowMetrics.length > 0)
-    ? project.rowMetrics
-    : (project.id === 'proj_default' ? defaultProjectTemplate().rowMetrics : defaultZeroRowMetrics());
+  const [activeTab, setActiveTab] = useState<SectionTab>('all');
+  const [attentionOnly, setAttentionOnly] = useState(false);
+
+  const metrics =
+    project.rowMetrics && project.rowMetrics.length > 0
+      ? project.rowMetrics
+      : project.id === 'proj_default'
+        ? defaultProjectTemplate().rowMetrics
+        : defaultZeroRowMetrics();
+
   const compensations = project.rowCompensation || [];
+  const utilityCompensations = project.utilityCompensation || [];
+  const rowStatusItems = project.rowStatus || [];
 
   // Metrics handlers
-  const handleFieldChange = (idx: number, field: keyof RowMetric, value: any) => {
+  const handleFieldChange = (idx: number, field: keyof RowMetric, value: string) => {
     const updated = metrics.map((m, i) => {
-      if (i === idx) {
-        return {
-          ...m,
-          [field]: field === 'value' ? (parseFloat(value) || 0) : value
-        };
-      }
-      return m;
+      if (i !== idx) return m;
+      return {
+        ...m,
+        [field]: field === 'value' ? parseFloat(value) || 0 : value,
+      };
     });
     onUpdateRowMetrics(updated);
   };
 
   const handleAddRow = () => {
     const newMetric: RowMetric = {
-      name: 'New Right-Of-Way Metric',
+      name: 'New ROW / Utility Parameter',
       value: 0,
-      unit: 'Km'
+      unit: 'No.',
     };
     onUpdateRowMetrics([...metrics, newMetric]);
   };
 
-  const handleRemoveLastRow = () => {
-    if (metrics.length > 0) {
-      onUpdateRowMetrics(metrics.slice(0, -1));
-    }
-  };
-
-  // Compensation handlers
-  const handleCompFieldChange = (idx: number, field: keyof RowCompensationItem, value: any) => {
+  // ROW Compensation handlers
+  const handleCompFieldChange = (
+    idx: number,
+    field: keyof RowCompensationItem,
+    value: string
+  ) => {
     const updated = compensations.map((c, i) => {
-      if (i === idx) {
-        const nextItem = {
-          ...c,
-          [field]: field === 'affectedPaps' 
-            ? (parseInt(value) || 0) 
-            : (field === 'compensationRequired' || field === 'compensationPaid') 
-              ? (parseFloat(value) || 0) 
-              : value
-        };
-        // Auto-calculate unpaid balance
-        if (field === 'compensationRequired' || field === 'compensationPaid') {
-          const req = field === 'compensationRequired' ? (parseFloat(value) || 0) : (c.compensationRequired || 0);
-          const paid = field === 'compensationPaid' ? (parseFloat(value) || 0) : (c.compensationPaid || 0);
-          nextItem.unpaidBalance = req - paid;
-        }
-        return nextItem;
+      if (i !== idx) return c;
+      const nextItem: RowCompensationItem = {
+        ...c,
+        [field]:
+          field === 'affectedPaps'
+            ? parseInt(value, 10) || 0
+            : field === 'compensationRequired' || field === 'compensationPaid'
+              ? parseFloat(value) || 0
+              : value,
+      };
+      if (field === 'compensationRequired' || field === 'compensationPaid') {
+        const req =
+          field === 'compensationRequired'
+            ? parseFloat(value) || 0
+            : c.compensationRequired || 0;
+        const paid =
+          field === 'compensationPaid'
+            ? parseFloat(value) || 0
+            : c.compensationPaid || 0;
+        nextItem.unpaidBalance = req - paid;
       }
-      return c;
+      return nextItem;
     });
     onUpdateRowCompensation(updated);
   };
@@ -108,7 +121,7 @@ export default function RowStatusView({
       compensationPaid: 0,
       unpaidBalance: 0,
       status: 'Unpaid',
-      remarks: ''
+      remarks: '',
     };
     onUpdateRowCompensation([...compensations, newComp]);
   };
@@ -118,26 +131,32 @@ export default function RowStatusView({
   };
 
   // Utilities Compensation handlers
-  const utilityCompensations = project.utilityCompensation || [];
-
-  const handleUtilFieldChange = (idx: number, field: keyof UtilityCompensationItem, value: any) => {
+  const handleUtilFieldChange = (
+    idx: number,
+    field: keyof UtilityCompensationItem,
+    value: string
+  ) => {
     const updated = utilityCompensations.map((c, i) => {
-      if (i === idx) {
-        const nextItem = {
-          ...c,
-          [field]: (field === 'compensationRequired' || field === 'compensationPaid') 
-            ? (parseFloat(value) || 0) 
-            : value
-        };
-        // Auto-calculate unpaid balance by subtracting Paid from Required
-        if (field === 'compensationRequired' || field === 'compensationPaid') {
-          const req = field === 'compensationRequired' ? (parseFloat(value) || 0) : (c.compensationRequired || 0);
-          const paid = field === 'compensationPaid' ? (parseFloat(value) || 0) : (c.compensationPaid || 0);
-          nextItem.unpaidBalance = req - paid;
-        }
-        return nextItem;
+      if (i !== idx) return c;
+      const nextItem: UtilityCompensationItem = {
+        ...c,
+        [field]:
+          field === 'compensationRequired' || field === 'compensationPaid'
+            ? parseFloat(value) || 0
+            : value,
+      };
+      if (field === 'compensationRequired' || field === 'compensationPaid') {
+        const req =
+          field === 'compensationRequired'
+            ? parseFloat(value) || 0
+            : c.compensationRequired || 0;
+        const paid =
+          field === 'compensationPaid'
+            ? parseFloat(value) || 0
+            : c.compensationPaid || 0;
+        nextItem.unpaidBalance = req - paid;
       }
-      return c;
+      return nextItem;
     });
     onUpdateUtilityCompensation(updated);
   };
@@ -152,7 +171,7 @@ export default function RowStatusView({
       compensationPaid: 0,
       unpaidBalance: 0,
       status: 'Unpaid',
-      remarks: ''
+      remarks: '',
     };
     onUpdateUtilityCompensation([...utilityCompensations, newUtil]);
   };
@@ -161,105 +180,81 @@ export default function RowStatusView({
     onUpdateUtilityCompensation(utilityCompensations.filter((_, i) => i !== idx));
   };
 
-  // Calculate high-level summary stats for compensation
-  const totalRequired = compensations.reduce((sum, c) => sum + (parseFloat(c.compensationRequired as any) || 0), 0);
-  const totalPaid = compensations.reduce((sum, c) => sum + (parseFloat(c.compensationPaid as any) || 0), 0);
-  const totalUnpaid = compensations.reduce((sum, c) => sum + (parseFloat(c.unpaidBalance as any) || 0), 0);
-  const totalPaps = compensations.reduce((sum, c) => sum + (parseInt(c.affectedPaps as any) || 0), 0);
-
-  // Calculate stats for utilities compensation
-  const totalUtilRequired = utilityCompensations.reduce((sum, u) => sum + (parseFloat(u.compensationRequired as any) || 0), 0);
-  const totalUtilPaid = utilityCompensations.reduce((sum, u) => sum + (parseFloat(u.compensationPaid as any) || 0), 0);
-  const totalUtilUnpaid = utilityCompensations.reduce((sum, u) => sum + (parseFloat(u.unpaidBalance as any) || 0), 0);
-
-  const paymentRate = totalRequired > 0 ? (totalPaid / totalRequired) * 100 : 0;
-
-  // ROW Status Section Tracker handlers
-  const rowStatusItems = project.rowStatus || [];
-
-  const handleRowStatusFieldChange = (idx: number, field: keyof RowStatusItem, value: any) => {
+  // ROW Section Status handlers
+  const handleRowStatusFieldChange = (
+    idx: number,
+    field: keyof RowStatusItem,
+    value: string
+  ) => {
     const updated = rowStatusItems.map((item, i) => {
-      if (i === idx) {
-        const nextItem = {
-          ...item,
-          [field]: value
+      if (i !== idx) return item;
+      const nextItem: RowStatusItem = {
+        ...item,
+        [field]: value,
+      };
+
+      if (field === 'status' && value === 'Fully Handover' && !item.handedOverDate) {
+        nextItem.handedOverDate = toInputDateStr(new Date());
+      }
+
+      if (field === 'handedOverDate' && value) {
+        const currentNorm = (item.status || '').trim();
+        if (currentNorm !== 'Partially Handover' && currentNorm !== 'Partially Cleared') {
+          nextItem.status = 'Fully Handover';
+        }
+      }
+
+      if (field === 'from' || field === 'to') {
+        const fromStr = field === 'from' ? value : item.from;
+        const toStr = field === 'to' ? value : item.to;
+
+        const parseKm = (s: string) => {
+          if (!s) return null;
+          const clean = s.toLowerCase().replace(/km/g, '').replace(/\s/g, '');
+          if (clean.includes('+')) {
+            const parts = clean.split('+');
+            const km = parseFloat(parts[0]) || 0;
+            const m = parseFloat(parts[1]) || 0;
+            return km + m / 1000;
+          }
+          return parseFloat(clean);
         };
 
-        // Auto-fill today's date when marking a section as Fully Handover if no date is set yet
-        if (field === 'status' && value === 'Fully Handover' && !item.handedOverDate) {
-          nextItem.handedOverDate = toInputDateStr(new Date());
+        const fromVal = parseKm(fromStr);
+        const toVal = parseKm(toStr);
+        if (fromVal !== null && toVal !== null && !isNaN(fromVal) && !isNaN(toVal)) {
+          nextItem.length = `${Math.abs(toVal - fromVal).toFixed(2)} Km`;
         }
-
-        // Automatically mark section as Fully Handover when a handover date is inserted
-        // (preserve Partially Handover if the user already chose partial handover)
-        if (field === 'handedOverDate' && value) {
-          const currentNorm = (item.status || '').trim();
-          if (currentNorm !== 'Partially Handover' && currentNorm !== 'Partially Cleared') {
-            nextItem.status = 'Fully Handover';
-          }
-        }
-        
-        // Auto-calculate length if 'from' or 'to' changes
-        if (field === 'from' || field === 'to') {
-          const fromStr = field === 'from' ? value : item.from;
-          const toStr = field === 'to' ? value : item.to;
-          
-          const parseKm = (s: string) => {
-            if (!s) return null;
-            const clean = s.toLowerCase().replace(/km/g, '').replace(/\s/g, '');
-            if (clean.includes('+')) {
-              const parts = clean.split('+');
-              const km = parseFloat(parts[0]) || 0;
-              const m = parseFloat(parts[1]) || 0;
-              return km + (m / 1000);
-            }
-            return parseFloat(clean);
-          };
-          
-          const fromVal = parseKm(fromStr);
-          const toVal = parseKm(toStr);
-          if (fromVal !== null && toVal !== null && !isNaN(fromVal) && !isNaN(toVal)) {
-            const diff = Math.abs(toVal - fromVal);
-            nextItem.length = `${diff.toFixed(2)} Km`;
-          }
-        }
-        
-        return nextItem;
       }
-      return item;
+
+      return nextItem;
     });
     onUpdateRowStatus(updated);
   };
 
   const handleAddRowStatus = () => {
-    let lastFrom = "Km 0+000";
-    let lastTo = "Km 01+000";
+    let lastFrom = 'Km 0+000';
+    let lastTo = 'Km 01+000';
     if (rowStatusItems.length > 0) {
       const lastItem = rowStatusItems[rowStatusItems.length - 1];
       lastFrom = lastItem.to;
-      
+
       const parseKm = (s: string) => {
         const clean = s.toLowerCase().replace(/km/g, '').replace(/\s/g, '');
         if (clean.includes('+')) {
           const parts = clean.split('+');
-          const km = parseInt(parts[0]) || 0;
-          const m = parseInt(parts[1]) || 0;
+          const km = parseInt(parts[0], 10) || 0;
+          const m = parseInt(parts[1], 10) || 0;
           return km * 1000 + m;
         }
         return (parseFloat(clean) || 0) * 1000;
       };
-      
+
       const meters = parseKm(lastItem.to);
-      const nextMeters = meters + 1000; 
+      const nextMeters = meters + 1000;
       const kmPart = Math.floor(nextMeters / 1000);
       const mPart = nextMeters % 1000;
-      
-      const formatNum = (n: number, len: number) => {
-        let str = n.toString();
-        while (str.length < len) str = "0" + str;
-        return str;
-      };
-      lastTo = `Km ${formatNum(kmPart, 2)}+${formatNum(mPart, 3)}`;
+      lastTo = `Km ${String(kmPart).padStart(2, '0')}+${String(mPart).padStart(3, '0')}`;
     }
 
     const newRowStatus: RowStatusItem = {
@@ -269,7 +264,7 @@ export default function RowStatusView({
       length: '1.00 Km',
       contractorRequestDate: toInputDateStr(new Date()),
       status: 'Not Handover',
-      remark: ''
+      remark: '',
     };
     onUpdateRowStatus([...rowStatusItems, newRowStatus]);
   };
@@ -278,90 +273,60 @@ export default function RowStatusView({
     onUpdateRowStatus(rowStatusItems.filter((_, i) => i !== idx));
   };
 
-  // Typical Project Contract Limits for ROW & Utilities Compensation
-  const TYPICAL_WOREDA_COMPENSATION_LIMIT_M = 500; // 500 Million ETB
-  const TYPICAL_PAP_LIMIT_PER_WOREDA = 5000;
-  const TYPICAL_CORRIDOR_LENGTH_LIMIT_KM = 1000;
+  // Summary totals
+  const totalRequired = compensations.reduce(
+    (sum, c) => sum + (Number(c.compensationRequired) || 0),
+    0
+  );
+  const totalPaid = compensations.reduce(
+    (sum, c) => sum + (Number(c.compensationPaid) || 0),
+    0
+  );
+  const totalUnpaid = compensations.reduce(
+    (sum, c) => sum + (Number(c.unpaidBalance) || 0),
+    0
+  );
+  const totalPaps = compensations.reduce(
+    (sum, c) => sum + (Number(c.affectedPaps) || 0),
+    0
+  );
+  const rowPaymentRate = totalRequired > 0 ? (totalPaid / totalRequired) * 100 : 0;
 
-  // Validation and Contract Limit Warnings
-  const rowValidationWarnings = useMemo(() => {
-    const list: string[] = [];
+  const totalUtilRequired = utilityCompensations.reduce(
+    (sum, u) => sum + (Number(u.compensationRequired) || 0),
+    0
+  );
+  const totalUtilPaid = utilityCompensations.reduce(
+    (sum, u) => sum + (Number(u.compensationPaid) || 0),
+    0
+  );
+  const totalUtilUnpaid = utilityCompensations.reduce(
+    (sum, u) => sum + (Number(u.unpaidBalance) || 0),
+    0
+  );
+  const utilPaymentRate = totalUtilRequired > 0 ? (totalUtilPaid / totalUtilRequired) * 100 : 0;
 
-    metrics.forEach((m) => {
-      if ((m.value || 0) < 0) {
-        list.push(`Metric "${m.name}": Entered value cannot be negative (${m.value}).`);
-      }
-      if (m.unit?.toLowerCase().includes('km') && (m.value || 0) > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM) {
-        list.push(`Metric "${m.name}": Value (${m.value} Km) exceeds typical corridor length limit (${TYPICAL_CORRIDOR_LENGTH_LIMIT_KM} Km).`);
-      }
-    });
-
-    compensations.forEach((c) => {
-      if ((c.affectedPaps || 0) < 0) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): PAP count cannot be negative.`);
-      }
-      if ((c.affectedPaps || 0) > TYPICAL_PAP_LIMIT_PER_WOREDA) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): PAP count (${c.affectedPaps}) exceeds typical limit (${TYPICAL_PAP_LIMIT_PER_WOREDA} PAPs).`);
-      }
-      if ((c.compensationRequired || 0) < 0) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): Required budget cannot be negative.`);
-      }
-      if ((c.compensationPaid || 0) < 0) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): Paid budget cannot be negative.`);
-      }
-      if ((c.compensationRequired || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): Required budget (${formatAccounting(c.compensationRequired)} M) exceeds typical limit (${TYPICAL_WOREDA_COMPENSATION_LIMIT_M}M Birr).`);
-      }
-      if ((c.compensationPaid || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): Paid budget (${formatAccounting(c.compensationPaid)} M) exceeds typical limit (${TYPICAL_WOREDA_COMPENSATION_LIMIT_M}M Birr).`);
-      }
-      if ((c.compensationPaid || 0) > (c.compensationRequired || 0) && (c.compensationRequired || 0) > 0) {
-        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): Paid amount (${formatAccounting(c.compensationPaid)} M) exceeds required budget (${formatAccounting(c.compensationRequired)} M).`);
-      }
-    });
-
-    utilityCompensations.forEach((u) => {
-      if ((u.compensationRequired || 0) < 0) {
-        list.push(`Utility (${u.utilityType || 'Utility'}): Required budget cannot be negative.`);
-      }
-      if ((u.compensationPaid || 0) < 0) {
-        list.push(`Utility (${u.utilityType || 'Utility'}): Paid budget cannot be negative.`);
-      }
-      if ((u.compensationRequired || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M) {
-        list.push(`Utility (${u.utilityType || 'Utility'}): Required budget (${formatAccounting(u.compensationRequired)} M) exceeds typical limit (${TYPICAL_WOREDA_COMPENSATION_LIMIT_M}M Birr).`);
-      }
-      if ((u.compensationPaid || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M) {
-        list.push(`Utility (${u.utilityType || 'Utility'}): Paid budget (${formatAccounting(u.compensationPaid)} M) exceeds typical limit (${TYPICAL_WOREDA_COMPENSATION_LIMIT_M}M Birr).`);
-      }
-      if ((u.compensationPaid || 0) > (u.compensationRequired || 0) && (u.compensationRequired || 0) > 0) {
-        list.push(`Utility (${u.utilityType || 'Utility'}): Paid amount (${formatAccounting(u.compensationPaid)} M) exceeds required budget (${formatAccounting(u.compensationRequired)} M).`);
-      }
-    });
-
-    return list;
-  }, [metrics, compensations, utilityCompensations]);
-
-  // ROW Evaluation KPI Variables (linked directly from ROW requested & handed-over sections when logged)
+  // Linked ROW Evaluation KPIs
   const rowEval = useMemo(
-    () => getEffectiveRowEvaluation({ rowStatus: rowStatusItems, rowMetrics: metrics, lengthKm: project.lengthKm }),
+    () =>
+      getEffectiveRowEvaluation({
+        rowStatus: rowStatusItems,
+        rowMetrics: metrics,
+        lengthKm: project.lengthKm,
+      }),
     [rowStatusItems, metrics, project.lengthKm]
   );
-  const requestedKm = rowEval.requestedKm;
-  const clearedKm = rowEval.clearedKm;
-  const pendingKm = rowEval.pendingKm;
-  const clearanceRate = rowEval.clearanceRatePct;
 
-  // Evaluate 4-Month Priority Window & Handover Alerts for ROW Requested Sections
-  const normalizeRowSectionStatus = sharedNormalizeRowSectionStatus;
-
+  // 4-Month Priority Evaluation per Section
   const evaluateRowSectionPriority = (item: RowStatusItem) => {
-    const normalizedStatus = normalizeRowSectionStatus(item.status);
+    const normalizedStatus = sharedNormalizeRowSectionStatus(item.status);
     const isHandedOver = normalizedStatus === 'Fully Handover';
 
     const reqDate = parseLocalDate(item.contractorRequestDate);
     const handedDate = parseLocalDate(item.handedOverDate);
-    const handedOverLabel = handedDate ? formatShortDateStr(handedDate) : '—';
-    const handedOverBeforeRequest = Boolean(reqDate && handedDate && handedDate.getTime() < reqDate.getTime());
+    const handedOverBeforeRequest = Boolean(
+      reqDate && handedDate && handedDate.getTime() < reqDate.getTime()
+    );
 
     if (!reqDate) {
       return {
@@ -369,21 +334,22 @@ export default function RowStatusView({
         isHandedOver,
         hasRequestDate: false,
         hasHandedOverDate: Boolean(handedDate),
-        handedOverLabel,
         handedOverBeforeRequest: false,
         handoverDurationDays: null as number | null,
         handedOverLateDays: null as number | null,
-        deadlineDate: null as Date | null,
         deadlineLabel: '—',
         daysRemaining: null as number | null,
         alertLevel: isHandedOver ? ('handed_over' as const) : ('no_date' as const),
       };
     }
 
-    // Add 4 calendar months safely (clamp end-of-month overflow)
     const targetMonth = reqDate.getMonth() + 4;
     const deadlineDate = new Date(reqDate.getFullYear(), targetMonth, 1);
-    const daysInTargetMonth = new Date(deadlineDate.getFullYear(), deadlineDate.getMonth() + 1, 0).getDate();
+    const daysInTargetMonth = new Date(
+      deadlineDate.getFullYear(),
+      deadlineDate.getMonth() + 1,
+      0
+    ).getDate();
     deadlineDate.setDate(Math.min(reqDate.getDate(), daysInTargetMonth));
     deadlineDate.setHours(0, 0, 0, 0);
 
@@ -393,7 +359,11 @@ export default function RowStatusView({
     let handoverDurationDays: number | null = null;
     let handedOverLateDays: number | null = null;
     if (handedDate) {
-      const handedDay = new Date(handedDate.getFullYear(), handedDate.getMonth(), handedDate.getDate());
+      const handedDay = new Date(
+        handedDate.getFullYear(),
+        handedDate.getMonth(),
+        handedDate.getDate()
+      );
       handedDay.setHours(0, 0, 0, 0);
       handoverDurationDays = Math.round((handedDay.getTime() - reqStart.getTime()) / 86400000);
       handedOverLateDays = Math.round((handedDay.getTime() - deadlineDate.getTime()) / 86400000);
@@ -410,8 +380,6 @@ export default function RowStatusView({
       alertLevel = 'overdue';
     } else if (daysRemaining <= 30) {
       alertLevel = 'due_soon';
-    } else {
-      alertLevel = 'active';
     }
 
     return {
@@ -419,37 +387,272 @@ export default function RowStatusView({
       isHandedOver,
       hasRequestDate: true,
       hasHandedOverDate: Boolean(handedDate),
-      handedOverLabel,
       handedOverBeforeRequest,
       handoverDurationDays,
       handedOverLateDays,
-      deadlineDate,
       deadlineLabel: formatShortDateStr(deadlineDate),
       daysRemaining,
       alertLevel,
     };
   };
 
-  const rowSectionEvaluations = useMemo(() => {
-    return rowStatusItems.map((item) => ({
-      item,
-      evalInfo: evaluateRowSectionPriority(item),
-    }));
-  }, [rowStatusItems]);
+  const rowSectionEvaluations = useMemo(
+    () =>
+      rowStatusItems.map((item, idx) => ({
+        idx,
+        item,
+        evalInfo: evaluateRowSectionPriority(item),
+      })),
+    [rowStatusItems]
+  );
 
-  const overdueSections = rowSectionEvaluations.filter((e) => e.evalInfo.alertLevel === 'overdue');
-  const dueSoonSections = rowSectionEvaluations.filter((e) => e.evalInfo.alertLevel === 'due_soon');
+  const overdueSections = rowSectionEvaluations.filter(
+    (e) => e.evalInfo.alertLevel === 'overdue'
+  );
+  const dueSoonSections = rowSectionEvaluations.filter(
+    (e) => e.evalInfo.alertLevel === 'due_soon'
+  );
+  const attentionCount = overdueSections.length + dueSoonSections.length;
+
+  const displayedSectionRows = attentionOnly
+    ? rowSectionEvaluations.filter(
+        (e) => e.evalInfo.alertLevel === 'overdue' || e.evalInfo.alertLevel === 'due_soon'
+      )
+    : rowSectionEvaluations;
+
+  // Filter out metrics that duplicate Section Status Tracker totals when linked
+  const visibleMetricRows = useMemo(
+    () =>
+      metrics
+        .map((metric, originalIdx) => ({ metric, originalIdx }))
+        .filter(({ metric }) => {
+          if (!rowEval.isLinkedToSections) return true;
+          return (
+            metric.name !== 'ROW Request By Contractor' &&
+            metric.name !== 'ROW Obstruction free Section'
+          );
+        }),
+    [metrics, rowEval.isLinkedToSections]
+  );
+
+  // Validation warnings
+  const rowValidationWarnings = useMemo(() => {
+    const list: string[] = [];
+
+    metrics.forEach((m) => {
+      if ((m.value || 0) < 0) {
+        list.push(`Parameter "${m.name}": value cannot be negative.`);
+      }
+      if (
+        m.unit?.toLowerCase().includes('km') &&
+        (m.value || 0) > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM
+      ) {
+        list.push(
+          `Parameter "${m.name}": ${m.value} Km exceeds ${TYPICAL_CORRIDOR_LENGTH_LIMIT_KM} Km.`
+        );
+      }
+    });
+
+    compensations.forEach((c) => {
+      if ((c.affectedPaps || 0) < 0) {
+        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): PAP count cannot be negative.`);
+      }
+      if ((c.affectedPaps || 0) > TYPICAL_PAP_LIMIT_PER_WOREDA) {
+        list.push(
+          `ROW Compensation (${c.woreda || 'Woreda'}): ${c.affectedPaps} PAPs exceeds typical ${TYPICAL_PAP_LIMIT_PER_WOREDA} limit.`
+        );
+      }
+      if ((c.compensationRequired || 0) < 0 || (c.compensationPaid || 0) < 0) {
+        list.push(`ROW Compensation (${c.woreda || 'Woreda'}): budget cannot be negative.`);
+      }
+      if (
+        (c.compensationRequired || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M ||
+        (c.compensationPaid || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M
+      ) {
+        list.push(
+          `ROW Compensation (${c.woreda || 'Woreda'}): amount exceeds ${TYPICAL_WOREDA_COMPENSATION_LIMIT_M}M Birr.`
+        );
+      }
+      if (
+        (c.compensationPaid || 0) > (c.compensationRequired || 0) &&
+        (c.compensationRequired || 0) > 0
+      ) {
+        list.push(
+          `ROW Compensation (${c.woreda || 'Woreda'}): paid exceeds required budget.`
+        );
+      }
+    });
+
+    utilityCompensations.forEach((u) => {
+      if ((u.compensationRequired || 0) < 0 || (u.compensationPaid || 0) < 0) {
+        list.push(`Utility (${u.utilityType || 'Utility'}): budget cannot be negative.`);
+      }
+      if (
+        (u.compensationRequired || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M ||
+        (u.compensationPaid || 0) > TYPICAL_WOREDA_COMPENSATION_LIMIT_M
+      ) {
+        list.push(
+          `Utility (${u.utilityType || 'Utility'}): amount exceeds ${TYPICAL_WOREDA_COMPENSATION_LIMIT_M}M Birr.`
+        );
+      }
+      if (
+        (u.compensationPaid || 0) > (u.compensationRequired || 0) &&
+        (u.compensationRequired || 0) > 0
+      ) {
+        list.push(`Utility (${u.utilityType || 'Utility'}): paid exceeds required budget.`);
+      }
+    });
+
+    return list;
+  }, [metrics, compensations, utilityCompensations]);
+
+  const showSections = activeTab === 'all' || activeTab === 'sections';
+  const showCompensation = activeTab === 'all' || activeTab === 'compensation';
+  const showUtilities = activeTab === 'all' || activeTab === 'utilities';
+  const showParameters = activeTab === 'all' || activeTab === 'parameters';
 
   return (
     <div className="space-y-6">
-      {/* Input Validation and Contract Limit Warnings Banner */}
-      {rowValidationWarnings.length > 0 && (
-        <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/80 rounded-2xl text-amber-900 dark:text-amber-200 text-xs shadow-sm space-y-1.5 animate-fadeIn">
-          <div className="flex items-center gap-2 font-bold text-sm text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>Input Validation & Contract Limit Warnings ({rowValidationWarnings.length})</span>
+      {/* Compact Page Header & Filter Tabs */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
+            Right-of-Way &amp; Utilities
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Track section handover status, 4-month priority deadlines, PAP compensation, and utility relocation.
+          </p>
+        </div>
+
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 self-start lg:self-auto">
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'sections', label: `ROW Sections (${rowStatusItems.length})` },
+              { id: 'compensation', label: `Compensation (${compensations.length})` },
+              { id: 'utilities', label: `Utilities (${utilityCompensations.length})` },
+              { id: 'parameters', label: `Parameters (${visibleMetricRows.length})` },
+            ] as { id: SectionTab; label: string }[]
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                activeTab === tab.id
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-zinc-100 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Single Unboxed 4-Metric Executive Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
+        <div className="p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            ROW Cleared / Requested
           </div>
-          <ul className="list-disc list-inside space-y-1 pl-1 text-xs opacity-90 font-medium">
+          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+            <span className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+              {rowEval.clearedKm.toFixed(2)} / {rowEval.requestedKm.toFixed(2)} Km
+            </span>
+            <span
+              className={`text-xs font-bold ${
+                rowEval.clearanceRatePct >= 80
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : rowEval.clearanceRatePct >= 50
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {rowEval.clearanceRatePct.toFixed(1)}%
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {rowEval.pendingKm.toFixed(2)} Km pending
+            {rowEval.isLinkedToSections
+              ? ` · ${rowEval.handedOverCount}/${rowEval.requestedCount} sections`
+              : ''}
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            4-Month Priority Window
+          </div>
+          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+            <span
+              className={`text-lg font-bold ${
+                overdueSections.length > 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : dueSoonSections.length > 0
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {overdueSections.length > 0
+                ? `${overdueSections.length} Overdue`
+                : dueSoonSections.length > 0
+                  ? `${dueSoonSections.length} Due Soon`
+                  : 'On Track'}
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {overdueSections.length > 0 && dueSoonSections.length > 0
+              ? `${dueSoonSections.length} also due within 30 days`
+              : overdueSections.length > 0
+                ? 'Past 4-month handover deadline'
+                : 'No overdue sections'}
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            ROW Compensation (PAPs)
+          </div>
+          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+            <span className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+              {formatAccounting(totalPaid)} / {formatAccounting(totalRequired)} M
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              {rowPaymentRate.toFixed(0)}%
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {formatAccounting(totalUnpaid)} M unpaid · {totalPaps} PAPs
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Utilities Relocation
+          </div>
+          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+            <span className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+              {formatAccounting(totalUtilPaid)} / {formatAccounting(totalUtilRequired)} M
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              {utilPaymentRate.toFixed(0)}%
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {formatAccounting(totalUtilUnpaid)} M unpaid · {utilityCompensations.length} items
+          </div>
+        </div>
+      </div>
+
+      {/* Validation Warnings (shown only when entries violate limits) */}
+      {rowValidationWarnings.length > 0 && (
+        <div className="px-4 py-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl text-amber-900 dark:text-amber-200 text-xs">
+          <div className="flex items-center gap-2 font-semibold mb-1">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>Check Input Values ({rowValidationWarnings.length})</span>
+          </div>
+          <ul className="list-disc list-inside space-y-0.5 pl-1 opacity-90">
             {rowValidationWarnings.map((warn, i) => (
               <li key={i}>{warn}</li>
             ))}
@@ -457,409 +660,208 @@ export default function RowStatusView({
         </div>
       )}
 
-      {/* SECTION 1: Right-Of-Way Clearance & Technical Relocation Metrics */}
-      <div className="space-y-4">
-        {/* Header and Controls */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-blue-500" />
-              Right‑of‑Way (ROW) &amp; Utilities Relocation Status
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Corridor possession tracking and utilities removal. Evaluation is calculated between <strong>ROW Request By Contractor</strong> and <strong>ROW Obstruction free Section</strong>.
-            </p>
+      {/* 1. ROW SECTION STATUS TRACKER (Placed above ROW Compensation & Utilities) */}
+      {showSections && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                ROW Section Status Tracker
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Entering a handover date marks the section Fully Handover (switchable to Partial). Sums link automatically to ROW evaluation.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {attentionCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAttentionOnly((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                    attentionOnly
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" />
+                  {attentionOnly ? `Showing Alerts (${attentionCount})` : `Alerts Only (${attentionCount})`}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleAddRowStatus}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Section
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto">
-            <button
-              onClick={handleAddRow}
-              className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-250 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1"
+          {/* Single Concise Alert Strip (replaces duplicate header badges + multi-card alert banner) */}
+          {attentionCount > 0 && (
+            <div
+              className={`px-4 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2 ${
+                overdueSections.length > 0
+                  ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200'
+                  : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-200'
+              }`}
             >
-              <Plus className="w-3.5 h-3.5" />
-              Add Parameter
-            </button>
-            <button
-              onClick={handleRemoveLastRow}
-              className="bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/20 dark:text-rose-455 px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Remove Last
-            </button>
-          </div>
-        </div>
-
-        {/* ROW Evaluation KPI Cards: Direct Comparison between ROW Request By Contractor and ROW Obstruction free Section */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">ROW Request By Contractor</span>
-              <span className="text-base font-black text-indigo-600 dark:text-indigo-400 font-mono">{requestedKm.toFixed(2)} Km</span>
-              <span className="text-[10px] text-slate-400 block">
-                {rowEval.isLinkedToSections
-                  ? `Linked: ${rowEval.requestedCount} requested section${rowEval.requestedCount === 1 ? '' : 's'}`
-                  : 'Baseline Contractor Demand'}
-              </span>
-            </div>
-            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/20 text-indigo-600 dark:text-indigo-400">
-              <Target className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">ROW Obstruction free Section</span>
-              <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">{clearedKm.toFixed(2)} Km</span>
-              <span className="text-[10px] text-slate-400 block">
-                {rowEval.isLinkedToSections
-                  ? `Linked: ${rowEval.handedOverCount} / ${rowEval.requestedCount} handed over`
-                  : 'Corridor Site Handover'}
-              </span>
-            </div>
-            <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Pending Uncleared Corridor</span>
-              <span className={`text-base font-black font-mono ${pendingKm > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-zinc-200'}`}>
-                {pendingKm.toFixed(2)} Km
-              </span>
-              <span className="text-[10px] text-slate-400 block">Requested but Uncleared</span>
-            </div>
-            <div className={`p-2 rounded-lg ${pendingKm > 0 ? 'bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400' : 'bg-slate-100 dark:bg-slate-700/40 text-slate-500'}`}>
-              <AlertCircle className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Clearance Handover Ratio</span>
-              <span className={`text-base font-black font-mono ${clearanceRate >= 80 ? 'text-emerald-600 dark:text-emerald-400' : clearanceRate >= 50 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                {clearanceRate.toFixed(1)}%
-              </span>
-              <span className="text-[10px] text-slate-400 block">
-                {clearanceRate >= 100 ? '100% Cleared' : clearanceRate >= 80 ? 'Substantial (Low Risk)' : clearanceRate >= 50 ? 'Trailing Handover' : 'High Claim Exposure'}
-              </span>
-            </div>
-            <div className={`p-2 rounded-lg ${clearanceRate >= 80 ? 'bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600' : clearanceRate >= 50 ? 'bg-amber-50 dark:bg-amber-950/20 text-amber-600' : 'bg-rose-50 dark:bg-rose-950/20 text-rose-600'}`}>
-              <Scale className="w-5 h-5" />
-            </div>
-          </div>
-        </div>
-
-        {/* Spreadsheet Tables */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto scroll-smooth">
-            <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
-              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-2xs">
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
-                  <th className="p-3 w-16 text-center">Row</th>
-                  <th className="p-3">Objection Metric Parameter Description</th>
-                  <th className="p-3 w-40 text-center">Value</th>
-                  <th className="p-3 w-28 text-center font-bold">Execution Unit</th>
-                  <th className="p-3 w-12 text-center">Del</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
-                {metrics.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="p-8 text-center text-slate-400 dark:text-slate-500">
-                      No ROW / Utility parameters registered. Click 'Add Parameter' above to define parameters.
-                    </td>
-                  </tr>
-                ) : (
-                  metrics.map((m, idx) => {
-                    const isReqRow = m.name === 'ROW Request By Contractor';
-                    const isClearedRow = m.name === 'ROW Obstruction free Section';
-                    const isAutoLinked = rowEval.isLinkedToSections && (isReqRow || isClearedRow);
-                    const displayedValue = isAutoLinked
-                      ? (isReqRow ? rowEval.requestedKm : rowEval.clearedKm)
-                      : m.value;
-                    return (
-                    <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/10">
-                      <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
-                      <td className="p-3 font-semibold text-slate-750 dark:text-slate-350">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={m.name}
-                            disabled={isAutoLinked}
-                            onChange={(e) => handleFieldChange(idx, 'name', e.target.value)}
-                            className={`w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500 ${isAutoLinked ? 'opacity-80 cursor-not-allowed' : ''}`}
-                          />
-                          {isReqRow && (
-                            <span className="shrink-0 px-2 py-0.5 rounded text-[10px] font-black uppercase font-mono bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                              {isAutoLinked ? 'Linked from Sections' : 'Evaluation Demand'}
-                            </span>
-                          )}
-                          {isClearedRow && (
-                            <span className="shrink-0 px-2 py-0.5 rounded text-[10px] font-black uppercase font-mono bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                              {isAutoLinked ? 'Linked from Sections' : 'Evaluation Cleared'}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="p-3 text-center">
-                        <div className="flex flex-col items-center gap-0.5">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={displayedValue}
-                            readOnly={isAutoLinked}
-                            disabled={isAutoLinked}
-                            title={isAutoLinked ? 'Auto-summed from the ROW Section Status Tracker below' : undefined}
-                            onChange={(e) => handleFieldChange(idx, 'value', e.target.value)}
-                            className={`w-28 bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-center font-mono font-extrabold text-xs focus:outline-none ${
-                              isAutoLinked
-                                ? isReqRow
-                                  ? 'border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 bg-indigo-50/50 dark:bg-indigo-950/30 cursor-not-allowed'
-                                  : 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30 cursor-not-allowed'
-                                : displayedValue < 0
-                                ? 'border-rose-500 text-rose-600 bg-rose-50/50 dark:bg-rose-950/40'
-                                : m.unit?.toLowerCase().includes('km') && displayedValue > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM
-                                ? 'border-amber-400 text-amber-700 bg-amber-50/40 dark:bg-amber-950/30'
-                                : 'border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 focus:border-blue-500'
-                            }`}
-                          />
-                          {isAutoLinked && (
-                            <span className="text-[9px] text-slate-400 font-medium block">
-                              Auto-summed ({isReqRow ? `${rowEval.requestedCount} req.` : `${rowEval.handedOverCount} handed over`})
-                            </span>
-                          )}
-                          {!isAutoLinked && displayedValue < 0 && (
-                            <span className="text-[10px] text-rose-500 font-bold block">Must be positive</span>
-                          )}
-                          {!isAutoLinked && displayedValue >= 0 && m.unit?.toLowerCase().includes('km') && displayedValue > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM && (
-                            <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold block">⚠️ &gt; 1,000 Km</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="p-3 text-center font-mono">
-                        <input
-                          type="text"
-                          value={m.unit}
-                          onChange={(e) => handleFieldChange(idx, 'unit', e.target.value)}
-                          className="w-16 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-1 py-1 text-center text-xs focus:outline-none focus:border-blue-500"
-                        />
-                      </td>
-                      <td className="p-3 text-center">
-                        <button
-                          onClick={() => onUpdateRowMetrics(metrics.filter((_, i) => i !== idx))}
-                          disabled={isAutoLinked}
-                          title={isAutoLinked ? 'Linked to ROW Section Status Tracker' : 'Remove parameter'}
-                          className={`p-1 rounded-lg transition ${isAutoLinked ? 'text-slate-300 dark:text-slate-600 cursor-not-allowed' : 'text-slate-400 hover:text-rose-500'}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-      
-      {/* SECTION 2: Right‑of‑Way Chainage Clearance Status Tracker */}
-      <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-700/50">
-        <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
-              <MapPin className="w-5 h-5 text-indigo-500" />
-              Right‑of‑Way (ROW) Section Status Tracker
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tracks contractor ROW request dates, actual handover dates after obstruction removal, and a <strong>4-month priority handover window</strong> with alerts for sections not yet handed over.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-            {overdueSections.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+              <div className="flex items-center gap-2 font-medium">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                {overdueSections.length} Overdue (&gt;4 Mo)
-              </span>
-            )}
-            {dueSoonSections.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                <Clock className="w-3.5 h-3.5 shrink-0" />
-                {dueSoonSections.length} Due &le;30d
-              </span>
-            )}
-            <button
-              onClick={handleAddRowStatus}
-              className="bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/20 dark:text-indigo-400 text-indigo-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add ROW Section
-            </button>
-          </div>
-        </div>
-
-        {/* 4-Month Priority Handover Alert Banner */}
-        {(overdueSections.length > 0 || dueSoonSections.length > 0) && (
-          <div className={`p-4 rounded-2xl border shadow-sm space-y-2 ${
-            overdueSections.length > 0
-              ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70 text-rose-950 dark:text-rose-100'
-              : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100'
-          }`}>
-            <div className="flex items-center gap-2 font-black text-xs uppercase tracking-wide">
-              <AlertTriangle className={`w-4 h-4 shrink-0 ${overdueSections.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`} />
-              <span>
-                4-Month ROW Priority Handover Alert — Sections Not Handed Over ({overdueSections.length + dueSoonSections.length})
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
-              {overdueSections.map(({ item, evalInfo }, i) => (
-                <div key={item.id || `ov-${i}`} className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-rose-200/80 dark:border-rose-800/60 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-black text-rose-800 dark:text-rose-300">
-                      {item.from} – {item.to} ({item.length})
-                    </div>
-                    <div className="text-[10px] text-slate-600 dark:text-slate-400 font-mono">
-                      Requested: {formatShortDateStr(item.contractorRequestDate)} • Priority Due: {evalInfo.deadlineLabel} • Status: {evalInfo.normalizedStatus}
-                    </div>
-                  </div>
-                  <span className="shrink-0 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black font-mono">
-                    {evalInfo.daysRemaining === 0 ? 'DUE TODAY' : `${Math.abs(evalInfo.daysRemaining || 0)}d OVERDUE`}
+                <span>
+                  {overdueSections.length > 0 &&
+                    `${overdueSections.length} section${overdueSections.length === 1 ? '' : 's'} past the 4-month priority deadline`}
+                  {overdueSections.length > 0 && dueSoonSections.length > 0 && ' · '}
+                  {dueSoonSections.length > 0 &&
+                    `${dueSoonSections.length} due within 30 days`}
+                  {': '}
+                  <span className="font-semibold">
+                    {[...overdueSections, ...dueSoonSections]
+                      .slice(0, 3)
+                      .map(({ item }) => `${item.from}–${item.to}`)
+                      .join(', ')}
+                    {attentionCount > 3 ? ` (+${attentionCount - 3} more)` : ''}
                   </span>
-                </div>
-              ))}
-              {dueSoonSections.map(({ item, evalInfo }, i) => (
-                <div key={item.id || `ds-${i}`} className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-800/60 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-black text-amber-800 dark:text-amber-300">
-                      {item.from} – {item.to} ({item.length})
-                    </div>
-                    <div className="text-[10px] text-slate-600 dark:text-slate-400 font-mono">
-                      Requested: {formatShortDateStr(item.contractorRequestDate)} • Priority Due: {evalInfo.deadlineLabel} • Status: {evalInfo.normalizedStatus}
-                    </div>
-                  </div>
-                  <span className="shrink-0 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-black font-mono">
-                    {evalInfo.daysRemaining}d LEFT
-                  </span>
-                </div>
-              ))}
+                </span>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Editable ROW Section Status Table */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto scroll-smooth">
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
-              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-2xs">
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
-                  <th className="p-3 w-12 text-center">No</th>
-                  <th className="p-3 w-36">From</th>
-                  <th className="p-3 w-36">To</th>
-                  <th className="p-3 w-28 text-center">Length</th>
-                  <th className="p-3 w-40 text-center">Contractor Request Date</th>
-                  <th className="p-3 w-40 text-center">Handed Over Date</th>
-                  <th className="p-3 w-52 text-center">4-Mo Priority &amp; Handover Alert</th>
-                  <th className="p-3 w-44 text-center">Status</th>
-                  <th className="p-3">Remark</th>
-                  <th className="p-3 w-12 text-center">Del</th>
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold">
+                  <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  <th className="py-2.5 px-3 w-32">From</th>
+                  <th className="py-2.5 px-3 w-32">To</th>
+                  <th className="py-2.5 px-3 w-24 text-center">Length</th>
+                  <th className="py-2.5 px-3 w-36">Requested Date</th>
+                  <th className="py-2.5 px-3 w-44">Handed Over Date</th>
+                  <th className="py-2.5 px-3 w-44">4-Mo Priority</th>
+                  <th className="py-2.5 px-3 w-44">Status</th>
+                  <th className="py-2.5 px-3 min-w-[160px]">Remark</th>
+                  <th className="py-2.5 px-3 w-10 text-center">Del</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
-                {rowStatusItems.length === 0 ? (
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {displayedSectionRows.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="p-8 text-center text-slate-400 dark:text-slate-500">
-                      No ROW section status records registered. Click 'Add ROW Section' to create segment statuses.
+                    <td
+                      colSpan={10}
+                      className="py-8 px-4 text-center text-slate-400 dark:text-slate-500"
+                    >
+                      {attentionOnly
+                        ? 'No overdue or due-soon sections match the alert filter.'
+                        : 'No ROW sections logged yet. Click "Add Section" to begin.'}
                     </td>
                   </tr>
                 ) : (
-                  rowSectionEvaluations.map(({ item, evalInfo }, idx) => {
+                  displayedSectionRows.map(({ idx, item, evalInfo }) => {
                     const rowTint =
                       evalInfo.alertLevel === 'overdue'
-                        ? 'bg-rose-50/40 dark:bg-rose-950/15 hover:bg-rose-50/70 dark:hover:bg-rose-950/25'
+                        ? 'bg-rose-50/40 dark:bg-rose-950/15'
                         : evalInfo.alertLevel === 'due_soon'
-                          ? 'bg-amber-50/30 dark:bg-amber-950/10 hover:bg-amber-50/60 dark:hover:bg-amber-950/20'
-                          : 'hover:bg-slate-50/50 dark:hover:bg-slate-900/10';
+                          ? 'bg-amber-50/30 dark:bg-amber-950/10'
+                          : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/30';
 
                     return (
                       <tr key={item.id || idx} className={rowTint}>
-                        <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
-                        
-                        {/* From Station */}
-                        <td className="p-3">
+                        <td className="py-2 px-3 text-center font-mono text-slate-400">
+                          {idx + 1}
+                        </td>
+
+                        <td className="py-2 px-2">
                           <input
                             type="text"
                             value={item.from}
-                            onChange={(e) => handleRowStatusFieldChange(idx, 'from', e.target.value)}
-                            placeholder="e.g. Km 0+000"
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(idx, 'from', e.target.value)
+                            }
+                            placeholder="Km 0+000"
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
                           />
                         </td>
 
-                        {/* To Station */}
-                        <td className="p-3">
+                        <td className="py-2 px-2">
                           <input
                             type="text"
                             value={item.to}
-                            onChange={(e) => handleRowStatusFieldChange(idx, 'to', e.target.value)}
-                            placeholder="e.g. Km 01+000"
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(idx, 'to', e.target.value)
+                            }
+                            placeholder="Km 01+000"
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
                           />
                         </td>
 
-                        {/* Length */}
-                        <td className="p-3 text-center">
+                        <td className="py-2 px-2 text-center">
                           <input
                             type="text"
                             value={item.length}
-                            onChange={(e) => handleRowStatusFieldChange(idx, 'length', e.target.value)}
-                            placeholder="e.g. 1.00 Km"
-                            className="w-24 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-center font-mono font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:border-indigo-500"
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(idx, 'length', e.target.value)
+                            }
+                            placeholder="1.00 Km"
+                            className="w-24 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-center font-mono font-semibold tabular-nums focus:outline-none focus:border-indigo-500"
                           />
                         </td>
 
-                        {/* Date of Contractor Request */}
-                        <td className="p-3 text-center">
-                          <div className="relative flex items-center justify-center">
-                            <input
-                              type="date"
-                              value={item.contractorRequestDate ? toInputDateStr(item.contractorRequestDate) : ''}
-                              onChange={(e) => handleRowStatusFieldChange(idx, 'contractorRequestDate', e.target.value)}
-                              className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-indigo-500"
-                            />
-                          </div>
+                        <td className="py-2 px-2">
+                          <input
+                            type="date"
+                            value={
+                              item.contractorRequestDate
+                                ? toInputDateStr(item.contractorRequestDate)
+                                : ''
+                            }
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(
+                                idx,
+                                'contractorRequestDate',
+                                e.target.value
+                              )
+                            }
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-mono focus:outline-none focus:border-indigo-500"
+                          />
                         </td>
 
-                        {/* Handed Over Date (After Obstruction Removal) */}
-                        <td className="p-3 text-center">
-                          <div className="flex flex-col items-center gap-0.5">
+                        <td className="py-2 px-2">
+                          <div className="flex items-center gap-1.5">
                             <input
                               type="date"
-                              value={item.handedOverDate ? toInputDateStr(item.handedOverDate) : ''}
-                              onChange={(e) => handleRowStatusFieldChange(idx, 'handedOverDate', e.target.value)}
+                              value={
+                                item.handedOverDate
+                                  ? toInputDateStr(item.handedOverDate)
+                                  : ''
+                              }
+                              onChange={(e) =>
+                                handleRowStatusFieldChange(
+                                  idx,
+                                  'handedOverDate',
+                                  e.target.value
+                                )
+                              }
                               title="Date handed over after obstruction removed"
-                              className={`w-full bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-xs font-mono font-semibold focus:outline-none ${
+                              className={`w-full bg-slate-50 dark:bg-slate-950 border rounded-md px-2 py-1 text-xs font-mono focus:outline-none ${
                                 evalInfo.handedOverBeforeRequest
                                   ? 'border-rose-400 text-rose-600 dark:text-rose-400'
-                                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:border-indigo-500'
+                                  : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
                               }`}
                             />
-                            {evalInfo.handedOverBeforeRequest && (
-                              <span className="text-[9.5px] font-bold text-rose-600 dark:text-rose-400">
-                                Before request date
-                              </span>
-                            )}
                             {!evalInfo.handedOverBeforeRequest && evalInfo.hasHandedOverDate && (
-                              <div className="inline-flex items-center gap-1 mt-1">
+                              <div className="inline-flex shrink-0 rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden">
                                 <button
                                   type="button"
-                                  onClick={() => handleRowStatusFieldChange(idx, 'status', 'Fully Handover')}
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition cursor-pointer ${
+                                  onClick={() =>
+                                    handleRowStatusFieldChange(idx, 'status', 'Fully Handover')
+                                  }
+                                  className={`px-1.5 py-1 text-[10px] font-semibold transition cursor-pointer ${
                                     evalInfo.normalizedStatus === 'Fully Handover'
-                                      ? 'bg-emerald-600 text-white shadow-2xs'
-                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-slate-50'
                                   }`}
                                   title="Mark as Fully Handed Over"
                                 >
@@ -867,136 +869,134 @@ export default function RowStatusView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleRowStatusFieldChange(idx, 'status', 'Partially Handover')}
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition cursor-pointer ${
+                                  onClick={() =>
+                                    handleRowStatusFieldChange(
+                                      idx,
+                                      'status',
+                                      'Partially Handover'
+                                    )
+                                  }
+                                  className={`px-1.5 py-1 text-[10px] font-semibold transition cursor-pointer ${
                                     evalInfo.normalizedStatus === 'Partially Handover'
-                                      ? 'bg-amber-500 text-white shadow-2xs'
-                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-amber-50 hover:text-amber-700'
+                                      ? 'bg-amber-500 text-white'
+                                      : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-slate-50'
                                   }`}
                                   title="Mark as Partially Handed Over"
                                 >
-                                  Partial
+                                  Part
                                 </button>
                               </div>
                             )}
-                            {!evalInfo.hasHandedOverDate && evalInfo.isHandedOver && (
-                              <span className="text-[9.5px] font-semibold text-slate-400">
-                                Enter handover date
-                              </span>
-                            )}
                           </div>
+                          {evalInfo.handedOverBeforeRequest && (
+                            <div className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5 font-medium">
+                              Earlier than request date
+                            </div>
+                          )}
                         </td>
 
-                        {/* 4-Month Priority Window & Handover Alert */}
-                        <td className="p-3 text-center">
+                        {/* Concise Single-Line Priority Column (no duplicate status/dates) */}
+                        <td className="py-2 px-3 tabular-nums">
                           {evalInfo.alertLevel === 'handed_over' && (
-                            <div className="inline-flex flex-col items-center gap-0.5">
-                              {evalInfo.handedOverLateDays !== null && evalInfo.handedOverLateDays > 0 ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-black">
-                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                  Handed Over ({evalInfo.handedOverLateDays}d Late)
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-black">
-                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                  Handed Over
-                                  {evalInfo.handoverDurationDays !== null && evalInfo.handoverDurationDays >= 0
-                                    ? ` (${evalInfo.handoverDurationDays}d)`
-                                    : ''}
-                                </span>
-                              )}
-                              {evalInfo.hasHandedOverDate ? (
-                                <span className="text-[9.5px] font-mono text-slate-500 dark:text-slate-400">
-                                  On: {evalInfo.handedOverLabel}
-                                  {evalInfo.hasRequestDate ? ` • Due: ${evalInfo.deadlineLabel}` : ''}
-                                </span>
-                              ) : evalInfo.hasRequestDate ? (
-                                <span className="text-[9.5px] font-mono text-slate-400">
-                                  Priority: {evalInfo.deadlineLabel}
-                                </span>
-                              ) : null}
+                            <div
+                              className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                                evalInfo.handedOverLateDays !== null &&
+                                evalInfo.handedOverLateDays > 0
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {evalInfo.handedOverLateDays !== null &&
+                                evalInfo.handedOverLateDays > 0
+                                  ? `${evalInfo.handedOverLateDays}d late`
+                                  : evalInfo.handoverDurationDays !== null &&
+                                      evalInfo.handoverDurationDays >= 0
+                                    ? `Cleared in ${evalInfo.handoverDurationDays}d`
+                                    : 'On time'}
+                              </span>
                             </div>
                           )}
+
                           {evalInfo.alertLevel === 'overdue' && (
-                            <div className="inline-flex flex-col items-center gap-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black shadow-2xs">
-                                <AlertTriangle className="w-3 h-3 shrink-0" />
-                                {evalInfo.daysRemaining === 0
-                                  ? 'Priority Due Today — Not Fully Handed Over'
-                                  : `Not Handed Over (${Math.abs(evalInfo.daysRemaining || 0)}d overdue)`}
-                              </span>
-                              <span className="text-[9.5px] font-mono font-bold text-rose-600 dark:text-rose-400">
-                                {evalInfo.normalizedStatus === 'Partially Handover' && evalInfo.hasHandedOverDate
-                                  ? `Partial: ${evalInfo.handedOverLabel} • `
-                                  : ''}
-                                4-Mo Limit: {evalInfo.deadlineLabel}
-                              </span>
+                            <div className="text-rose-600 dark:text-rose-400">
+                              <div className="inline-flex items-center gap-1 font-semibold">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {evalInfo.daysRemaining === 0
+                                    ? 'Due today'
+                                    : `${Math.abs(evalInfo.daysRemaining || 0)}d overdue`}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                                Limit: {evalInfo.deadlineLabel}
+                              </div>
                             </div>
                           )}
+
                           {evalInfo.alertLevel === 'due_soon' && (
-                            <div className="inline-flex flex-col items-center gap-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-black">
-                                <Clock className="w-3 h-3 shrink-0" />
-                                Not Handed Over ({evalInfo.daysRemaining}d left)
-                              </span>
-                              <span className="text-[9.5px] font-mono font-semibold text-amber-700 dark:text-amber-400">
-                                {evalInfo.normalizedStatus === 'Partially Handover' && evalInfo.hasHandedOverDate
-                                  ? `Partial: ${evalInfo.handedOverLabel} • `
-                                  : ''}
-                                4-Mo Limit: {evalInfo.deadlineLabel}
-                              </span>
+                            <div className="text-amber-700 dark:text-amber-400">
+                              <div className="inline-flex items-center gap-1 font-semibold">
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                                <span>{evalInfo.daysRemaining}d left</span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                                Limit: {evalInfo.deadlineLabel}
+                              </div>
                             </div>
                           )}
+
                           {evalInfo.alertLevel === 'active' && (
-                            <div className="inline-flex flex-col items-center gap-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold">
-                                <Calendar className="w-3 h-3 shrink-0" />
-                                {evalInfo.daysRemaining}d left in 4-Mo Window
-                              </span>
-                              <span className="text-[9.5px] font-mono text-slate-400">
-                                Priority Due: {evalInfo.deadlineLabel}
-                              </span>
+                            <div>
+                              <div className="text-slate-700 dark:text-slate-300 font-medium">
+                                {evalInfo.daysRemaining}d remaining
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                Limit: {evalInfo.deadlineLabel}
+                              </div>
                             </div>
                           )}
+
                           {evalInfo.alertLevel === 'no_date' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[10px] font-semibold">
-                              Set request date
-                            </span>
+                            <span className="text-slate-400">Set request date</span>
                           )}
                         </td>
 
-                        {/* Status Selector */}
-                        <td className="p-3 text-center">
+                        <td className="py-2 px-2">
                           <select
                             value={evalInfo.normalizedStatus}
-                            onChange={(e) => handleRowStatusFieldChange(idx, 'status', e.target.value)}
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(idx, 'status', e.target.value)
+                            }
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
                           >
-                            <option value="Fully Handover">🟢 Fully Handover</option>
-                            <option value="Partially Handover">🟡 Partially Handover</option>
-                            <option value="Not Handover">🔴 Not Handover</option>
-                            <option value="Under Dispute">🟠 Under Dispute</option>
-                            <option value="Compensation Pending">🔵 Compensation Pending</option>
+                            <option value="Fully Handover">Fully Handover</option>
+                            <option value="Partially Handover">Partially Handover</option>
+                            <option value="Not Handover">Not Handover</option>
+                            <option value="Under Dispute">Under Dispute</option>
+                            <option value="Compensation Pending">Compensation Pending</option>
                           </select>
                         </td>
 
-                        {/* Remark */}
-                        <td className="p-3">
+                        <td className="py-2 px-2">
                           <input
                             type="text"
                             value={item.remark}
-                            onChange={(e) => handleRowStatusFieldChange(idx, 'remark', e.target.value)}
-                            placeholder="e.g. All properties compensated, ready for clearing"
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:border-indigo-500"
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(idx, 'remark', e.target.value)
+                            }
+                            placeholder="Notes or obstructions"
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs focus:outline-none focus:border-indigo-500"
                           />
                         </td>
 
-                        {/* Delete button */}
-                        <td className="p-3 text-center">
+                        <td className="py-2 px-2 text-center">
                           <button
+                            type="button"
                             onClick={() => handleRemoveRowStatus(idx)}
-                            className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
-                            title="Delete section status"
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded transition cursor-pointer"
+                            title="Delete section"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1006,241 +1006,199 @@ export default function RowStatusView({
                   })
                 )}
               </tbody>
+              {rowStatusItems.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 font-semibold text-xs text-slate-700 dark:text-slate-200 tabular-nums">
+                    <td colSpan={3} className="py-2.5 px-3">
+                      Linked Totals ({rowEval.requestedCount} requested ·{' '}
+                      {rowEval.handedOverCount} fully handed over)
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono">
+                      {rowEval.requestedKm.toFixed(2)} Km
+                    </td>
+                    <td colSpan={6} className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400">
+                      Handed over: <span className="font-mono text-emerald-600 dark:text-emerald-400">{rowEval.clearedKm.toFixed(2)} Km</span> ({rowEval.clearanceRatePct.toFixed(1)}%)
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
-        </div>
-      </div>
+        </section>
+      )}
 
-      {/* SECTION 3: Right-Of-Way Compensation Payment Breakdown */}
-      <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-700/50">
-        {/* ROW Compensation Payment Header */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
-              <Coins className="w-5 h-5 text-amber-500" />
-              Right‑of‑Way Compensation Payment & PAP Tracker
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Manage compensation distributions, Project Affected Persons (PAPs) metrics, disbursed amounts, and outstanding financial liabilities across regional Woredas.
-            </p>
-          </div>
+      {/* 2. ROW COMPENSATION PAYMENT & PAP TRACKER */}
+      {showCompensation && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                ROW Compensation Payment &amp; PAPs
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Affected persons, required vs. paid amounts, and unpaid balances by Woreda.
+              </p>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto">
             <button
+              type="button"
               onClick={handleAddCompRow}
-              className="bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/20 dark:text-amber-400 text-amber-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Compensation Record
+              Add Woreda
             </button>
           </div>
-        </div>
 
-        {/* Mini KPI Block for Compensation summary stats */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Total Required Budget</span>
-              <span className="text-base font-black text-slate-800 dark:text-zinc-100 font-mono">{formatAccounting(totalRequired)} M</span>
-            </div>
-            <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400">
-              <Coins className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Total Paid to Date</span>
-              <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">{formatAccounting(totalPaid)} M</span>
-            </div>
-            <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Remaining Liability</span>
-              <span className="text-base font-black text-rose-600 dark:text-rose-400 font-mono font-extrabold">{formatAccounting(totalUnpaid)} M</span>
-            </div>
-            <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400">
-              <AlertCircle className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Total Impacted PAPs</span>
-              <span className="text-base font-black text-violet-600 dark:text-violet-400 font-mono">
-                {totalPaps} <span className="text-xs font-normal text-slate-400">Persons</span>
-              </span>
-            </div>
-            <div className="p-2 rounded-lg bg-violet-50 dark:bg-violet-950/20 text-violet-600 dark:text-violet-400">
-              <Users className="w-5 h-5" />
-            </div>
-          </div>
-        </div>
-
-        {/* Editable Compensation Payment Table */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto scroll-smooth">
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
-              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-2xs">
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
-                  <th className="p-3 w-12 text-center">No.</th>
-                  <th className="p-3 w-48">Woreda / Location</th>
-                  <th className="p-3 w-32 text-center">Affected PAPs</th>
-                  <th className="p-3 w-36 text-center">Required (M Birr)</th>
-                  <th className="p-3 w-36 text-center">Paid (M Birr)</th>
-                  <th className="p-3 w-36 text-center">Unpaid Balance</th>
-                  <th className="p-3 w-40 text-center">Payment Status</th>
-                  <th className="p-3">Specific Remarks / Mitigation Actions</th>
-                  <th className="p-3 w-12 text-center">Del</th>
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold">
+                  <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  <th className="py-2.5 px-3 w-48">Woreda / Location</th>
+                  <th className="py-2.5 px-3 w-28 text-center">Affected PAPs</th>
+                  <th className="py-2.5 px-3 w-32 text-center">Required (M Birr)</th>
+                  <th className="py-2.5 px-3 w-32 text-center">Paid (M Birr)</th>
+                  <th className="py-2.5 px-3 w-32 text-right">Unpaid (M Birr)</th>
+                  <th className="py-2.5 px-3 w-36">Status</th>
+                  <th className="py-2.5 px-3 min-w-[160px]">Remarks</th>
+                  <th className="py-2.5 px-3 w-10 text-center">Del</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {compensations.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="p-8 text-center text-slate-400 dark:text-slate-500">
-                      No compensation records registered. Click 'Add Compensation Record' to insert regional Woreda datasets.
+                    <td
+                      colSpan={9}
+                      className="py-8 px-4 text-center text-slate-400 dark:text-slate-500"
+                    >
+                      No ROW compensation records logged. Click "Add Woreda" to add one.
                     </td>
                   </tr>
                 ) : (
                   compensations.map((c, idx) => (
-                    <tr key={c.id || idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/10">
-                      <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
-                      
-                      {/* Woreda/Location */}
-                      <td className="p-3">
+                    <tr
+                      key={c.id || idx}
+                      className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                    >
+                      <td className="py-2 px-3 text-center font-mono text-slate-400">
+                        {idx + 1}
+                      </td>
+
+                      <td className="py-2 px-2">
                         <div className="relative flex items-center">
-                          <MapPin className="w-3.5 h-3.5 absolute left-2 text-slate-400" />
+                          <MapPin className="w-3.5 h-3.5 absolute left-2 text-slate-400 pointer-events-none" />
                           <input
                             type="text"
                             value={c.woreda}
-                            onChange={(e) => handleCompFieldChange(idx, 'woreda', e.target.value)}
-                            placeholder="Woreda Name"
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg pl-7 pr-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500"
+                            onChange={(e) =>
+                              handleCompFieldChange(idx, 'woreda', e.target.value)
+                            }
+                            placeholder="Woreda name"
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md pl-7 pr-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
                           />
                         </div>
                       </td>
 
-                      {/* PAPs Count */}
-                      <td className="p-3 text-center">
-                        <div className="flex flex-col items-center gap-0.5">
-                          <input
-                            type="number"
-                            value={c.affectedPaps}
-                            onChange={(e) => handleCompFieldChange(idx, 'affectedPaps', e.target.value)}
-                            placeholder="0"
-                            className={`w-24 bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-center font-mono font-bold text-xs focus:outline-none ${
-                              c.affectedPaps < 0
-                                ? 'border-rose-500 text-rose-600 bg-rose-50/50 dark:bg-rose-950/40'
-                                : c.affectedPaps > TYPICAL_PAP_LIMIT_PER_WOREDA
-                                ? 'border-amber-400 text-amber-700 bg-amber-50/40 dark:bg-amber-950/30'
-                                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 focus:border-blue-500'
-                            }`}
-                          />
-                          {c.affectedPaps < 0 && (
-                            <span className="text-[10px] text-rose-500 font-bold block">Must be positive</span>
-                          )}
-                          {c.affectedPaps > TYPICAL_PAP_LIMIT_PER_WOREDA && (
-                            <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold block">⚠️ &gt; 5,000 PAPs</span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Required Budget */}
-                      <td className="p-3 text-center">
-                        <div className="flex flex-col items-center gap-0.5">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={c.compensationRequired}
-                            onChange={(e) => handleCompFieldChange(idx, 'compensationRequired', e.target.value)}
-                            placeholder="0.00"
-                            className={`w-28 bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-center font-mono font-bold text-xs focus:outline-none ${
-                              c.compensationRequired < 0
-                                ? 'border-rose-500 text-rose-600 bg-rose-50/50 dark:bg-rose-950/40'
-                                : c.compensationRequired > TYPICAL_WOREDA_COMPENSATION_LIMIT_M
-                                ? 'border-amber-400 text-amber-700 bg-amber-50/40 dark:bg-amber-950/30'
-                                : 'border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 focus:border-blue-500'
-                            }`}
-                          />
-                          {c.compensationRequired < 0 && (
-                            <span className="text-[10px] text-rose-500 font-bold block">Must be positive</span>
-                          )}
-                          {c.compensationRequired > TYPICAL_WOREDA_COMPENSATION_LIMIT_M && (
-                            <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold block">⚠️ &gt; 500M Birr</span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Paid Budget */}
-                      <td className="p-3 text-center">
-                        <div className="flex flex-col items-center gap-0.5">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={c.compensationPaid}
-                            onChange={(e) => handleCompFieldChange(idx, 'compensationPaid', e.target.value)}
-                            placeholder="0.00"
-                            className={`w-28 bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-center font-mono font-bold text-xs focus:outline-none ${
-                              c.compensationPaid < 0
-                                ? 'border-rose-500 text-rose-600 bg-rose-50/50 dark:bg-rose-950/40'
-                                : (c.compensationPaid > c.compensationRequired && c.compensationRequired > 0) || c.compensationPaid > TYPICAL_WOREDA_COMPENSATION_LIMIT_M
-                                ? 'border-amber-400 text-amber-700 bg-amber-50/40 dark:bg-amber-950/30'
-                                : 'border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 focus:border-blue-500'
-                            }`}
-                          />
-                          {c.compensationPaid < 0 && (
-                            <span className="text-[10px] text-rose-500 font-bold block">Must be positive</span>
-                          )}
-                          {c.compensationPaid >= 0 && c.compensationPaid > c.compensationRequired && c.compensationRequired > 0 && (
-                            <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold block">⚠️ Exceeds required</span>
-                          )}
-                          {c.compensationPaid >= 0 && (c.compensationRequired <= 0 || c.compensationPaid <= c.compensationRequired) && c.compensationPaid > TYPICAL_WOREDA_COMPENSATION_LIMIT_M && (
-                            <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold block">⚠️ &gt; 500M Birr</span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Auto-calculated Unpaid Balance */}
-                      <td className="p-3 text-center">
-                        <span className={`font-mono font-black text-xs ${c.unpaidBalance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
-                          {formatAccounting(c.unpaidBalance ?? 0)} M
-                        </span>
-                      </td>
-
-                      {/* Status Selector */}
-                      <td className="p-3 text-center">
-                        <select
-                          value={c.status}
-                          onChange={(e) => handleCompFieldChange(idx, 'status', e.target.value)}
-                          className="w-32 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500"
-                        >
-                          <option value="Unpaid">🔴 Unpaid</option>
-                          <option value="In Progress">🟡 In Progress</option>
-                          <option value="Partially Paid">🟠 Partially Paid</option>
-                          <option value="Fully Paid">🟢 Fully Paid</option>
-                        </select>
-                      </td>
-
-                      {/* Remarks */}
-                      <td className="p-3">
+                      <td className="py-2 px-2 text-center">
                         <input
-                          type="text"
-                          value={c.remarks}
-                          onChange={(e) => handleCompFieldChange(idx, 'remarks', e.target.value)}
-                          placeholder="e.g. pending title deed validation"
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:border-blue-500"
+                          type="number"
+                          value={c.affectedPaps}
+                          onChange={(e) =>
+                            handleCompFieldChange(idx, 'affectedPaps', e.target.value)
+                          }
+                          className={`w-24 bg-slate-50 dark:bg-slate-950 border rounded-md px-2 py-1 text-center font-mono font-semibold tabular-nums focus:outline-none ${
+                            c.affectedPaps < 0
+                              ? 'border-rose-500 text-rose-600'
+                              : c.affectedPaps > TYPICAL_PAP_LIMIT_PER_WOREDA
+                                ? 'border-amber-400 text-amber-700 dark:text-amber-400'
+                                : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                          }`}
                         />
                       </td>
 
-                      {/* Delete button */}
-                      <td className="p-3 text-center">
+                      <td className="py-2 px-2 text-center">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={c.compensationRequired}
+                          onChange={(e) =>
+                            handleCompFieldChange(idx, 'compensationRequired', e.target.value)
+                          }
+                          className={`w-28 bg-slate-50 dark:bg-slate-950 border rounded-md px-2 py-1 text-center font-mono font-semibold tabular-nums focus:outline-none ${
+                            c.compensationRequired < 0
+                              ? 'border-rose-500 text-rose-600'
+                              : c.compensationRequired > TYPICAL_WOREDA_COMPENSATION_LIMIT_M
+                                ? 'border-amber-400 text-amber-700 dark:text-amber-400'
+                                : 'border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 focus:border-indigo-500'
+                          }`}
+                        />
+                      </td>
+
+                      <td className="py-2 px-2 text-center">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={c.compensationPaid}
+                          onChange={(e) =>
+                            handleCompFieldChange(idx, 'compensationPaid', e.target.value)
+                          }
+                          className={`w-28 bg-slate-50 dark:bg-slate-950 border rounded-md px-2 py-1 text-center font-mono font-semibold tabular-nums focus:outline-none ${
+                            c.compensationPaid < 0
+                              ? 'border-rose-500 text-rose-600'
+                              : (c.compensationPaid > c.compensationRequired &&
+                                    c.compensationRequired > 0) ||
+                                  c.compensationPaid > TYPICAL_WOREDA_COMPENSATION_LIMIT_M
+                                ? 'border-amber-400 text-amber-700 dark:text-amber-400'
+                                : 'border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 focus:border-indigo-500'
+                          }`}
+                        />
+                      </td>
+
+                      <td className="py-2 px-3 text-right font-mono font-semibold tabular-nums">
+                        <span
+                          className={
+                            c.unpaidBalance > 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {formatAccounting(c.unpaidBalance ?? 0)}
+                        </span>
+                      </td>
+
+                      <td className="py-2 px-2">
+                        <select
+                          value={c.status}
+                          onChange={(e) =>
+                            handleCompFieldChange(idx, 'status', e.target.value)
+                          }
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
+                        >
+                          <option value="Unpaid">Unpaid</option>
+                          <option value="In Progress">In Progress</option>
+                          <option value="Partially Paid">Partially Paid</option>
+                          <option value="Fully Paid">Fully Paid</option>
+                        </select>
+                      </td>
+
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={c.remarks}
+                          onChange={(e) =>
+                            handleCompFieldChange(idx, 'remarks', e.target.value)
+                          }
+                          placeholder="Remarks"
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </td>
+
+                      <td className="py-2 px-2 text-center">
                         <button
+                          type="button"
                           onClick={() => handleRemoveCompRow(idx)}
-                          className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded transition cursor-pointer"
                           title="Delete compensation record"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1250,196 +1208,330 @@ export default function RowStatusView({
                   ))
                 )}
               </tbody>
+              {compensations.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 font-semibold text-xs text-slate-700 dark:text-slate-200 tabular-nums">
+                    <td colSpan={2} className="py-2.5 px-3">
+                      Total ({compensations.length} Woredas)
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono">{totalPaps}</td>
+                    <td className="py-2.5 px-3 text-center font-mono">
+                      {formatAccounting(totalRequired)} M
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono text-emerald-600 dark:text-emerald-400">
+                      {formatAccounting(totalPaid)} M
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-rose-600 dark:text-rose-400">
+                      {formatAccounting(totalUnpaid)} M
+                    </td>
+                    <td colSpan={3} className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400">
+                      {rowPaymentRate.toFixed(1)}% paid
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
-        </div>
-      </div>
+        </section>
+      )}
 
-      {/* SECTION 4: Utilities Relocation Compensation Payment Tracker */}
-      <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-700/50">
-        <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
-              <Zap className="w-5 h-5 text-amber-500" />
-              Utilities Relocation Compensation Payment Tracker
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Track compensation payments and relocation status for public utilities infrastructure (electricity, telecom, water) with local authorities.
-            </p>
-          </div>
+      {/* 3. UTILITIES RELOCATION & COMPENSATION TRACKER */}
+      {showUtilities && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                Utilities Relocation &amp; Compensation
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Relocation progress and compensation payments for electric, telecom, and water utilities.
+              </p>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto">
             <button
+              type="button"
               onClick={handleAddUtilRow}
-              className="bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/20 dark:text-amber-400 text-amber-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Utility Record
+              Add Utility
             </button>
           </div>
-        </div>
 
-        {/* Mini KPI Block for Utilities Compensation summary stats */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Total Required Budget</span>
-              <span className="text-base font-black text-slate-800 dark:text-zinc-100 font-mono">{formatAccounting(totalUtilRequired)} M</span>
-            </div>
-            <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400">
-              <Coins className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Total Paid to Date</span>
-              <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">{formatAccounting(totalUtilPaid)} M</span>
-            </div>
-            <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-4 rounded-xl shadow-sm flex items-center justify-between">
-            <div className="space-y-0.5">
-              <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">Remaining Liability</span>
-              <span className="text-base font-black text-rose-600 dark:text-rose-400 font-mono font-extrabold">{formatAccounting(totalUtilUnpaid)} M</span>
-            </div>
-            <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400">
-              <AlertCircle className="w-5 h-5" />
-            </div>
-          </div>
-        </div>
-
-        {/* Editable Utilities Compensation Table */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto scroll-smooth">
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
-              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-2xs">
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
-                  <th className="p-3 w-12 text-center">No.</th>
-                  <th className="p-3 w-48">Utility Type</th>
-                  <th className="p-3 w-48">Owner Agency / Bureau</th>
-                  <th className="p-3 w-32 text-center">Quantity / Metric</th>
-                  <th className="p-3 w-36 text-center">Required (M Birr)</th>
-                  <th className="p-3 w-36 text-center">Paid (M Birr)</th>
-                  <th className="p-3 w-36 text-center">Unpaid Balance</th>
-                  <th className="p-3 w-40 text-center">Relocation Status</th>
-                  <th className="p-3">Specific Remarks / Mitigation Actions</th>
-                  <th className="p-3 w-12 text-center">Del</th>
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold">
+                  <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  <th className="py-2.5 px-3 w-48">Utility Type</th>
+                  <th className="py-2.5 px-3 w-44">Owner Agency</th>
+                  <th className="py-2.5 px-3 w-28 text-center">Quantity</th>
+                  <th className="py-2.5 px-3 w-32 text-center">Required (M Birr)</th>
+                  <th className="py-2.5 px-3 w-32 text-center">Paid (M Birr)</th>
+                  <th className="py-2.5 px-3 w-32 text-right">Unpaid (M Birr)</th>
+                  <th className="py-2.5 px-3 w-36">Status</th>
+                  <th className="py-2.5 px-3 min-w-[160px]">Remarks</th>
+                  <th className="py-2.5 px-3 w-10 text-center">Del</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {utilityCompensations.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="p-8 text-center text-slate-400 dark:text-slate-500">
-                      No utility compensation records registered. Click 'Add Utility Record' to insert utility datasets.
+                    <td
+                      colSpan={10}
+                      className="py-8 px-4 text-center text-slate-400 dark:text-slate-500"
+                    >
+                      No utility records logged. Click "Add Utility" to add one.
                     </td>
                   </tr>
                 ) : (
                   utilityCompensations.map((c, idx) => (
-                    <tr key={c.id || idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/10">
-                      <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
-                      
-                      {/* Utility Type */}
-                      <td className="p-3">
-                        <div className="relative flex items-center">
-                          <Wrench className="w-3.5 h-3.5 absolute left-2 text-slate-400" />
-                          <input
-                            type="text"
-                            value={c.utilityType}
-                            onChange={(e) => handleUtilFieldChange(idx, 'utilityType', e.target.value)}
-                            placeholder="e.g. Water Pipeline"
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg pl-7 pr-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500"
-                          />
-                        </div>
+                    <tr
+                      key={c.id || idx}
+                      className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                    >
+                      <td className="py-2 px-3 text-center font-mono text-slate-400">
+                        {idx + 1}
                       </td>
 
-                      {/* Owner Agency */}
-                      <td className="p-3">
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={c.utilityType}
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'utilityType', e.target.value)
+                          }
+                          placeholder="e.g. Water Pipeline"
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
+                        />
+                      </td>
+
+                      <td className="py-2 px-2">
                         <input
                           type="text"
                           value={c.ownerAgency}
-                          onChange={(e) => handleUtilFieldChange(idx, 'ownerAgency', e.target.value)}
-                          placeholder="e.g. ethio telecom"
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500"
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'ownerAgency', e.target.value)
+                          }
+                          placeholder="e.g. EEU / Ethio Telecom"
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs focus:outline-none focus:border-indigo-500"
                         />
                       </td>
 
-                      {/* Quantity / Metric */}
-                      <td className="p-3 text-center">
+                      <td className="py-2 px-2 text-center">
                         <input
                           type="text"
                           value={c.quantity}
-                          onChange={(e) => handleUtilFieldChange(idx, 'quantity', e.target.value)}
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'quantity', e.target.value)
+                          }
                           placeholder="e.g. 15 Poles"
-                          className="w-24 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-center font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:border-blue-500"
+                          className="w-24 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-center font-medium focus:outline-none focus:border-indigo-500"
                         />
                       </td>
 
-                      {/* Required Budget */}
-                      <td className="p-3 text-center">
+                      <td className="py-2 px-2 text-center">
                         <input
                           type="number"
                           step="0.01"
                           value={c.compensationRequired}
-                          onChange={(e) => handleUtilFieldChange(idx, 'compensationRequired', e.target.value)}
-                          placeholder="0.00"
-                          className="w-28 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-center font-mono font-bold text-blue-600 dark:text-blue-400 focus:outline-none focus:border-blue-500"
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'compensationRequired', e.target.value)
+                          }
+                          className="w-28 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-center font-mono font-semibold text-blue-600 dark:text-blue-400 tabular-nums focus:outline-none focus:border-indigo-500"
                         />
                       </td>
 
-                      {/* Paid Budget */}
-                      <td className="p-3 text-center">
+                      <td className="py-2 px-2 text-center">
                         <input
                           type="number"
                           step="0.01"
                           value={c.compensationPaid}
-                          onChange={(e) => handleUtilFieldChange(idx, 'compensationPaid', e.target.value)}
-                          placeholder="0.00"
-                          className="w-28 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400 focus:outline-none focus:border-blue-500"
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'compensationPaid', e.target.value)
+                          }
+                          className="w-28 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-center font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums focus:outline-none focus:border-indigo-500"
                         />
                       </td>
 
-                      {/* Auto-calculated Unpaid Balance */}
-                      <td className="p-3 text-center">
-                        <span className={`font-mono font-black text-xs ${c.unpaidBalance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
-                          {formatAccounting(c.unpaidBalance ?? 0)} M
+                      <td className="py-2 px-3 text-right font-mono font-semibold tabular-nums">
+                        <span
+                          className={
+                            c.unpaidBalance > 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {formatAccounting(c.unpaidBalance ?? 0)}
                         </span>
                       </td>
 
-                      {/* Status Selector */}
-                      <td className="p-3 text-center">
+                      <td className="py-2 px-2">
                         <select
                           value={c.status}
-                          onChange={(e) => handleUtilFieldChange(idx, 'status', e.target.value)}
-                          className="w-32 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500"
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'status', e.target.value)
+                          }
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
                         >
-                          <option value="Unpaid">🔴 Unpaid</option>
-                          <option value="In Progress">🟡 In Progress</option>
-                          <option value="Partially Paid">🟠 Partially Paid</option>
-                          <option value="Fully Paid">🟢 Fully Paid</option>
+                          <option value="Unpaid">Unpaid</option>
+                          <option value="In Progress">In Progress</option>
+                          <option value="Partially Paid">Partially Paid</option>
+                          <option value="Fully Paid">Fully Paid</option>
                         </select>
                       </td>
 
-                      {/* Remarks */}
-                      <td className="p-3">
+                      <td className="py-2 px-2">
                         <input
                           type="text"
                           value={c.remarks}
-                          onChange={(e) => handleUtilFieldChange(idx, 'remarks', e.target.value)}
-                          placeholder="e.g. waiting for clearance"
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:border-blue-500"
+                          onChange={(e) =>
+                            handleUtilFieldChange(idx, 'remarks', e.target.value)
+                          }
+                          placeholder="Remarks"
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs focus:outline-none focus:border-indigo-500"
                         />
                       </td>
 
-                      {/* Delete button */}
-                      <td className="p-3 text-center">
+                      <td className="py-2 px-2 text-center">
                         <button
+                          type="button"
                           onClick={() => handleRemoveUtilRow(idx)}
-                          className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded transition cursor-pointer"
                           title="Delete utility record"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {utilityCompensations.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 font-semibold text-xs text-slate-700 dark:text-slate-200 tabular-nums">
+                    <td colSpan={4} className="py-2.5 px-3">
+                      Total ({utilityCompensations.length} utilities)
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono">
+                      {formatAccounting(totalUtilRequired)} M
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono text-emerald-600 dark:text-emerald-400">
+                      {formatAccounting(totalUtilPaid)} M
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-rose-600 dark:text-rose-400">
+                      {formatAccounting(totalUtilUnpaid)} M
+                    </td>
+                    <td colSpan={3} className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400">
+                      {utilPaymentRate.toFixed(1)}% paid
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* 4. ADDITIONAL ROW & UTILITY QUANTITIES (Auto-synced section totals hidden to prevent duplication) */}
+      {showParameters && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                Other ROW &amp; Utility Counts
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Supporting counts used for evaluation (material sources, pole removals, documents sent, compensation length).
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleAddRow}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Parameter
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold">
+                  <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  <th className="py-2.5 px-3">Parameter Description</th>
+                  <th className="py-2.5 px-3 w-36 text-center">Value</th>
+                  <th className="py-2.5 px-3 w-28 text-center">Unit</th>
+                  <th className="py-2.5 px-3 w-10 text-center">Del</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {visibleMetricRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="py-8 px-4 text-center text-slate-400 dark:text-slate-500"
+                    >
+                      No additional parameters defined. Click "Add Parameter" to add one.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleMetricRows.map(({ metric, originalIdx }, displayIdx) => (
+                    <tr
+                      key={`${metric.name}-${originalIdx}`}
+                      className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                    >
+                      <td className="py-2 px-3 text-center font-mono text-slate-400">
+                        {displayIdx + 1}
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={metric.name}
+                          onChange={(e) =>
+                            handleFieldChange(originalIdx, 'name', e.target.value)
+                          }
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
+                        />
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={metric.value}
+                          onChange={(e) =>
+                            handleFieldChange(originalIdx, 'value', e.target.value)
+                          }
+                          className={`w-28 bg-slate-50 dark:bg-slate-950 border rounded-md px-2 py-1 text-center font-mono font-semibold tabular-nums focus:outline-none ${
+                            metric.value < 0
+                              ? 'border-rose-500 text-rose-600'
+                              : metric.unit?.toLowerCase().includes('km') &&
+                                  metric.value > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM
+                                ? 'border-amber-400 text-amber-700 dark:text-amber-400'
+                                : 'border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 focus:border-indigo-500'
+                          }`}
+                        />
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <input
+                          type="text"
+                          value={metric.unit}
+                          onChange={(e) =>
+                            handleFieldChange(originalIdx, 'unit', e.target.value)
+                          }
+                          className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-center font-mono text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateRowMetrics(metrics.filter((_, i) => i !== originalIdx))
+                          }
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded transition cursor-pointer"
+                          title="Remove parameter"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1450,8 +1542,8 @@ export default function RowStatusView({
               </tbody>
             </table>
           </div>
-        </div>
-      </div>
+        </section>
+      )}
     </div>
   );
 }

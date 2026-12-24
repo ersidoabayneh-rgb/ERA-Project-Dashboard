@@ -1,41 +1,34 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { 
-  Project, 
-  User, 
-  ProgressPlan, 
-  ProgressPlanHistoryItem, 
+import {
+  Project,
+  User,
+  ProgressPlan,
+  ProgressPlanHistoryItem,
   PlanSet
 } from '../types';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 import { getProgressHealth } from '../lib/healthUtils';
-import { 
-  TrendingUp, 
-  RefreshCw,
-  Save, 
-  Edit, 
-  Trash2, 
-  Plus, 
-  Check, 
-  X, 
-  CheckCircle2, 
-  Clock, 
-  Activity, 
+import {
+  ArrowRightLeft,
+  CheckCircle2,
+  AlertCircle,
+  Edit,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
-  ChevronsUpDown,
-  List,
   Grid,
-  Search,
-  ShieldCheck,
   History,
-  Sparkles,
-  AlertTriangle,
-  Lock,
-  Unlock,
   Link2,
-  ArrowRightLeft,
-  ExternalLink,
-  Download
+  List,
+  Lock,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  Unlock,
+  X
 } from 'lucide-react';
 import {
   getCanonicalProgressPlanMonthKey,
@@ -59,13 +52,18 @@ import {
   resolveMonthlyProgressTargetKey
 } from '../lib/efyPlanSync';
 import { generateProgressComparisonPdf } from '../lib/progressComparisonPdfGenerator';
-import { getCredentialSignatures } from '../lib/pdfReportEngine';
 import {
   canonicalizeMilestoneEfy,
   canonicalizeMilestoneQuarter,
   formatThreeMonthEfyQuarter
 } from './PortfolioMilestonePeriodSelector';
 import { CalendarMonthPickerField } from './CalendarMonthPickerField';
+import {
+  ConfirmModalState,
+  MilestoneEditModal,
+  ProgressConfirmModal,
+  ProgressPdfModal
+} from './ProgressPlanModals';
 
 export { sortProgressPlanHistoryDescending, sortProgressPlanHistoryWithOrder };
 
@@ -132,14 +130,13 @@ function resolveQuarterOnEfyInput(newEfy: string, currentQuarter: string): strin
 }
 
 export const getPreviousPeriodSuggestion = (
-  existingList: ProgressPlanHistoryItem[], 
-  activeMonth: string, 
-  activeQuarter: string, 
+  existingList: ProgressPlanHistoryItem[],
+  activeMonth: string,
+  activeQuarter: string,
   activeEfy: string
 ) => {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  
-  // Find earliest recorded month or use activeMonth
+
   let refLabel = activeMonth;
   if (existingList.length > 0) {
     const sortedDesc = sortProgressPlanHistoryDescending(existingList);
@@ -148,8 +145,13 @@ export const getPreviousPeriodSuggestion = (
       refLabel = earliest.monthLabel;
     }
   }
-  
-  const normalizedRef = refLabel.trim().replace(/['’`]+/g, ' ').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const normalizedRef = refLabel
+    .trim()
+    .replace(/['’`]+/g, ' ')
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const parsedRef = parseMonthKey(normalizedRef);
 
   let y = parsedRef ? parsedRef.year : 2024;
@@ -163,13 +165,12 @@ export const getPreviousPeriodSuggestion = (
     if (yStr.length === 2) yStr = `20${yStr}`;
     y = parseInt(yStr, 10) || 2024;
     mIdx = months.findIndex(m => mStr.toLowerCase().startsWith(m.toLowerCase()));
-    if (mIdx === -1) mIdx = 8; // Sep default
+    if (mIdx === -1) mIdx = 8;
   }
 
-  // Step back 1 month
   mIdx -= 1;
   if (mIdx < 0) {
-    mIdx = 11; // Dec
+    mIdx = 11;
     y -= 1;
   }
 
@@ -179,13 +180,33 @@ export const getPreviousPeriodSuggestion = (
   const prevQuarterLabel = formatThreeMonthEfyQuarter(y, mIdx);
   const prevEfyNum = mIdx >= 6 ? y - 7 : y - 8;
   const usesEfyPrefix = /^\s*efy\b/i.test(activeEfy) || !activeEfy.trim();
-  
+
   return {
     monthLabel: prevMonthLabel,
-    quarterLabel: prevQuarterLabel || canonicalizeMilestoneQuarter(activeQuarter, prevMonthLabel, activeEfy),
+    quarterLabel:
+      prevQuarterLabel || canonicalizeMilestoneQuarter(activeQuarter, prevMonthLabel, activeEfy),
     efyLabel: usesEfyPrefix ? `EFY ${prevEfyNum}` : String(prevEfyNum)
   };
 };
+
+interface HealthTextTone {
+  textClass: string;
+}
+
+function getHealthTextTone(label: string): HealthTextTone {
+  switch (label) {
+    case 'Ahead':
+      return { textClass: 'text-blue-700 dark:text-blue-400' };
+    case 'On Track':
+      return { textClass: 'text-emerald-700 dark:text-emerald-400' };
+    case 'Needs Improvement':
+    case 'Lagging':
+      return { textClass: 'text-amber-700 dark:text-amber-400' };
+    case 'Critical':
+    default:
+      return { textClass: 'text-rose-700 dark:text-rose-400' };
+  }
+}
 
 interface ProgressPlanViewProps {
   project: Project;
@@ -204,26 +225,27 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   projects,
   onClearAllProjectsHistory
 }) => {
-  // 1. Initial State Resolution
   const totalLength = project.lengthKm && project.lengthKm > 0 ? project.lengthKm : 65.0;
 
   const isMasterAdmin = isStrictMasterAdmin(currentUser);
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
 
-  // Deletion permission check: Directorate admin, Master admin, and CPM admin only (unlocked records only)
   const canDeleteHistory = Boolean(
-    isMasterAdmin || 
-    isDirectorateAdmin ||
-    currentUser?.role === 'cpm_admin' || 
-    (currentUser?.role && (currentUser.role.includes('admin') || currentUser.role.includes('cpm')))
+    isMasterAdmin ||
+      isDirectorateAdmin ||
+      currentUser?.role === 'cpm_admin' ||
+      (currentUser?.role && (currentUser.role.includes('admin') || currentUser.role.includes('cpm')))
   );
 
-  // Selected Category filter / view
+  // Filters & view state
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'contractor' | 'era' | 'actual'>('all');
+  const [showSyncTools, setShowSyncTools] = useState<boolean>(false);
+  const [historyLayout, setHistoryLayout] = useState<'list' | 'grid'>('list');
+  const [historySearchQuery, setHistorySearchQuery] = useState<string>('');
 
-  // Active comparison labels
+  // Active labels
   const initialMonthLabel = project.progressPlanLabels?.monthLabel || "Sep '24";
-  const initialEfyLabel = project.progressPlanLabels?.efyLabel || "EFY 2017";
+  const initialEfyLabel = project.progressPlanLabels?.efyLabel || 'EFY 2017';
   const initialQuarterLabel = canonicalizeMilestoneQuarter(
     project.progressPlanLabels?.quarterLabel,
     initialMonthLabel,
@@ -264,32 +286,45 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     }
   });
 
-  // Active Comparison Plan Values
-  const initialPlan: ProgressPlan = useMemo(() => {
-    return {
+  // Active comparison values
+  const initialPlan: ProgressPlan = useMemo(
+    () => ({
       contractor: {
-        month: project.progressPlan?.contractor?.month ?? 1.20,
-        quarter: project.progressPlan?.contractor?.quarter ?? 3.70,
+        month: project.progressPlan?.contractor?.month ?? 1.2,
+        quarter: project.progressPlan?.contractor?.quarter ?? 3.7,
         efy: project.progressPlan?.contractor?.efy ?? 7.87,
         todate: clampTodateToProjectLength(project.progressPlan?.contractor?.todate ?? 85.12, totalLength)
       },
       era: {
         month: project.progressPlan?.era?.month ?? 0.85,
         quarter: project.progressPlan?.era?.quarter ?? 1.42,
-        efy: project.progressPlan?.era?.efy ?? 3.80,
+        efy: project.progressPlan?.era?.efy ?? 3.8,
         todate: clampTodateToProjectLength(project.progressPlan?.era?.todate ?? 73.11, totalLength)
       },
       actual: {
-        month: project.progressPlan?.actual?.month ?? 0.50,
+        month: project.progressPlan?.actual?.month ?? 0.5,
         quarter: project.progressPlan?.actual?.quarter ?? 1.15,
-        efy: project.progressPlan?.actual?.efy ?? 2.50,
+        efy: project.progressPlan?.actual?.efy ?? 2.5,
         todate: clampTodateToProjectLength(project.progressPlan?.actual?.todate ?? 67.42, totalLength)
       }
-    };
-  }, [project.progressPlan, totalLength]);
+    }),
+    [project.progressPlan, totalLength]
+  );
 
   const [activePlan, setActivePlan] = useState<ProgressPlan>(initialPlan);
 
+  // Notifications & Confirm Modal (replaces browser alert/confirm)
+  const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
+  const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
+
+  const notify = (message: string, tone: 'success' | 'error' = 'success', durationMs = 3200) => {
+    setToast({ message, tone });
+    window.setTimeout(() => {
+      setToast(prev => (prev?.message === message ? null : prev));
+    }, durationMs);
+  };
+
+  // Auto-sync preference
   const [autoSyncEfy, setAutoSyncEfy] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(`era_auto_sync_efy_${project.id}`);
@@ -318,7 +353,58 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     });
   };
 
-  // Sync local labels & activePlan when switching project or when progressPlan updates externally (e.g., from Monthly Cumulative EFY Plan)
+  // History list with persistent backup recovery
+  const historyList: ProgressPlanHistoryItem[] = useMemo(() => {
+    let raw =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : [];
+    if (raw.length === 0) {
+      try {
+        const b = localStorage.getItem(`era_hist_backup_${project.id}`);
+        if (b) {
+          const parsed = JSON.parse(b);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            raw = parsed;
+          }
+        }
+      } catch {}
+    }
+    return sortProgressPlanHistoryDescending(raw);
+  }, [project.progressPlanHistory, project.id]);
+
+  // Auto-heal missing history from backup
+  const hasRestoredHistoryRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (hasRestoredHistoryRef.current === project.id) return;
+    if ((!project.progressPlanHistory || project.progressPlanHistory.length === 0) && historyList.length > 0) {
+      hasRestoredHistoryRef.current = project.id;
+      onUpdateProject(
+        { progressPlanHistory: historyList },
+        'Restored saved history records from persistent backup'
+      );
+    }
+  }, [project.id, project.progressPlanHistory?.length, historyList.length]);
+
+  const [selectedArchivedKey, setSelectedArchivedKey] = useState<string>(
+    historyList.length > 0 ? historyList[0].id : 'live'
+  );
+
+  useEffect(() => {
+    setSelectedArchivedKey(historyList.length > 0 ? historyList[0].id : 'live');
+  }, [project.id]);
+
+  const manualTodateOverrideRef = useRef<{ contractor: boolean; era: boolean; actual: boolean }>({
+    contractor: false,
+    era: false,
+    actual: false
+  });
+
+  useEffect(() => {
+    manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
+  }, [project.id, monthLabel, efyLabel]);
+
+  // External sync watcher
   const lastExternalSyncRef = useRef<string>('');
   useEffect(() => {
     const sig = JSON.stringify({
@@ -328,8 +414,9 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     });
     if (lastExternalSyncRef.current === sig) return;
     lastExternalSyncRef.current = sig;
+
     const nextMonthLabel = project.progressPlanLabels?.monthLabel || "Sep '24";
-    const nextEfyLabel = project.progressPlanLabels?.efyLabel || "EFY 2017";
+    const nextEfyLabel = project.progressPlanLabels?.efyLabel || 'EFY 2017';
     setMonthLabel(nextMonthLabel);
     setQuarterLabel(
       canonicalizeMilestoneQuarter(
@@ -379,52 +466,18 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     setActivePlan(applyPreviousTodateToPlan(initialPlan, nextPrevTodates, manualTodateOverrideRef.current));
   }, [project.id, project.progressPlanLabels, project.progressPlan, initialPlan]);
 
-  // Linked EFY Physical Plan metrics for currently viewed (monthLabel, efyLabel)
+  // Linked EFY metrics
   const linkedEfy = useMemo(
     () => computeLinkedEfyMetrics(project.efyPlans, monthLabel, efyLabel, totalLength),
     [project.efyPlans, monthLabel, efyLabel, totalLength]
   );
 
   const lastPushedEfySigRef = useRef<string>('');
-  const prevPeriodLinkedRef = useRef<{ key: string; linked: ReturnType<typeof computeLinkedEfyMetrics> } | null>(null);
+  const prevPeriodLinkedRef = useRef<{
+    key: string;
+    linked: ReturnType<typeof computeLinkedEfyMetrics>;
+  } | null>(null);
 
-  // Milestone History resolution - always ordered with latest month on top, with persistent backup fallback
-  const historyList: ProgressPlanHistoryItem[] = useMemo(() => {
-    let raw = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : [];
-    if (raw.length === 0) {
-      try {
-        const b = localStorage.getItem(`era_hist_backup_${project.id}`);
-        if (b) {
-          const parsed = JSON.parse(b);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            raw = parsed;
-          }
-        }
-      } catch {}
-    }
-    return sortProgressPlanHistoryDescending(raw);
-  }, [project.progressPlanHistory, project.id]);
-
-  // Auto-heal project if history exists in persistent backup but was missing from current project instance
-  const hasRestoredHistoryRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (hasRestoredHistoryRef.current === project.id) return;
-    if ((!project.progressPlanHistory || project.progressPlanHistory.length === 0) && historyList.length > 0) {
-      hasRestoredHistoryRef.current = project.id;
-      onUpdateProject({ progressPlanHistory: historyList }, 'Restored saved history records from persistent backup');
-    }
-  }, [project.id, project.progressPlanHistory?.length, historyList.length]);
-
-  // Selected Archived Item for Left Panel (always defaults to latest month at index 0)
-  const [selectedArchivedKey, setSelectedArchivedKey] = useState<string>(
-    historyList.length > 0 ? historyList[0].id : 'live'
-  );
-
-  useEffect(() => {
-    setSelectedArchivedKey(historyList.length > 0 ? historyList[0].id : 'live');
-  }, [project.id]);
-
-  // Check if current active comparison month is validated and locked
   const activeRecordMatch = useMemo(() => {
     const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
     return (
@@ -437,16 +490,6 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   }, [historyList, monthLabel, efyLabel]);
 
   const isActiveMonthLocked = Boolean(activeRecordMatch?.isLocked);
-
-  const manualTodateOverrideRef = useRef<{ contractor: boolean; era: boolean; actual: boolean }>({
-    contractor: false,
-    era: false,
-    actual: false
-  });
-
-  useEffect(() => {
-    manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
-  }, [project.id, monthLabel, efyLabel]);
 
   const prevMonthTodates = useMemo(
     () =>
@@ -503,7 +546,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     return { monthly: synced.updatedMonthly };
   };
 
-  // Sync EFY Physical Plan values and Previous Month Cumulative + Current Month into activePlan
+  // Auto-merge EFY Physical Plan changes
   useEffect(() => {
     const efySig = JSON.stringify(project.efyPlans || {});
     const periodKey = `${project.id}::${monthLabel}::${efyLabel}`;
@@ -514,8 +557,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     }
 
     const efyFromOwnPush =
-      lastPushedEfySigRef.current === efySig &&
-      prevPeriodLinkedRef.current?.key === periodKey;
+      lastPushedEfySigRef.current === efySig && prevPeriodLinkedRef.current?.key === periodKey;
 
     const prevLinkedForPeriod =
       prevPeriodLinkedRef.current?.key === periodKey ? prevPeriodLinkedRef.current.linked : undefined;
@@ -542,14 +584,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         return clampTodate(planSet.todate || 0);
       };
 
-      const nextContractorTodate = resolveTodate('contractor', base.contractor);
-      const nextEraTodate = resolveTodate('era', base.era);
-      const nextActualTodate = resolveTodate('actual', base.actual);
-
       const candidate: ProgressPlan = {
-        contractor: { ...base.contractor, todate: nextContractorTodate },
-        era: { ...base.era, todate: nextEraTodate },
-        actual: { ...base.actual, todate: nextActualTodate }
+        contractor: { ...base.contractor, todate: resolveTodate('contractor', base.contractor) },
+        era: { ...base.era, todate: resolveTodate('era', base.era) },
+        actual: { ...base.actual, todate: resolveTodate('actual', base.actual) }
       };
 
       const changed =
@@ -568,25 +606,28 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
 
       return changed ? candidate : prev;
     });
-  }, [project.id, project.efyPlans, monthLabel, efyLabel, linkedEfy, autoSyncEfy, isActiveMonthLocked, totalLength, prevMonthTodates, initialPlan]);
+  }, [
+    project.id,
+    project.efyPlans,
+    monthLabel,
+    efyLabel,
+    linkedEfy,
+    autoSyncEfy,
+    isActiveMonthLocked,
+    totalLength,
+    prevMonthTodates,
+    initialPlan
+  ]);
 
-  // Modal State for Editing / Adding Previous Milestone Record
+  // Modal states
   const [editingItem, setEditingItem] = useState<ProgressPlanHistoryItem | null>(null);
   const [modalMode, setModalMode] = useState<'edit' | 'add_previous'>('edit');
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
-  // Vertical Scrolling & Layout Option for History List
-  const [isVerticalScroll, setIsVerticalScroll] = useState<boolean>(true);
-  const [historyLayout, setHistoryLayout] = useState<'grid' | 'list'>('grid');
-  const [historySearchQuery, setHistorySearchQuery] = useState<string>('');
-
-  // PDF Reporting & Approval Views State
   const [isPdfModalOpen, setIsPdfModalOpen] = useState<boolean>(false);
   const [includeHistoryInPdf, setIncludeHistoryInPdf] = useState<boolean>(true);
   const [includeVerificationInPdf, setIncludeVerificationInPdf] = useState<boolean>(true);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
-
 
   const displayQuarterLabel = useMemo(
     () => canonicalizeMilestoneQuarter(quarterLabel, monthLabel, efyLabel),
@@ -598,7 +639,6 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     [monthLabel, efyLabel, displayQuarterLabel]
   );
 
-  // Filtered History List
   const filteredHistoryList = useMemo(() => {
     if (!historySearchQuery.trim()) return historyList;
     const q = historySearchQuery.trim().toLowerCase();
@@ -613,35 +653,29 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     });
   }, [historyList, historySearchQuery]);
 
-  // Handle PDF Export
-  const handleGeneratePdf = () => {
-    setIsGeneratingPdf(true);
-    try {
-      const doc = generateProgressComparisonPdf({
-        project,
-        currentUser,
-        activePlan,
-        monthLabel,
-        quarterLabel: displayQuarterLabel,
-        efyLabel,
-        historyList,
-        includeHistoryTable: includeHistoryInPdf,
-        includeVerificationStamps: includeVerificationInPdf
-      });
-      const fileName = `${(project.name || 'Project').replace(/[^a-zA-Z0-9]/g, '_')}_Monthly_Status_Report.pdf`;
-      doc.save(fileName);
-      setSaveSuccessMsg('Official PDF Report generated successfully!');
-      setTimeout(() => setSaveSuccessMsg(null), 3000);
-      setIsPdfModalOpen(false);
-    } catch (err) {
-      console.error('Error generating Progress Comparison PDF:', err);
-      alert('Failed to generate PDF report. Please check console for details.');
-    } finally {
-      setIsGeneratingPdf(false);
-    }
+  // Metrics
+  const toPct = (km: number) => {
+    if (!totalLength || totalLength <= 0) return '0.00%';
+    return `${((km / totalLength) * 100).toFixed(2)}%`;
   };
 
-  // Helper: synchronize activePlan when user selects/switches to another month/EFY period
+  const ratioVsLength = {
+    month: totalLength > 0 ? Number(((activePlan.actual.month / totalLength) * 100).toFixed(2)) : 0,
+    quarter: totalLength > 0 ? Number(((activePlan.actual.quarter / totalLength) * 100).toFixed(2)) : 0,
+    efy: totalLength > 0 ? Number(((activePlan.actual.efy / totalLength) * 100).toFixed(2)) : 0,
+    todate: totalLength > 0 ? Number(((activePlan.actual.todate / totalLength) * 100).toFixed(2)) : 0
+  };
+
+  const actualVsEra = {
+    month: activePlan.era.month > 0 ? (activePlan.actual.month / activePlan.era.month) * 100 : 0,
+    quarter: activePlan.era.quarter > 0 ? (activePlan.actual.quarter / activePlan.era.quarter) * 100 : 0,
+    efy: activePlan.era.efy > 0 ? (activePlan.actual.efy / activePlan.era.efy) * 100 : 0,
+    todate: activePlan.era.todate > 0 ? (activePlan.actual.todate / activePlan.era.todate) * 100 : 0
+  };
+
+  const overallHealth = getProgressHealth(actualVsEra.todate);
+
+  // Handlers
   const applyActivePeriodSelection = (nextMonth: string, nextEfy: string) => {
     manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
     const nextKey = getCanonicalProgressPlanMonthKey(nextMonth, nextEfy);
@@ -706,9 +740,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
           : prev[series];
 
         const linkedSeries = nextLinked?.[series];
-        const nextMonthVal = linkedSeries && linkedSeries.month !== null ? linkedSeries.month : baseSeries.month;
-        const nextQuarterVal = linkedSeries && linkedSeries.quarter !== null ? linkedSeries.quarter : baseSeries.quarter;
-        const nextEfyVal = linkedSeries && linkedSeries.efy !== null ? linkedSeries.efy : baseSeries.efy;
+        const nextMonthVal =
+          linkedSeries && linkedSeries.month !== null ? linkedSeries.month : baseSeries.month;
+        const nextQuarterVal =
+          linkedSeries && linkedSeries.quarter !== null ? linkedSeries.quarter : baseSeries.quarter;
+        const nextEfyVal =
+          linkedSeries && linkedSeries.efy !== null ? linkedSeries.efy : baseSeries.efy;
 
         const prevTodate = nextPrevTodates[series];
         const nextTodateVal =
@@ -752,7 +789,50 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     });
   };
 
-  // Helper: update current month input and auto-recompute Quarter, EFY, and Cumulative To Date (prevMonth.todate + thisMonth, <= project length)
+  const handleSelectHistoryItem = (item: ProgressPlanHistoryItem) => {
+    manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
+    setSelectedArchivedKey(item.id);
+    setMonthLabel(item.monthLabel);
+    setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
+    if (item.efyLabel) setEfyLabel(item.efyLabel);
+    const itemPrevTodates = item.isLocked
+      ? null
+      : resolvePreviousMonthTodate(historyList, item.monthLabel, item.efyLabel, {
+          excludeId: item.id,
+          maxLengthKm: totalLength,
+          efyPlans: autoSyncEfy ? project.efyPlans : undefined
+        });
+    setActivePlan({
+      contractor: {
+        month: item.contractorMonth,
+        quarter: item.contractorQuarter || 0,
+        efy: item.contractorEfy,
+        todate:
+          itemPrevTodates && itemPrevTodates.contractor !== null
+            ? clampTodate(itemPrevTodates.contractor + item.contractorMonth)
+            : clampTodate(item.contractorTodate || 0)
+      },
+      era: {
+        month: item.eraMonth,
+        quarter: item.eraQuarter || 0,
+        efy: item.eraEfy,
+        todate:
+          itemPrevTodates && itemPrevTodates.era !== null
+            ? clampTodate(itemPrevTodates.era + item.eraMonth)
+            : clampTodate(item.eraTodate || 0)
+      },
+      actual: {
+        month: item.actualMonth,
+        quarter: item.actualQuarter || 0,
+        efy: item.actualEfy,
+        todate:
+          itemPrevTodates && itemPrevTodates.actual !== null
+            ? clampTodate(itemPrevTodates.actual + item.actualMonth)
+            : clampTodate(item.actualTodate || 0)
+      }
+    });
+  };
+
   const handleActiveMonthInputChange = (series: 'contractor' | 'era' | 'actual', val: number) => {
     manualTodateOverrideRef.current[series] = false;
     setActivePlan(prev => {
@@ -803,27 +883,11 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
           }
         }
       }
-      return {
-        ...prev,
-        [series]: nextSeries
-      };
+
+      return { ...prev, [series]: nextSeries };
     });
   };
 
-  // Helper to calculate percentages
-  const toPct = (km: number) => {
-    if (!totalLength || totalLength <= 0) return '0.00%';
-    return `${((km / totalLength) * 100).toFixed(2)}%`;
-  };
-
-  const ratioVsLength = {
-    month: totalLength > 0 ? Number(((activePlan.actual.month / totalLength) * 100).toFixed(2)) : 0,
-    quarter: totalLength > 0 ? Number(((activePlan.actual.quarter / totalLength) * 100).toFixed(2)) : 0,
-    efy: totalLength > 0 ? Number(((activePlan.actual.efy / totalLength) * 100).toFixed(2)) : 0,
-    todate: totalLength > 0 ? Number(((activePlan.actual.todate / totalLength) * 100).toFixed(2)) : 0
-  };
-
-  // Save current active plan snapshot to history
   const handleSaveActiveToSnapshot = () => {
     const resolveSaveTodate = (series: 'contractor' | 'era' | 'actual', val: PlanSet): number => {
       const prevTodate = prevMonthTodates[series];
@@ -834,18 +898,25 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     };
 
     const cappedPlan: ProgressPlan = {
-      contractor: { ...activePlan.contractor, todate: resolveSaveTodate('contractor', activePlan.contractor) },
+      contractor: {
+        ...activePlan.contractor,
+        todate: resolveSaveTodate('contractor', activePlan.contractor)
+      },
       era: { ...activePlan.era, todate: resolveSaveTodate('era', activePlan.era) },
       actual: { ...activePlan.actual, todate: resolveSaveTodate('actual', activePlan.actual) }
     };
 
-    const calculatedPhysicalProgress = totalLength > 0 
-      ? Number(((cappedPlan.actual.todate / totalLength) * 100).toFixed(2)) 
-      : (project.physicalProgress || 0);
+    const calculatedPhysicalProgress =
+      totalLength > 0
+        ? Number(((cappedPlan.actual.todate / totalLength) * 100).toFixed(2))
+        : project.physicalProgress || 0;
 
     const snapshotId = `hist_${monthLabel.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`;
     const targetMonthKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel, snapshotId);
-    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existing =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
     const existingTarget = existing.find(
       h =>
         h.id === snapshotId ||
@@ -854,7 +925,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     );
 
     if (existingTarget?.isLocked) {
-      alert(`Locked Record: The monthly record for "${existingTarget.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it before any changes can be saved.`);
+      notify(
+        `"${existingTarget.monthLabel}" is locked by Directorate Admin. Master Admin must unlock it before saving.`,
+        'error'
+      );
       return;
     }
 
@@ -923,21 +997,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     }
 
     onUpdateProject(updates, `Progress snapshot saved & updated to ${monthLabel}`);
-
-    setSelectedArchivedKey(snapshotId);
-    setSaveSuccessMsg(`Snapshot for ${monthLabel} saved & updated successfully!`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    setSelectedArchivedKey(resolvedId);
+    notify(`Saved progress snapshot for ${monthLabel}.`);
   };
 
-  // Explicit pull from Monthly Cumulative EFY Physical Plan into active Monthly Status Report
   const handlePullFromEfyPlan = (includeTodate = false) => {
     if (isActiveMonthLocked) {
-      alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
+      notify(`"${monthLabel}" is locked by Directorate Admin. Master Admin must unlock it first.`, 'error');
       return;
     }
     if (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData) {
-      setSaveSuccessMsg(`No ${linkedEfy.slot.efyYear} EFY Physical Plan data entered for ${linkedEfy.slot.gregorianMonthLabel} yet.`);
-      setTimeout(() => setSaveSuccessMsg(null), 3500);
+      notify(`No ${linkedEfy.slot.efyYear} EFY plan data entered for ${linkedEfy.slot.gregorianMonthLabel} yet.`, 'error');
       return;
     }
 
@@ -949,20 +1019,26 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     });
     setActivePlan(mergedPlan);
 
-    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existing =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
     const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
     const matchIdx = existing.findIndex(
       h =>
         (h.monthLabel && h.monthLabel.trim().toLowerCase() === monthLabel.trim().toLowerCase()) ||
         getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeKey
     );
-    const syncedPhysicalProgress = totalLength > 0
-      ? Number(((mergedPlan.actual.todate / totalLength) * 100).toFixed(2))
-      : project.physicalProgress;
+    const syncedPhysicalProgress =
+      totalLength > 0
+        ? Number(((mergedPlan.actual.todate / totalLength) * 100).toFixed(2))
+        : project.physicalProgress;
     const updates: Partial<Project> = {
       progressPlan: mergedPlan,
       progressPlanLabels: { monthLabel, quarterLabel: displayQuarterLabel, efyLabel },
-      ...(mergedPlan.actual.todate !== activePlan.actual.todate ? { physicalProgress: syncedPhysicalProgress } : {})
+      ...(mergedPlan.actual.todate !== activePlan.actual.todate
+        ? { physicalProgress: syncedPhysicalProgress }
+        : {})
     };
 
     if (matchIdx >= 0 && !existing[matchIdx].isLocked) {
@@ -982,9 +1058,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
               actualQuarter: mergedPlan.actual.quarter,
               actualEfy: mergedPlan.actual.efy,
               actualTodate: mergedPlan.actual.todate,
-              physicalProgress: totalLength > 0
-                ? Number(((mergedPlan.actual.todate / totalLength) * 100).toFixed(2))
-                : h.physicalProgress
+              physicalProgress:
+                totalLength > 0
+                  ? Number(((mergedPlan.actual.todate / totalLength) * 100).toFixed(2))
+                  : h.physicalProgress
             }
           : h
       );
@@ -1007,18 +1084,16 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       updates,
       `Synced Contractor, ERA & Actual schedules for ${monthLabel} from ${linkedEfy.slot.efyYear} EFY Physical Plan`
     );
-    setSaveSuccessMsg(`Synced ${linkedEfy.slot.gregorianMonthLabel} (${linkedEfy.slot.efyYear} EFY) from EFY Plan!`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    notify(`Pulled ${linkedEfy.slot.gregorianMonthLabel} from ${linkedEfy.slot.efyYear} EFY plan.`);
   };
 
-  // Explicit push of current month Contractor, ERA & Actual into Monthly Cumulative EFY Physical Plan
   const handlePushToEfyPlan = () => {
     if (isActiveMonthLocked) {
-      alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
+      notify(`"${monthLabel}" is locked by Directorate Admin. Master Admin must unlock it first.`, 'error');
       return;
     }
     if (project.efyPlans?.[linkedEfy.slot.efyYear]?.isLocked) {
-      alert(`Locked Plan: ${linkedEfy.slot.efyYear} EFY Plan is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
+      notify(`${linkedEfy.slot.efyYear} EFY Plan is locked by Directorate Admin.`, 'error');
       return;
     }
     const { nextEfyPlans, slot } = buildEfyPlansFromProgressPlan(
@@ -1038,19 +1113,17 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       pushUpdates,
       `Pushed ${monthLabel} Contractor (${activePlan.contractor.month.toFixed(2)} Km), ERA (${activePlan.era.month.toFixed(2)} Km) & Actual (${activePlan.actual.month.toFixed(2)} Km) to ${slot.efyYear} EFY Physical Plan`
     );
-    setSaveSuccessMsg(`Pushed ${slot.gregorianMonthLabel} values to ${slot.efyYear} EFY Physical Plan!`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    notify(`Pushed ${slot.gregorianMonthLabel} to ${slot.efyYear} EFY plan.`);
   };
 
-  // Explicit push of % of Actual Cumulative / Project Length into Monthly Cumulative Actual % for the matching month
   const handlePushLengthRatioToMonthly = () => {
     if (totalLength <= 0) return;
     if (isMonthlyCumulativeLocked) {
-      alert('Locked Plans: Monthly Cumulative Plans are approved and locked by Directorate Admin. Master Admin must unlock them first.');
+      notify('Monthly Cumulative Plans are locked by Directorate Admin.', 'error');
       return;
     }
     if (isTargetMonthAfterLive) {
-      alert(`Future Period: Monthly Cumulative Actual % can only be recorded up to the live tracking month (${currentMonthKey}).`);
+      notify(`Cannot update future month after live tracking month (${currentMonthKey}).`, 'error');
       return;
     }
     const synced = syncMonthlyActualFromProgressPlan(
@@ -1061,27 +1134,24 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       { currentMonthKey, projectStatus: project.status }
     );
     if (!synced.monthKey) {
-      alert(`Unable to map "${monthLabel}" to a Monthly Cumulative calendar row.`);
+      notify(`Unable to map "${monthLabel}" to a Monthly Cumulative row.`, 'error');
       return;
     }
     onUpdateProject(
       { monthly: synced.updatedMonthly },
       `Synced Monthly Cumulative Actual % (${synced.monthKey}: ${synced.appliedPct.toFixed(2)}%) from Progress Comparisons (${monthLabel})`
     );
-    setSaveSuccessMsg(`Synced ${synced.monthKey} Actual % (${synced.appliedPct.toFixed(2)}%) to Monthly Cumulative!`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    notify(`Updated ${synced.monthKey} Actual % to ${synced.appliedPct.toFixed(2)}%.`);
   };
 
-  // Explicit pull of Monthly Cumulative Actual % into activePlan Actual (derived from Actual Cumulative / Project Length)
   const handlePullActualFromMonthlyCumulative = () => {
     if (totalLength <= 0) return;
     if (isActiveMonthLocked) {
-      alert(`Locked Record: The monthly record for "${monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first.`);
+      notify(`"${monthLabel}" is locked by Directorate Admin. Master Admin must unlock it first.`, 'error');
       return;
     }
     if (matchedMonthly.actualPct === null) {
-      setSaveSuccessMsg(`No Actual % recorded in Monthly Cumulative for ${matchedMonthly.key || monthLabel} yet.`);
-      setTimeout(() => setSaveSuccessMsg(null), 3500);
+      notify(`No Actual % recorded in Monthly Cumulative for ${matchedMonthly.key || monthLabel} yet.`, 'error');
       return;
     }
 
@@ -1138,7 +1208,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     };
     setActivePlan(nextPlan);
 
-    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existing =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
     const activeKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
     const matchIdx = existing.findIndex(
       h =>
@@ -1194,36 +1267,16 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       updates,
       `Pulled Monthly Cumulative Actual % (${matchedMonthly.key || monthLabel}: ${pct.toFixed(2)}%) into ${monthLabel}`
     );
-    setSaveSuccessMsg(`Pulled ${pct.toFixed(2)}% Actual from Monthly Cumulative into ${monthLabel}!`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    notify(`Pulled ${pct.toFixed(2)}% actual from Monthly Cumulative.`);
   };
 
-  // Toggle Approve & Lock for Directorate Admin / Unlock for Master Admin
-  const handleToggleLockAndApproveRecord = (item: ProgressPlanHistoryItem, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-
+  const applyLockToggle = (item: ProgressPlanHistoryItem, onAfter?: (updated: ProgressPlanHistoryItem) => void) => {
     const isCurrentlyLocked = Boolean(item.isLocked);
-
-    if (isCurrentlyLocked) {
-      if (!isMasterAdmin) {
-        alert(`Unauthorized: Monthly record for "${item.monthLabel}" is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`);
-        return;
-      }
-      if (!window.confirm(`Unlock monthly record for "${item.monthLabel}"? This will allow authorized personnel to edit it until Directorate Admin re-approves and locks it.`)) {
-        return;
-      }
-    } else {
-      if (!isDirectorateAdmin) {
-        alert('Unauthorized: Approving and locking monthly records is restricted exclusively to Directorate Admin.');
-        return;
-      }
-      if (!window.confirm(`Approve & Lock monthly record for "${item.monthLabel}"? Once locked, it will be read-only for all users (including Master Admin) until Master Admin explicitly unlocks it.`)) {
-        return;
-      }
-    }
-
     const nowIso = new Date().toISOString();
-    const actorName = currentUser?.fullName || currentUser?.username || (isCurrentlyLocked ? 'Master Admin' : 'Directorate Admin');
+    const actorName =
+      currentUser?.fullName ||
+      currentUser?.username ||
+      (isCurrentlyLocked ? 'Master Admin' : 'Directorate Admin');
     const updatedItem: ProgressPlanHistoryItem = {
       ...item,
       isLocked: !isCurrentlyLocked,
@@ -1236,91 +1289,155 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       unlockedBy: isCurrentlyLocked ? actorName : undefined
     };
 
-    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
-    const updatedHistory = existing.map(h => h.id === item.id ? updatedItem : h);
-    const sortedHistory = sortProgressPlanHistoryDescending(updatedHistory);
+    const existing =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
+    const sortedHistory = sortProgressPlanHistoryDescending(
+      existing.map(h => (h.id === item.id ? updatedItem : h))
+    );
 
     try {
       localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
     } catch {}
 
-    onUpdateProject({ progressPlanHistory: sortedHistory }, !isCurrentlyLocked ? `Approved & Locked monthly status report for ${item.monthLabel} (${actorName})` : `Unlocked monthly status report for ${item.monthLabel} (${actorName})`);
-    setSaveSuccessMsg(!isCurrentlyLocked ? `Monthly record for "${item.monthLabel}" approved & locked by Directorate Admin!` : `Monthly record for "${item.monthLabel}" unlocked by Master Admin.`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    onUpdateProject(
+      { progressPlanHistory: sortedHistory },
+      !isCurrentlyLocked
+        ? `Approved & Locked monthly status report for ${item.monthLabel} (${actorName})`
+        : `Unlocked monthly status report for ${item.monthLabel} (${actorName})`
+    );
+    onAfter?.(updatedItem);
+    notify(
+      !isCurrentlyLocked
+        ? `"${item.monthLabel}" approved and locked.`
+        : `"${item.monthLabel}" unlocked.`
+    );
   };
 
-  // Delete an archived record (Directorate admin, Master admin, and CPM admin only, when unlocked)
+  const handleToggleLockAndApproveRecord = (item: ProgressPlanHistoryItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const isCurrentlyLocked = Boolean(item.isLocked);
+
+    if (isCurrentlyLocked) {
+      if (!isMasterAdmin) {
+        notify(`"${item.monthLabel}" is locked by Directorate Admin. Only Master Admin can unlock it.`, 'error');
+        return;
+      }
+      setConfirmModal({
+        title: `Unlock ${item.monthLabel}?`,
+        message: 'Authorized users will be able to edit this snapshot until Directorate Admin approves and locks it again.',
+        confirmLabel: 'Unlock record',
+        tone: 'warning',
+        onConfirm: () => applyLockToggle(item)
+      });
+      return;
+    }
+
+    if (!isDirectorateAdmin) {
+      notify('Approving and locking monthly records is restricted to Directorate Admin.', 'error');
+      return;
+    }
+    setConfirmModal({
+      title: `Approve and lock ${item.monthLabel}?`,
+      message: 'This monthly record will become read-only for all roles until Master Admin unlocks it.',
+      confirmLabel: 'Approve & lock',
+      tone: 'primary',
+      onConfirm: () => applyLockToggle(item)
+    });
+  };
+
   const handleDeleteSnapshot = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existing =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
     const target = existing.find(h => h.id === id);
 
     if (target?.isLocked) {
-      alert(`Locked Record: Monthly record for "${target?.monthLabel || id}" is approved and locked by Directorate Admin. Master Admin must unlock it before it can be deleted.`);
+      notify(`"${target.monthLabel}" is locked. Master Admin must unlock it before deletion.`, 'error');
+      return;
+    }
+    if (!canDeleteHistory) {
+      notify('Deleting snapshots is restricted to Directorate Admin, Master Admin, and CPM Admin.', 'error');
       return;
     }
 
-    if (!canDeleteHistory) {
-      alert('Unauthorized: Deleting milestone history snapshots is restricted to Directorate admin, Master admin, and CPM admin only.');
-      return;
-    }
-    if (!window.confirm('Are you sure you want to delete this archived snapshot?')) return;
-    const updatedHistory = sortProgressPlanHistoryDescending(existing.filter(h => h.id !== id));
-    try {
-      localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(updatedHistory));
-    } catch {}
-    onUpdateProject({ progressPlanHistory: updatedHistory }, 'Archived milestone record deleted');
-    if (selectedArchivedKey === id) {
-      setSelectedArchivedKey(updatedHistory.length > 0 ? updatedHistory[0].id : 'live');
-    }
+    setConfirmModal({
+      title: `Delete ${target?.monthLabel || 'snapshot'}?`,
+      message: 'This archived monthly milestone will be removed from the project history.',
+      confirmLabel: 'Delete snapshot',
+      tone: 'danger',
+      onConfirm: () => {
+        const updatedHistory = sortProgressPlanHistoryDescending(existing.filter(h => h.id !== id));
+        try {
+          localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(updatedHistory));
+        } catch {}
+        onUpdateProject({ progressPlanHistory: updatedHistory }, 'Archived milestone record deleted');
+        if (selectedArchivedKey === id) {
+          setSelectedArchivedKey(updatedHistory.length > 0 ? updatedHistory[0].id : 'live');
+        }
+        notify(`Deleted snapshot ${target?.monthLabel || ''}.`);
+      }
+    });
   };
 
-  // Delete all history records from this project (Directorate admin, Master admin, and CPM admin only)
   const handleClearThisProjectHistory = () => {
-    const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existing =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
     if (existing.some(h => h.isLocked)) {
-      alert('Locked Records Present: One or more elapsed month records are approved and locked by Directorate Admin. Master Admin must unlock locked records before clearing project history.');
+      notify('Locked records exist. Master Admin must unlock them before clearing history.', 'error');
       return;
     }
-
     if (!canDeleteHistory) {
-      alert('Unauthorized: Clearing project milestone history is restricted to Directorate admin, Master admin, and CPM admin only.');
+      notify('Clearing project history is restricted to authorized administrators.', 'error');
       return;
     }
-    if (!window.confirm(`Are you sure you want to delete all elapsed months & EFY history records for project "${project.name || 'this project'}"?`)) return;
-    try {
-      localStorage.removeItem(`era_hist_backup_${project.id}`);
-    } catch {}
-    onUpdateProject({ progressPlanHistory: [] }, 'All elapsed months & EFY history records deleted');
-    setSelectedArchivedKey('live');
-    setSaveSuccessMsg('All elapsed history records for this project have been deleted.');
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    setConfirmModal({
+      title: 'Clear project history?',
+      message: `All ${existing.length} elapsed milestone snapshots for "${project.name || 'this project'}" will be permanently deleted.`,
+      confirmLabel: 'Clear history',
+      tone: 'danger',
+      onConfirm: () => {
+        try {
+          localStorage.removeItem(`era_hist_backup_${project.id}`);
+        } catch {}
+        onUpdateProject({ progressPlanHistory: [] }, 'All elapsed months & EFY history records deleted');
+        setSelectedArchivedKey('live');
+        notify('Project history cleared.');
+      }
+    });
   };
 
-  // Delete all history records from all projects (Restricted to Master Admin when locked records exist)
   const handleClearAllProjectsHistory = () => {
     if (!isMasterAdmin) {
-      alert('Unauthorized: Deleting elapsed months & EFY history records across all projects is restricted exclusively to Master Admin.');
+      notify('Deleting history across all projects is restricted to Master Admin.', 'error');
       return;
     }
-    if (!window.confirm('Are you sure you want to delete all elapsed months & EFY history records across ALL projects? This action cannot be undone.')) return;
-    try {
-      (projects || []).forEach(p => {
-        localStorage.removeItem(`era_hist_backup_${p.id}`);
-      });
-      localStorage.removeItem(`era_hist_backup_${project.id}`);
-    } catch {}
-    if (onClearAllProjectsHistory) {
-      onClearAllProjectsHistory();
-    } else {
-      onUpdateProject({ progressPlanHistory: [] }, 'All elapsed months & EFY history records deleted');
-    }
-    setSelectedArchivedKey('live');
-    setSaveSuccessMsg('All elapsed months & EFY history records cleared from all projects!');
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    setConfirmModal({
+      title: 'Delete history across all projects?',
+      message: 'All elapsed months and EFY history records for every project will be permanently removed. This cannot be undone.',
+      confirmLabel: 'Delete all',
+      tone: 'danger',
+      onConfirm: () => {
+        try {
+          (projects || []).forEach(p => localStorage.removeItem(`era_hist_backup_${p.id}`));
+          localStorage.removeItem(`era_hist_backup_${project.id}`);
+        } catch {}
+        if (onClearAllProjectsHistory) {
+          onClearAllProjectsHistory();
+        } else {
+          onUpdateProject({ progressPlanHistory: [] }, 'All elapsed months & EFY history records deleted');
+        }
+        setSelectedArchivedKey('live');
+        notify('History cleared across all projects.');
+      }
+    });
   };
 
-  // Open Edit Modal
   const handleOpenEditModal = (item: ProgressPlanHistoryItem, e: React.MouseEvent) => {
     e.stopPropagation();
     if (item.isLocked) {
@@ -1337,76 +1454,75 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         maxLengthKm: totalLength,
         efyPlans: autoSyncEfy ? project.efyPlans : undefined
       });
-      const cTodate = prevTodates.contractor !== null
-        ? clampTodate(prevTodates.contractor + (item.contractorMonth || 0))
-        : clampTodate(item.contractorTodate || 0);
-      const eTodate = prevTodates.era !== null
-        ? clampTodate(prevTodates.era + (item.eraMonth || 0))
-        : clampTodate(item.eraTodate || 0);
-      const aTodate = prevTodates.actual !== null
-        ? clampTodate(prevTodates.actual + (item.actualMonth || 0))
-        : clampTodate(item.actualTodate || 0);
+      const cTodate =
+        prevTodates.contractor !== null
+          ? clampTodate(prevTodates.contractor + (item.contractorMonth || 0))
+          : clampTodate(item.contractorTodate || 0);
+      const eTodate =
+        prevTodates.era !== null
+          ? clampTodate(prevTodates.era + (item.eraMonth || 0))
+          : clampTodate(item.eraTodate || 0);
+      const aTodate =
+        prevTodates.actual !== null
+          ? clampTodate(prevTodates.actual + (item.actualMonth || 0))
+          : clampTodate(item.actualTodate || 0);
       setEditingItem({
         ...item,
         quarterLabel: canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel),
         contractorTodate: cTodate,
         eraTodate: eTodate,
         actualTodate: aTodate,
-        physicalProgress: totalLength > 0 ? Number(((aTodate / totalLength) * 100).toFixed(2)) : item.physicalProgress
+        physicalProgress:
+          totalLength > 0 ? Number(((aTodate / totalLength) * 100).toFixed(2)) : item.physicalProgress
       });
     }
     setModalMode('edit');
     setIsModalOpen(true);
   };
 
-  // Open Add Previous Milestone Modal with Smart Lower Defaults
   const handleOpenAddPreviousModal = () => {
-    // Find reference baseline values from earliest history record or activePlan
     const sortedDesc = sortProgressPlanHistoryDescending(historyList);
     const earliestItem = sortedDesc.length > 0 ? sortedDesc[sortedDesc.length - 1] : null;
-
-    const baseContractorTodate = earliestItem ? (earliestItem.contractorTodate || 0) : activePlan.contractor.todate;
-    const baseEraTodate = earliestItem ? (earliestItem.eraTodate || 0) : activePlan.era.todate;
-    const baseActualTodate = earliestItem ? (earliestItem.actualTodate || 0) : activePlan.actual.todate;
+    const baseContractorTodate = earliestItem ? earliestItem.contractorTodate || 0 : activePlan.contractor.todate;
+    const baseEraTodate = earliestItem ? earliestItem.eraTodate || 0 : activePlan.era.todate;
+    const baseActualTodate = earliestItem ? earliestItem.actualTodate || 0 : activePlan.actual.todate;
 
     const periodSuggestion = getPreviousPeriodSuggestion(historyList, monthLabel, quarterLabel, efyLabel);
 
-    // Compute previous values strictly lower than current progress (decrement by ~1.0 - 1.5 Km)
     const prevContractorTodate = Number(Math.max(0, baseContractorTodate - 1.5).toFixed(2));
     const prevEraTodate = Number(Math.max(0, baseEraTodate - 1.2).toFixed(2));
     const prevActualTodate = Number(Math.max(0, baseActualTodate - 1.0).toFixed(2));
 
-    const newId = `hist_${Date.now()}`;
-    const prevItem: ProgressPlanHistoryItem = {
-      id: newId,
+    setEditingItem({
+      id: `hist_${Date.now()}`,
       monthLabel: periodSuggestion.monthLabel,
       quarterLabel: periodSuggestion.quarterLabel,
       efyLabel: periodSuggestion.efyLabel,
-      contractorMonth: 1.10,
-      contractorQuarter: 2.20,
-      contractorEfy: 4.50,
+      contractorMonth: 1.1,
+      contractorQuarter: 2.2,
+      contractorEfy: 4.5,
       contractorTodate: prevContractorTodate,
-      eraMonth: 0.80,
-      eraQuarter: 1.60,
-      eraEfy: 3.20,
+      eraMonth: 0.8,
+      eraQuarter: 1.6,
+      eraEfy: 3.2,
       eraTodate: prevEraTodate,
-      actualMonth: 0.40,
-      actualQuarter: 0.90,
-      actualEfy: 2.10,
+      actualMonth: 0.4,
+      actualQuarter: 0.9,
+      actualEfy: 2.1,
       actualTodate: prevActualTodate,
-      physicalProgress: Number(((prevActualTodate / totalLength) * 100).toFixed(2))
-    };
-
-    setEditingItem(prevItem);
+      physicalProgress: totalLength > 0 ? Number(((prevActualTodate / totalLength) * 100).toFixed(2)) : 0
+    });
     setModalMode('add_previous');
     setIsModalOpen(true);
   };
 
-  // Save Modal Updates
   const handleSaveModalUpdates = () => {
     if (!editingItem) return;
 
-    const existingAll = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
+    const existingAll =
+      project.progressPlanHistory && project.progressPlanHistory.length > 0
+        ? project.progressPlanHistory
+        : historyList;
     const targetMonthKey = getCanonicalProgressPlanMonthKey(
       editingItem.monthLabel,
       editingItem.efyLabel,
@@ -1426,8 +1542,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
           getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetMonthKey
       ) ||
       existingAll.find(h => h.id === editingItem.id);
+
     if (editingItem.isLocked || existingSameMonth?.isLocked) {
-      alert(`Locked Record: Monthly record for "${existingSameMonth?.monthLabel || editingItem.monthLabel}" is approved and locked by Directorate Admin. Master Admin must unlock it first before saving edits.`);
+      notify(
+        `"${existingSameMonth?.monthLabel || editingItem.monthLabel}" is locked by Directorate Admin.`,
+        'error'
+      );
       return;
     }
 
@@ -1435,10 +1555,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     const cappedEraTodate = clampTodate(editingItem.eraTodate || 0);
     const cappedActualTodate = clampTodate(editingItem.actualTodate || 0);
 
-    // Recalculate physical progress from actual todate / lengthKm
-    const calculatedProgress = totalLength > 0 && editingItem.actualTodate !== undefined
-      ? Number(((cappedActualTodate / totalLength) * 100).toFixed(2))
-      : (editingItem.physicalProgress || 0);
+    const calculatedProgress =
+      totalLength > 0 && editingItem.actualTodate !== undefined
+        ? Number(((cappedActualTodate / totalLength) * 100).toFixed(2))
+        : editingItem.physicalProgress || 0;
 
     const updatedItem: ProgressPlanHistoryItem = {
       ...editingItem,
@@ -1455,7 +1575,6 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
     };
 
     const existing = project.progressPlanHistory || historyList;
-    // Remove any duplicate entry for this ID or this canonical month (even if it had a different Quarter label)
     const remaining = existing.filter(
       h =>
         h.id !== updatedItem.id &&
@@ -1463,10 +1582,12 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         h.monthLabel.trim().toLowerCase() !== updatedItem.monthLabel.trim().toLowerCase() &&
         getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) !== targetMonthKey
     );
-    const updatedHistory = [updatedItem, ...remaining];
+    const sortedHistory = cascadeUnlockedHistoryTodates(
+      [updatedItem, ...remaining],
+      parseProgressPlanMonthRank(updatedItem.monthLabel, updatedItem.efyLabel),
+      totalLength
+    );
 
-    const updatedItemRank = parseProgressPlanMonthRank(updatedItem.monthLabel, updatedItem.efyLabel);
-    const sortedHistory = cascadeUnlockedHistoryTodates(updatedHistory, updatedItemRank, totalLength);
     try {
       localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
     } catch {}
@@ -1478,9 +1599,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === activeCanonicalKey
     );
 
-    const projectUpdates: Partial<Project> = {
-      progressPlanHistory: sortedHistory
-    };
+    const projectUpdates: Partial<Project> = { progressPlanHistory: sortedHistory };
 
     if (activeMatchedAfterCascade && !activeMatchedAfterCascade.isLocked) {
       const nextActivePlan: ProgressPlan = {
@@ -1504,9 +1623,10 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
         }
       };
       projectUpdates.progressPlan = nextActivePlan;
-      projectUpdates.physicalProgress = totalLength > 0
-        ? Number(((nextActivePlan.actual.todate / totalLength) * 100).toFixed(2))
-        : (activeMatchedAfterCascade.physicalProgress || 0);
+      projectUpdates.physicalProgress =
+        totalLength > 0
+          ? Number(((nextActivePlan.actual.todate / totalLength) * 100).toFixed(2))
+          : activeMatchedAfterCascade.physicalProgress || 0;
       setActivePlan(nextActivePlan);
     } else if (!activeMatchedAfterCascade && !isActiveMonthLocked) {
       const activePrevAfterCascade = resolvePreviousMonthTodate(sortedHistory, monthLabel, efyLabel, {
@@ -1516,27 +1636,31 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       const updatedActive: ProgressPlan = {
         contractor: {
           ...activePlan.contractor,
-          todate: activePrevAfterCascade.contractor !== null
-            ? clampTodate(activePrevAfterCascade.contractor + activePlan.contractor.month)
-            : clampTodate(activePlan.contractor.todate)
+          todate:
+            activePrevAfterCascade.contractor !== null
+              ? clampTodate(activePrevAfterCascade.contractor + activePlan.contractor.month)
+              : clampTodate(activePlan.contractor.todate)
         },
         era: {
           ...activePlan.era,
-          todate: activePrevAfterCascade.era !== null
-            ? clampTodate(activePrevAfterCascade.era + activePlan.era.month)
-            : clampTodate(activePlan.era.todate)
+          todate:
+            activePrevAfterCascade.era !== null
+              ? clampTodate(activePrevAfterCascade.era + activePlan.era.month)
+              : clampTodate(activePlan.era.todate)
         },
         actual: {
           ...activePlan.actual,
-          todate: activePrevAfterCascade.actual !== null
-            ? clampTodate(activePrevAfterCascade.actual + activePlan.actual.month)
-            : clampTodate(activePlan.actual.todate)
+          todate:
+            activePrevAfterCascade.actual !== null
+              ? clampTodate(activePrevAfterCascade.actual + activePlan.actual.month)
+              : clampTodate(activePlan.actual.todate)
         }
       };
       projectUpdates.progressPlan = updatedActive;
-      projectUpdates.physicalProgress = totalLength > 0
-        ? Number(((updatedActive.actual.todate / totalLength) * 100).toFixed(2))
-        : project.physicalProgress;
+      projectUpdates.physicalProgress =
+        totalLength > 0
+          ? Number(((updatedActive.actual.todate / totalLength) * 100).toFixed(2))
+          : project.physicalProgress;
       setActivePlan(updatedActive);
     }
 
@@ -1551,41 +1675,73 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       );
       lastPushedEfySigRef.current = JSON.stringify(nextEfyPlans);
       projectUpdates.efyPlans = nextEfyPlans;
-      const modalPlanForMonthly: ProgressPlan = {
-        contractor: {
-          month: updatedItem.contractorMonth,
-          quarter: updatedItem.contractorQuarter || 0,
-          efy: updatedItem.contractorEfy,
-          todate: cappedContractorTodate
-        },
-        era: {
-          month: updatedItem.eraMonth,
-          quarter: updatedItem.eraQuarter || 0,
-          efy: updatedItem.eraEfy,
-          todate: cappedEraTodate
-        },
-        actual: {
-          month: updatedItem.actualMonth,
-          quarter: updatedItem.actualQuarter || 0,
-          efy: updatedItem.actualEfy,
-          todate: cappedActualTodate
-        }
-      };
       Object.assign(
         projectUpdates,
-        buildSyncedMonthlyPatch(updatedItem.monthLabel, updatedItem.efyLabel, modalPlanForMonthly)
+        buildSyncedMonthlyPatch(updatedItem.monthLabel, updatedItem.efyLabel, {
+          contractor: {
+            month: updatedItem.contractorMonth,
+            quarter: updatedItem.contractorQuarter || 0,
+            efy: updatedItem.contractorEfy,
+            todate: cappedContractorTodate
+          },
+          era: {
+            month: updatedItem.eraMonth,
+            quarter: updatedItem.eraQuarter || 0,
+            efy: updatedItem.eraEfy,
+            todate: cappedEraTodate
+          },
+          actual: {
+            month: updatedItem.actualMonth,
+            quarter: updatedItem.actualQuarter || 0,
+            efy: updatedItem.actualEfy,
+            todate: cappedActualTodate
+          }
+        })
       );
     }
 
-    onUpdateProject(projectUpdates, modalMode === 'add_previous' ? `Added previous milestone record for ${updatedItem.monthLabel}` : `Milestone record ${updatedItem.monthLabel} updated`);
+    onUpdateProject(
+      projectUpdates,
+      modalMode === 'add_previous'
+        ? `Added previous milestone record for ${updatedItem.monthLabel}`
+        : `Milestone record ${updatedItem.monthLabel} updated`
+    );
     setSelectedArchivedKey(updatedItem.id);
     setIsModalOpen(false);
     setEditingItem(null);
-    setSaveSuccessMsg(modalMode === 'add_previous' ? `Previous milestone record for ${updatedItem.monthLabel} added successfully!` : `Milestone record ${updatedItem.monthLabel} updated successfully!`);
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    notify(
+      modalMode === 'add_previous'
+        ? `Added milestone ${updatedItem.monthLabel}.`
+        : `Updated milestone ${updatedItem.monthLabel}.`
+    );
   };
 
-  // Export comparison table to CSV
+  const handleGeneratePdf = () => {
+    setIsGeneratingPdf(true);
+    try {
+      const doc = generateProgressComparisonPdf({
+        project,
+        currentUser,
+        activePlan,
+        monthLabel,
+        quarterLabel: displayQuarterLabel,
+        efyLabel,
+        historyList,
+        includeHistoryTable: includeHistoryInPdf,
+        includeVerificationStamps: includeVerificationInPdf
+      });
+      const fileName = `${(project.name || 'Project').replace(/[^a-zA-Z0-9]/g, '_')}_Monthly_Status_Report.pdf`;
+      doc.save(fileName);
+      setIsPdfModalOpen(false);
+      notify('PDF report downloaded.');
+    } catch (err) {
+      console.error('Error generating Progress Comparison PDF:', err);
+      notify('Failed to generate PDF report.', 'error');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
   const handleExportCsv = () => {
     const headers = [
       'Category',
@@ -1631,2494 +1787,1122 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
       ],
       [
         '% of Actual Divided by ERA Plan',
-        activePlan.era.month > 0 ? `${((activePlan.actual.month / activePlan.era.month) * 100).toFixed(2)}%` : '0.00%',
-        activePlan.era.quarter > 0 ? `${((activePlan.actual.quarter / activePlan.era.quarter) * 100).toFixed(2)}%` : '0.00%',
-        activePlan.era.efy > 0 ? `${((activePlan.actual.efy / activePlan.era.efy) * 100).toFixed(2)}%` : '0.00%',
-        activePlan.era.todate > 0 ? `${((activePlan.actual.todate / activePlan.era.todate) * 100).toFixed(2)}%` : '0.00%',
+        `${actualVsEra.month.toFixed(2)}%`,
+        `${actualVsEra.quarter.toFixed(2)}%`,
+        `${actualVsEra.efy.toFixed(2)}%`,
+        `${actualVsEra.todate.toFixed(2)}%`,
         '-'
       ]
     ];
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + 
-      [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvContent =
+      'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${project.name.replace(/[^a-zA-Z0-9]/g, '_')}_Monthly_Status_Report.csv`);
+    link.setAttribute('href', encodeURI(csvContent));
+    link.setAttribute(
+      'download',
+      `${(project.name || 'Project').replace(/[^a-zA-Z0-9]/g, '_')}_Monthly_Status_Report.csv`
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    notify('CSV exported.');
   };
+
+  const renderEditableRow = (
+    series: 'contractor' | 'era' | 'actual',
+    label: string,
+    dotClass: string,
+    accentRowClass: string,
+    linkedValue: number | null
+  ) => {
+    const data = activePlan[series];
+    const prevTodate = prevMonthTodates[series];
+    const inputClass = isActiveMonthLocked
+      ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-not-allowed'
+      : series === 'actual'
+      ? 'bg-white dark:bg-slate-900 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500'
+      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500';
+
+    return (
+      <tr key={series} className={`transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40 ${accentRowClass}`}>
+        <td className="py-3.5 px-4 align-middle">
+          <div className="flex items-center gap-2.5">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
+            <span className={`text-sm ${series === 'actual' ? 'font-semibold text-blue-900 dark:text-blue-200' : 'font-medium text-slate-900 dark:text-slate-100'}`}>
+              {label}
+            </span>
+          </div>
+          {linkedValue !== null && (
+            <div className="pl-4.5 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {linkedEfy.slot.efyYear} EFY plan: {linkedValue.toFixed(2)} Km
+            </div>
+          )}
+        </td>
+
+        {/* Month */}
+        <td className="py-3 px-3 text-right align-middle tabular-nums">
+          <div className="inline-flex items-center justify-end gap-1.5">
+            <input
+              type="number"
+              step="0.01"
+              value={data.month}
+              disabled={isActiveMonthLocked}
+              onChange={(e) => handleActiveMonthInputChange(series, parseFloat(e.target.value) || 0)}
+              className={`w-20 text-right px-2.5 py-1.5 border rounded-lg text-sm font-medium transition-colors ${inputClass}`}
+            />
+            <span className="text-[11px] text-slate-400 w-5 text-left">Km</span>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 pr-6">
+            {toPct(data.month)}
+          </div>
+        </td>
+
+        {/* Quarter */}
+        <td className="py-3 px-3 text-right align-middle tabular-nums">
+          <div className="inline-flex items-center justify-end gap-1.5">
+            <input
+              type="number"
+              step="0.01"
+              value={data.quarter}
+              disabled={isActiveMonthLocked}
+              onChange={(e) =>
+                setActivePlan({
+                  ...activePlan,
+                  [series]: { ...data, quarter: parseFloat(e.target.value) || 0 }
+                })
+              }
+              className={`w-20 text-right px-2.5 py-1.5 border rounded-lg text-sm font-medium transition-colors ${inputClass}`}
+            />
+            <span className="text-[11px] text-slate-400 w-5 text-left">Km</span>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 pr-6">
+            {toPct(data.quarter)}
+          </div>
+        </td>
+
+        {/* EFY */}
+        <td className="py-3 px-3 text-right align-middle tabular-nums">
+          <div className="inline-flex items-center justify-end gap-1.5">
+            <input
+              type="number"
+              step="0.01"
+              value={data.efy}
+              disabled={isActiveMonthLocked}
+              onChange={(e) =>
+                setActivePlan({
+                  ...activePlan,
+                  [series]: { ...data, efy: parseFloat(e.target.value) || 0 }
+                })
+              }
+              className={`w-20 text-right px-2.5 py-1.5 border rounded-lg text-sm font-medium transition-colors ${inputClass}`}
+            />
+            <span className="text-[11px] text-slate-400 w-5 text-left">Km</span>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 pr-6">
+            {toPct(data.efy)}
+          </div>
+        </td>
+
+        {/* Cumulative */}
+        <td className="py-3 px-4 text-right align-middle tabular-nums bg-slate-50/60 dark:bg-slate-800/30">
+          <div className="inline-flex items-center justify-end gap-1.5">
+            <input
+              type="number"
+              step="0.01"
+              max={totalLength}
+              value={data.todate}
+              disabled={isActiveMonthLocked}
+              onChange={(e) => {
+                manualTodateOverrideRef.current[series] = true;
+                setActivePlan({
+                  ...activePlan,
+                  [series]: { ...data, todate: clampTodate(parseFloat(e.target.value) || 0) }
+                });
+              }}
+              className={`w-24 text-right px-2.5 py-1.5 border rounded-lg text-sm font-semibold transition-colors ${
+                series === 'actual' && !isActiveMonthLocked
+                  ? 'bg-blue-600 border-blue-600 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30'
+                  : inputClass
+              }`}
+            />
+            <span className="text-[11px] text-slate-400 w-5 text-left">Km</span>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 pr-6">
+            {toPct(data.todate)}
+            {data.todate >= totalLength ? ' · Max' : ''}
+            {prevTodate !== null ? ` · Prev ${prevTodate.toFixed(1)}` : ''}
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  const renderSyncSummary =
+    linkedEfy.hasContractorData || linkedEfy.hasEraData || linkedEfy.hasActualData
+      ? `${linkedEfy.slot.efyYear} EFY (${linkedEfy.slot.gregorianMonthLabel}) linked`
+      : `No ${linkedEfy.slot.efyYear} EFY plan values for ${linkedEfy.slot.gregorianMonthLabel}`;
+
+  const periodInputClass = isActiveMonthLocked
+    ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-not-allowed'
+    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500';
+
+  const renderHistoryActions = (item: ProgressPlanHistoryItem) => (
+    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+      {item.isLocked ? (
+        isMasterAdmin ? (
+          <button
+            type="button"
+            onClick={(e) => handleToggleLockAndApproveRecord(item, e)}
+            className="p-1.5 rounded-lg text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+            title="Unlock record"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+          </button>
+        ) : (
+          <span
+            className="p-1.5 text-rose-500 dark:text-rose-400"
+            title="Locked by Directorate Admin"
+          >
+            <Lock className="w-3.5 h-3.5" />
+          </span>
+        )
+      ) : (
+        isDirectorateAdmin && (
+          <button
+            type="button"
+            onClick={(e) => handleToggleLockAndApproveRecord(item, e)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer"
+            title="Approve & lock record"
+          >
+            <Lock className="w-3.5 h-3.5" />
+          </button>
+        )
+      )}
+
+      <button
+        type="button"
+        onClick={(e) => handleOpenEditModal(item, e)}
+        disabled={item.isLocked}
+        className={`p-1.5 rounded-lg transition-colors ${
+          item.isLocked
+            ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+        }`}
+        title={item.isLocked ? 'Locked record' : 'Edit milestone'}
+      >
+        <Edit className="w-3.5 h-3.5" />
+      </button>
+
+      {canDeleteHistory && (
+        <button
+          type="button"
+          onClick={(e) => handleDeleteSnapshot(item.id, e)}
+          disabled={item.isLocked}
+          className={`p-1.5 rounded-lg transition-colors ${
+            item.isLocked
+              ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+              : 'text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer'
+          }`}
+          title={item.isLocked ? 'Locked record' : 'Delete snapshot'}
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-6 pb-12">
       {/* Toast Notification */}
-      {saveSuccessMsg && (
-        <div className="fixed top-20 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-emerald-600 text-white shadow-xl animate-in fade-in slide-in-from-top-4">
-          <CheckCircle2 className="w-5 h-5 text-white" />
-          <span className="text-sm font-bold">{saveSuccessMsg}</span>
+      {toast && (
+        <div
+          className={`fixed top-20 right-6 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl border text-xs font-medium shadow-lg ${
+            toast.tone === 'error'
+              ? 'bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+              : 'bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+          }`}
+        >
+          {toast.tone === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
 
-      {/* MAIN MONTHLY STATUS REPORT CARD */}
-      <section className="bg-white dark:bg-slate-850 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-6">
-        {/* Card Header & Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
-          <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/20">
-              <TrendingUp className="w-6 h-6" />
-            </div>
-            <div>
-              <h2 className="text-lg font-black text-slate-900 dark:text-white uppercase tracking-tight flex items-center gap-2">
-                Monthly Status Report
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                Compare Contractor Program Schedule vs ERA Approved Milestone Plan vs Actual Road Completed with dynamic period selection
-              </p>
-            </div>
+      {/* Primary Workspace Card */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+        {/* Header */}
+        <div className="px-6 py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="space-y-1 min-w-0">
+            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+              Progress Comparisons
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              <span>{monthLabel}</span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span>{displayQuarterLabel}</span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span>{efyLabel}</span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span className="tabular-nums">{totalLength.toFixed(2)} Km total length</span>
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {activeRecordMatch && !isActiveMonthLocked && isDirectorateAdmin && (
               <button
                 type="button"
                 onClick={(e) => handleToggleLockAndApproveRecord(activeRecordMatch, e)}
-                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 transition cursor-pointer shadow-xs"
-                title="Directorate Admin: Approve and lock this active monthly record against modifications & deletion"
+                className="px-3.5 py-2 rounded-lg text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>Approve & Lock ({monthLabel})</span>
+                <span>Approve &amp; lock</span>
               </button>
             )}
 
             <button
+              type="button"
               onClick={handleExportCsv}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 transition cursor-pointer shadow-xs border border-slate-700"
-              title="Export comparison table to CSV/Excel"
+              className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Export Excel</span>
+              <span>Export CSV</span>
             </button>
 
             <button
+              type="button"
               onClick={() => setIsPdfModalOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-700 hover:to-red-800 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 transition cursor-pointer shadow-xs"
-              title="Export official PDF report with statutory verification and approval sign-off views"
+              className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" />
-              <span>Export PDF Report</span>
+              <span>Export PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveActiveToSnapshot}
+              disabled={isActiveMonthLocked}
+              className={`px-4 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                isActiveMonthLocked
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                  : 'bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white cursor-pointer'
+              }`}
+              title={isActiveMonthLocked ? 'Record is locked by Directorate Admin' : undefined}
+            >
+              {isActiveMonthLocked ? <Lock className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+              <span>{isActiveMonthLocked ? 'Locked' : `Save ${monthLabel}`}</span>
             </button>
           </div>
         </div>
 
-        {/* Active Period Lock Status Alert / Administrative Action Banner */}
-        {isActiveMonthLocked && (
-          <div className="p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100">
-            <div className="flex items-start sm:items-center gap-3">
-              <div className="p-2.5 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2 flex-wrap">
-                  <span>Monthly Record Approved &amp; Locked ({monthLabel})</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-black">
-                    Directorate Admin Approved &amp; Locked
-                  </span>
-                </div>
-                <p className="text-[11px] font-bold text-rose-950 dark:text-rose-100 opacity-100 mt-0.5 leading-relaxed">
-                  {isMasterAdmin 
-                    ? 'This monthly record is approved and locked by Directorate Admin (Read-Only). As Master Admin, you may click Unlock Record to reopen it for modifications.' 
-                    : 'This monthly record has been approved and locked by Directorate Admin. All fields and historical snapshots are read-only for all roles until unlocked by Master Admin.'}
-                  {activeRecordMatch?.approvedAt && (
-                    <span className="ml-1 text-[10px] font-black text-rose-900 dark:text-rose-200 opacity-100">
-                      • Locked on {new Date(activeRecordMatch.approvedAt).toLocaleDateString()} {activeRecordMatch.approvedBy ? `by ${activeRecordMatch.approvedBy}` : ''}
-                    </span>
-                  )}
-                </p>
+        {/* Unboxed 4-Metric Hairline Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 dark:divide-slate-800 border-b border-slate-100 dark:border-slate-800">
+          <div className="px-5 py-2 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="text-[11px] leading-tight text-slate-500 dark:text-slate-400 truncate">Actual completed</div>
+              <div className="text-[11px] leading-tight text-slate-400 dark:text-slate-500 tabular-nums truncate">
+                {toPct(activePlan.actual.todate)} of {totalLength.toFixed(1)} Km
               </div>
             </div>
+            <div className="text-base font-semibold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight whitespace-nowrap shrink-0">
+              {activePlan.actual.todate.toFixed(2)}
+              <span className="text-[11px] font-normal text-slate-400 ml-0.5">Km</span>
+            </div>
+          </div>
 
+          <div className="px-5 py-2 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="text-[11px] leading-tight text-slate-500 dark:text-slate-400 truncate">Monthly actual</div>
+              <div className="text-[11px] leading-tight text-slate-400 dark:text-slate-500 tabular-nums truncate">
+                {toPct(activePlan.actual.month)} in {monthLabel}
+              </div>
+            </div>
+            <div className="text-base font-semibold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight whitespace-nowrap shrink-0">
+              {activePlan.actual.month.toFixed(2)}
+              <span className="text-[11px] font-normal text-slate-400 ml-0.5">Km</span>
+            </div>
+          </div>
+
+          <div className="px-5 py-2 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="text-[11px] leading-tight text-slate-500 dark:text-slate-400 truncate">Actual vs ERA plan</div>
+              <div className={`text-[11px] leading-tight font-medium truncate ${getHealthTextTone(overallHealth.label).textClass}`}>
+                {overallHealth.label}
+              </div>
+            </div>
+            <div className="text-base font-semibold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight whitespace-nowrap shrink-0">
+              {actualVsEra.todate.toFixed(1)}%
+            </div>
+          </div>
+
+          <div className="px-5 py-2 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="text-[11px] leading-tight text-slate-500 dark:text-slate-400 truncate">Monthly cumulative link</div>
+              <div className="text-[11px] leading-tight text-slate-400 dark:text-slate-500 tabular-nums truncate">
+                Length ratio: {lengthLinkPct.toFixed(2)}%
+              </div>
+            </div>
+            <div className="text-base font-semibold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight whitespace-nowrap shrink-0">
+              {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}
+            </div>
+          </div>
+        </div>
+
+        {/* Locked Notice Banner */}
+        {isActiveMonthLocked && (
+          <div className="px-6 py-3 bg-rose-50/80 dark:bg-rose-950/30 border-b border-rose-200 dark:border-rose-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-900 dark:text-rose-200">
+            <div className="flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span>
+                <strong>{monthLabel}</strong> is approved and locked by Directorate Admin
+                {activeRecordMatch?.approvedAt
+                  ? ` on ${new Date(activeRecordMatch.approvedAt).toLocaleDateString()}`
+                  : ''}
+                {activeRecordMatch?.approvedBy ? ` by ${activeRecordMatch.approvedBy}` : ''}.
+                {isMasterAdmin
+                  ? ' Unlock to make changes.'
+                  : ' Values are read-only until Master Admin unlocks it.'}
+              </span>
+            </div>
             {isMasterAdmin && activeRecordMatch && (
               <button
                 type="button"
                 onClick={(e) => handleToggleLockAndApproveRecord(activeRecordMatch, e)}
-                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 shrink-0 transition cursor-pointer shadow-xs"
-                title="Master Admin: Unlock this monthly record for edits"
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
               >
-                <Unlock className="w-4 h-4" />
-                <span>Unlock Record (Master Admin)</span>
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Unlock record</span>
               </button>
             )}
           </div>
         )}
 
-        {/* Category Selector Badges */}
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs font-black uppercase text-slate-500 dark:text-slate-400 mr-2">
-            Progress Plan Category:
-          </span>
-          {[
-            { id: 'all', label: 'All Categories' },
-            { id: 'contractor', label: 'Contractor Program Schedule' },
-            { id: 'era', label: 'ERA Approved Milestone Plan' },
-            { id: 'actual', label: 'Actual Road Completed (Km)' }
-          ].map(cat => (
-            <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id as any)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                selectedCategory === cat.id
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              <span className={`w-2 h-2 rounded-full ${selectedCategory === cat.id ? 'bg-white' : 'bg-slate-400'}`}></span>
-              {cat.label}
-            </button>
-          ))}
-        </div>
+        {/* Period & Filter Toolbar */}
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col xl:flex-row xl:items-end justify-between gap-4 bg-slate-50/40 dark:bg-slate-900/40">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1 max-w-2xl">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Month
+              </label>
+              <CalendarMonthPickerField
+                value={monthLabel}
+                efyHint={efyLabel}
+                disabled={isActiveMonthLocked}
+                placeholder="e.g. Sep '24"
+                inputClassName={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${periodInputClass}`}
+                onTextChange={(nextMonth) => {
+                  setMonthLabel(nextMonth);
+                  const resolved = resolvePeriodOnMonthInput(nextMonth, efyLabel);
+                  const nextEfy = resolved ? resolved.efyLabel : efyLabel;
+                  if (resolved) {
+                    setQuarterLabel(resolved.quarterLabel);
+                    setEfyLabel(resolved.efyLabel);
+                  }
+                  if (parseProgressPlanMonthRank(nextMonth, nextEfy) > 0) {
+                    applyActivePeriodSelection(nextMonth, nextEfy);
+                  }
+                }}
+                onPickCalendarMonth={({
+                  monthLabel: pickedMonth,
+                  quarterLabel: pickedQuarter,
+                  efyLabel: pickedEfy
+                }) => {
+                  setMonthLabel(pickedMonth);
+                  setQuarterLabel(pickedQuarter);
+                  setEfyLabel(pickedEfy);
+                  applyActivePeriodSelection(pickedMonth, pickedEfy);
+                }}
+              />
+            </div>
 
-        {/* Dynamic Period Headers Config */}
-        <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl border text-xs ${
-          isActiveMonthLocked
-            ? 'bg-slate-100 dark:bg-slate-900/70 border-slate-300 dark:border-slate-700'
-            : 'bg-slate-50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800'
-        }`}>
-          <div className="flex items-center gap-2">
-            <span className={`uppercase text-[11px] whitespace-nowrap ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500'}`}>Month:</span>
-            <CalendarMonthPickerField
-              value={monthLabel}
-              efyHint={efyLabel}
-              disabled={isActiveMonthLocked}
-              placeholder="e.g. Sep '24"
-              inputClassName={`w-full px-2.5 py-1 rounded-lg border ${
-                isActiveMonthLocked
-                  ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100'
-              }`}
-              onTextChange={(nextMonth) => {
-                setMonthLabel(nextMonth);
-                const resolved = resolvePeriodOnMonthInput(nextMonth, efyLabel);
-                const nextEfy = resolved ? resolved.efyLabel : efyLabel;
-                if (resolved) {
-                  setQuarterLabel(resolved.quarterLabel);
-                  setEfyLabel(resolved.efyLabel);
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Quarter
+              </label>
+              <select
+                value={displayQuarterLabel}
+                disabled={isActiveMonthLocked}
+                onChange={(e) =>
+                  setQuarterLabel(canonicalizeMilestoneQuarter(e.target.value, undefined, efyLabel))
                 }
-                if (parseProgressPlanMonthRank(nextMonth, nextEfy) > 0) {
-                  applyActivePeriodSelection(nextMonth, nextEfy);
-                }
-              }}
-              onPickCalendarMonth={({ monthLabel: pickedMonth, quarterLabel: pickedQuarter, efyLabel: pickedEfy }) => {
-                setMonthLabel(pickedMonth);
-                setQuarterLabel(pickedQuarter);
-                setEfyLabel(pickedEfy);
-                applyActivePeriodSelection(pickedMonth, pickedEfy);
-              }}
-            />
+                className={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${periodInputClass}`}
+              >
+                {activeQuarterOptions.map(qOpt => (
+                  <option key={qOpt} value={qOpt}>
+                    {qOpt}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                EFY
+              </label>
+              <input
+                type="text"
+                value={efyLabel}
+                disabled={isActiveMonthLocked}
+                onChange={(e) => {
+                  const nextEfy = e.target.value;
+                  setEfyLabel(nextEfy);
+                  const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, displayQuarterLabel);
+                  if (shiftedQuarter) setQuarterLabel(shiftedQuarter);
+                  if (/\b(?:19|20)\d{2}\b/.test(nextEfy)) {
+                    applyActivePeriodSelection(monthLabel, nextEfy);
+                  }
+                }}
+                placeholder="e.g. EFY 2017"
+                className={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${periodInputClass}`}
+              />
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className={`uppercase text-[11px] whitespace-nowrap ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500'}`}>Quarter:</span>
-            <select
-              value={displayQuarterLabel}
-              disabled={isActiveMonthLocked}
-              onChange={(e) => setQuarterLabel(canonicalizeMilestoneQuarter(e.target.value, undefined, efyLabel))}
-              className={`w-full px-2.5 py-1 rounded-lg border ${
-                isActiveMonthLocked
-                  ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100 cursor-pointer'
-              }`}
-            >
-              {activeQuarterOptions.map(qOpt => (
-                <option key={qOpt} value={qOpt}>{qOpt}</option>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Segmented Category Filter */}
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'contractor', label: 'Contractor' },
+                { id: 'era', label: 'ERA' },
+                { id: 'actual', label: 'Actual' }
+              ].map(cat => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id as 'all' | 'contractor' | 'era' | 'actual')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    selectedCategory === cat.id
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {cat.label}
+                </button>
               ))}
-            </select>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className={`uppercase text-[11px] whitespace-nowrap ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500'}`}>EFY:</span>
-            <input
-              type="text"
-              value={efyLabel}
-              disabled={isActiveMonthLocked}
-              onChange={(e) => {
-                const nextEfy = e.target.value;
-                setEfyLabel(nextEfy);
-                const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, displayQuarterLabel);
-                if (shiftedQuarter) {
-                  setQuarterLabel(shiftedQuarter);
-                }
-                if (/\b(?:19|20)\d{2}\b/.test(nextEfy)) {
-                  applyActivePeriodSelection(monthLabel, nextEfy);
-                }
-              }}
-              className={`w-full px-2.5 py-1 rounded-lg border ${
-                isActiveMonthLocked
-                  ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100'
+            </div>
+
+            {/* Sync Controls Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowSyncTools(prev => !prev)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                showSyncTools
+                  ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
-              placeholder="e.g. EFY 2017"
-            />
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Sync tools</span>
+            </button>
           </div>
         </div>
 
-        {/* EFY Physical Plan Link Bar */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/25 border border-blue-200/80 dark:border-blue-800/60 text-xs">
-          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-blue-600/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-              <Link2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-bold text-slate-800 dark:text-slate-100 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span>Linked with {linkedEfy.slot.efyYear} EFY Physical Plan</span>
-                <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-                  ({linkedEfy.slot.gregorianMonthLabel} · Q{linkedEfy.slot.quarterIndex + 1})
-                </span>
-              </div>
-              <div className={`text-[11px] mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 ${isActiveMonthLocked ? 'font-bold text-slate-800 dark:text-slate-200' : 'text-slate-600 dark:text-slate-400'}`}>
-                {linkedEfy.hasContractorData || linkedEfy.hasEraData || linkedEfy.hasActualData ? (
-                  <>
-                    <span>
-                      Contractor: <strong className="text-slate-900 dark:text-white font-black">{linkedEfy.contractor.month !== null ? `${linkedEfy.contractor.month.toFixed(2)} Km` : '—'}</strong>
-                      {linkedEfy.contractor.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.contractor.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.contractor.efy?.toFixed(2)})</>}
-                    </span>
-                    <span>
-                      ERA: <strong className="text-slate-900 dark:text-white font-black">{linkedEfy.era.month !== null ? `${linkedEfy.era.month.toFixed(2)} Km` : '—'}</strong>
-                      {linkedEfy.era.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.era.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.era.efy?.toFixed(2)})</>}
-                    </span>
-                    {linkedEfy.hasActualData && (
-                      <span>
-                        Actual: <strong className="text-indigo-700 dark:text-indigo-300 font-black">{linkedEfy.actual.month !== null ? `${linkedEfy.actual.month.toFixed(2)} Km` : '—'}</strong>
-                        {linkedEfy.actual.quarter !== null && <> (Qtr thru {linkedEfy.slot.gregorianMonthLabel}: {linkedEfy.actual.quarter.toFixed(2)}, EFY {linkedEfy.slot.efyRangeLabel}: {linkedEfy.actual.efy?.toFixed(2)})</>}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span>
-                    No values recorded yet in {linkedEfy.slot.efyYear} EFY Physical Plan for {linkedEfy.slot.gregorianMonthLabel}.
-                  </span>
-                )}
-              </div>
-              <div className={`text-[11px] mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ${isActiveMonthLocked ? 'font-bold text-indigo-900 dark:text-indigo-200' : 'text-indigo-700 dark:text-indigo-300'}`}>
-                <span className="font-semibold">
-                  Monthly Cumulative ({matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel}) Actual %:
-                </span>
-                <strong className="font-black text-indigo-900 dark:text-white">
-                  {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : 'Not Set'}
+        {/* Collapsible EFY & Monthly Cumulative Sync Strip */}
+        {showSyncTools && (
+          <div className="px-6 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 min-w-0">
+              <Link2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="truncate">
+                {renderSyncSummary}
+                <span aria-hidden="true" className="mx-1.5">·</span>
+                Monthly Cumulative ({matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel}):{' '}
+                <strong className="font-medium text-slate-900 dark:text-slate-100 tabular-nums">
+                  {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : 'Not set'}
                 </strong>
-                <span className="text-slate-400">·</span>
-                <span className="font-semibold">% of Actual / Project Length:</span>
-                <strong className="font-black text-blue-800 dark:text-blue-200">
-                  {lengthLinkPct.toFixed(2)}%
-                </strong>
-                {isTargetMonthAfterLive && (
-                  <span className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
-                    (Future month after {currentMonthKey})
-                  </span>
-                )}
-              </div>
+                {isTargetMonthAfterLive && ` · Future month after ${currentMonthKey}`}
+              </span>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleAutoSyncEfy}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                autoSyncEfy
-                  ? 'bg-emerald-600/10 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-              }`}
-              title="Toggle automatic synchronization across EFY Physical Plan, Monthly Status Report, and Monthly Cumulative Actual %"
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              <span>Auto-Sync: {autoSyncEfy ? 'ON' : 'OFF'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handlePullFromEfyPlan(false)}
-              disabled={(isActiveMonthLocked) || (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData)}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-blue-600 hover:text-white border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-              title={`Pull Contractor, ERA & Actual Month (${linkedEfy.slot.gregorianMonthLabel}), Quarter-to-date (${linkedEfy.slot.quarterRangeLabel}), and EFY-to-date (${linkedEfy.slot.efyRangeLabel}) sums from EFY Physical Plan`}
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Pull from EFY Plan</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePushToEfyPlan}
-              disabled={isActiveMonthLocked}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-2xs"
-              title={`Push Contractor (${activePlan.contractor.month.toFixed(2)} Km), ERA (${activePlan.era.month.toFixed(2)} Km) & Actual (${activePlan.actual.month.toFixed(2)} Km) to ${linkedEfy.slot.efyYear} EFY Physical Plan (${linkedEfy.slot.gregorianMonthLabel})`}
-            >
-              <Save className="w-3 h-3" />
-              <span>Push Month to EFY Plan</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePullActualFromMonthlyCumulative}
-              disabled={isActiveMonthLocked || matchedMonthly.actualPct === null || totalLength <= 0}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-indigo-600 hover:text-white border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-              title={`Pull Monthly Cumulative Actual % (${matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}) into Actual Road Completed via Project Length`}
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Pull Actual %</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePushLengthRatioToMonthly}
-              disabled={isMonthlyCumulativeLocked || isTargetMonthAfterLive || totalLength <= 0}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-2xs"
-              title={
-                isMonthlyCumulativeLocked
-                  ? 'Monthly Cumulative Plans are locked by Directorate Admin'
-                  : isTargetMonthAfterLive
-                  ? `Cannot write Actual % to a future month after ${currentMonthKey}`
-                  : `Push % of Actual Cumulative vs Project Length (${lengthLinkPct.toFixed(2)}%) to Monthly Cumulative (${matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel})`
-              }
-            >
-              <Link2 className="w-3 h-3" />
-              <span>Push to Monthly %</span>
-            </button>
-
-            {onSwitchTab && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => onSwitchTab('monthly')}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer flex items-center gap-1"
-                title="Open Monthly Cumulative & EFY Plan Schedule"
+                onClick={handleToggleAutoSyncEfy}
+                className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  autoSyncEfy
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
               >
-                <ExternalLink className="w-3 h-3" />
-                <span>Open EFY Plan</span>
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>Auto-sync {autoSyncEfy ? 'on' : 'off'}</span>
               </button>
-            )}
-          </div>
-        </div>
 
-        {/* Main Comparison Metrics Table */}
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => handlePullFromEfyPlan(false)}
+                disabled={
+                  isActiveMonthLocked ||
+                  (!linkedEfy.hasContractorData && !linkedEfy.hasEraData && !linkedEfy.hasActualData)
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Pull EFY plan</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePushToEfyPlan}
+                disabled={isActiveMonthLocked}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <Save className="w-3 h-3" />
+                <span>Push to EFY plan</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePullActualFromMonthlyCumulative}
+                disabled={isActiveMonthLocked || matchedMonthly.actualPct === null || totalLength <= 0}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Pull actual %</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePushLengthRatioToMonthly}
+                disabled={isMonthlyCumulativeLocked || isTargetMonthAfterLive || totalLength <= 0}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <Link2 className="w-3 h-3" />
+                <span>Push actual %</span>
+              </button>
+
+              {onSwitchTab && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('monthly')}
+                  className="px-2.5 py-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Open EFY plan</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Comparison Table */}
+        <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                <th className="p-4 w-1/4">Plan Category</th>
-                <th className="p-4 text-center">
-                  <div>Current Month (Km)</div>
-                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{monthLabel}</div>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-800/20">
+                <th className="py-3 px-4 font-medium min-w-[230px]">Category</th>
+                <th className="py-3 px-3 font-medium text-right whitespace-nowrap">
+                  <div>Month</div>
+                  <div className="text-[11px] font-normal text-slate-400">{monthLabel}</div>
                 </th>
-                <th className="p-4 text-center">
-                  <div>Current Quarter (Km)</div>
-                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{displayQuarterLabel}</div>
-                  <div className="text-[9px] text-slate-500 dark:text-slate-400 font-semibold normal-case mt-0.5">
-                    Up to {linkedEfy.slot.gregorianMonthLabel}
+                <th className="py-3 px-3 font-medium text-right whitespace-nowrap">
+                  <div>Quarter</div>
+                  <div className="text-[11px] font-normal text-slate-400">
+                    Thru {linkedEfy.slot.gregorianMonthLabel}
                   </div>
                 </th>
-                <th className="p-4 text-center">
-                  <div>Current EFY (Km)</div>
-                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">{efyLabel}</div>
-                  <div className="text-[9px] text-slate-500 dark:text-slate-400 font-semibold normal-case mt-0.5">
-                    {linkedEfy.slot.efyRangeLabel}
-                  </div>
+                <th className="py-3 px-3 font-medium text-right whitespace-nowrap">
+                  <div>EFY</div>
+                  <div className="text-[11px] font-normal text-slate-400">{efyLabel}</div>
                 </th>
-                <th className="p-4 text-center bg-blue-50/50 dark:bg-blue-950/20">
-                  <div>Cumulative to date (Km)</div>
-                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">Total: {totalLength} Km</div>
+                <th className="py-3 px-4 font-medium text-right whitespace-nowrap bg-slate-50/80 dark:bg-slate-800/40">
+                  <div>Cumulative</div>
+                  <div className="text-[11px] font-normal text-slate-400 tabular-nums">
+                    of {totalLength.toFixed(1)} Km
+                  </div>
                 </th>
               </tr>
             </thead>
-            <tbody className={`divide-y divide-slate-100 dark:divide-slate-800 ${isActiveMonthLocked ? 'font-bold' : 'font-medium'}`}>
-              {/* Row 1: Contractor Program Schedule */}
-              {(selectedCategory === 'all' || selectedCategory === 'contractor') && (
-                <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="p-4 font-black text-slate-900 dark:text-slate-100">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-red-500 shadow-xs shrink-0"></span>
-                      <span>Contractor Program Schedule</span>
-                    </div>
-                    {linkedEfy.contractor.month !== null && (
-                      <div className={`ml-4.5 mt-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 ${isActiveMonthLocked ? 'font-bold' : 'font-semibold'}`}>
-                        <Link2 className="w-2.5 h-2.5 shrink-0" />
-                        <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.contractor.month.toFixed(2)} Km</span>
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.contractor.month}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => handleActiveMonthInputChange('contractor', parseFloat(e.target.value) || 0)}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.contractor.month)})</div>
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.contractor.quarter}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => setActivePlan({
-                          ...activePlan,
-                          contractor: { ...activePlan.contractor, quarter: parseFloat(e.target.value) || 0 }
-                        })}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.contractor.quarter)})</div>
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.contractor.efy}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => setActivePlan({
-                          ...activePlan,
-                          contractor: { ...activePlan.contractor, efy: parseFloat(e.target.value) || 0 }
-                        })}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.contractor.efy)})</div>
-                  </td>
-                  <td className="p-4 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={totalLength}
-                        value={activePlan.contractor.todate}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => {
-                          manualTodateOverrideRef.current.contractor = true;
-                          setActivePlan({
-                            ...activePlan,
-                            contractor: { ...activePlan.contractor, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                          });
-                        }}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 text-blue-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-blue-100/50 dark:bg-blue-900/30 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-blue-950 dark:text-white' : 'font-bold text-blue-800 dark:text-blue-200'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-blue-800 dark:text-blue-200 font-black' : 'text-blue-600 dark:text-blue-400 font-bold'}`}>
-                      ({toPct(activePlan.contractor.todate)} of {totalLength} Km)
-                      {activePlan.contractor.todate >= totalLength ? ' · Max Reached' : ''}
-                    </div>
-                    {prevMonthTodates.contractor !== null && (
-                      <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}>
-                        {prevMonthTodates.prevItem
-                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.contractor.toFixed(2)} Km) + ${activePlan.contractor.month.toFixed(2)} Km`
-                          : `Prev (${prevMonthTodates.contractor.toFixed(2)} Km) + ${activePlan.contractor.month.toFixed(2)} Km`}
-                        {prevMonthTodates.contractor + activePlan.contractor.month > totalLength ? ` → ≤ ${totalLength} Km` : ''}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              )}
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {(selectedCategory === 'all' || selectedCategory === 'contractor') &&
+                renderEditableRow(
+                  'contractor',
+                  'Contractor program schedule',
+                  'bg-slate-400 dark:bg-slate-500',
+                  '',
+                  linkedEfy.contractor.month
+                )}
+              {(selectedCategory === 'all' || selectedCategory === 'era') &&
+                renderEditableRow(
+                  'era',
+                  'ERA approved milestone plan',
+                  'bg-emerald-500',
+                  '',
+                  linkedEfy.era.month
+                )}
+              {(selectedCategory === 'all' || selectedCategory === 'actual') &&
+                renderEditableRow(
+                  'actual',
+                  'Actual road completed',
+                  'bg-blue-600 dark:bg-blue-500',
+                  'bg-blue-50/25 dark:bg-blue-950/15',
+                  linkedEfy.actual.month
+                )}
 
-              {/* Row 2: ERA Approved Milestone Plan */}
-              {(selectedCategory === 'all' || selectedCategory === 'era') && (
-                <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="p-4 font-black text-slate-900 dark:text-slate-100">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"></span>
-                      <span>ERA Approved Milestone Plan</span>
-                    </div>
-                    {linkedEfy.era.month !== null && (
-                      <div className={`ml-4.5 mt-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 ${isActiveMonthLocked ? 'font-bold' : 'font-semibold'}`}>
-                        <Link2 className="w-2.5 h-2.5 shrink-0" />
-                        <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.era.month.toFixed(2)} Km</span>
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.era.month}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => handleActiveMonthInputChange('era', parseFloat(e.target.value) || 0)}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.era.month)})</div>
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.era.quarter}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => setActivePlan({
-                          ...activePlan,
-                          era: { ...activePlan.era, quarter: parseFloat(e.target.value) || 0 }
-                        })}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.era.quarter)})</div>
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.era.efy}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => setActivePlan({
-                          ...activePlan,
-                          era: { ...activePlan.era, efy: parseFloat(e.target.value) || 0 }
-                        })}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-slate-900 dark:text-white' : 'font-bold text-slate-500 dark:text-slate-400'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-100 font-black' : 'text-slate-400 font-bold'}`}>({toPct(activePlan.era.efy)})</div>
-                  </td>
-                  <td className="p-4 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={totalLength}
-                        value={activePlan.era.todate}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => {
-                          manualTodateOverrideRef.current.era = true;
-                          setActivePlan({
-                            ...activePlan,
-                            era: { ...activePlan.era, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                          });
-                        }}
-                        className={`w-22 text-center px-2 py-1 border rounded-lg font-black text-sm ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-emerald-100/50 dark:bg-emerald-900/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-emerald-950 dark:text-white' : 'font-bold text-emerald-800 dark:text-emerald-200'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-emerald-800 dark:text-emerald-200 font-black' : 'text-emerald-600 dark:text-emerald-400 font-bold'}`}>
-                      ({toPct(activePlan.era.todate)} of {totalLength} Km)
-                      {activePlan.era.todate >= totalLength ? ' · Max Reached' : ''}
-                    </div>
-                    {prevMonthTodates.era !== null && (
-                      <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}>
-                        {prevMonthTodates.prevItem
-                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.era.toFixed(2)} Km) + ${activePlan.era.month.toFixed(2)} Km`
-                          : `Prev (${prevMonthTodates.era.toFixed(2)} Km) + ${activePlan.era.month.toFixed(2)} Km`}
-                        {prevMonthTodates.era + activePlan.era.month > totalLength ? ` → ≤ ${totalLength} Km` : ''}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              )}
-
-              {/* Row 3: Actual Road Completed (Km) */}
-              {(selectedCategory === 'all' || selectedCategory === 'actual') && (
-                <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition bg-blue-50/20 dark:bg-blue-950/10">
-                  <td className="p-4 font-black text-blue-800 dark:text-blue-200">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 animate-pulse shrink-0"></span>
-                      <span>Actual Road Completed (Km)</span>
-                    </div>
-                    {linkedEfy.actual.month !== null && (
-                      <div className={`ml-4.5 mt-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 ${isActiveMonthLocked ? 'font-bold' : 'font-semibold'}`}>
-                        <Link2 className="w-2.5 h-2.5 shrink-0" />
-                        <span>{linkedEfy.slot.efyYear} EFY ({linkedEfy.slot.gregorianMonthLabel}): {linkedEfy.actual.month.toFixed(2)} Km</span>
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.actual.month}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => handleActiveMonthInputChange('actual', parseFloat(e.target.value) || 0)}
-                        className={`w-22 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>({toPct(activePlan.actual.month)})</div>
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.actual.quarter}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => setActivePlan({
-                          ...activePlan,
-                          actual: { ...activePlan.actual, quarter: parseFloat(e.target.value) || 0 }
-                        })}
-                        className={`w-22 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>({toPct(activePlan.actual.quarter)})</div>
-                  </td>
-                  <td className="p-4 text-center">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={activePlan.actual.efy}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => setActivePlan({
-                          ...activePlan,
-                          actual: { ...activePlan.actual, efy: parseFloat(e.target.value) || 0 }
-                        })}
-                        className={`w-22 text-center px-2 py-1 border-2 rounded-lg font-black text-sm shadow-xs ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-white dark:bg-slate-800 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>({toPct(activePlan.actual.efy)})</div>
-                  </td>
-                  <td className="p-4 text-center bg-indigo-50/50 dark:bg-indigo-950/30">
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={totalLength}
-                        value={activePlan.actual.todate}
-                        disabled={isActiveMonthLocked}
-                        onChange={(e) => {
-                          manualTodateOverrideRef.current.actual = true;
-                          setActivePlan({
-                            ...activePlan,
-                            actual: { ...activePlan.actual, todate: clampTodate(parseFloat(e.target.value) || 0) }
-                          });
-                        }}
-                        className={`w-22 text-center px-2 py-1 text-white border-2 rounded-lg font-black text-sm shadow-xs ${
-                          isActiveMonthLocked
-                            ? 'locked-bold-field-accent bg-indigo-700 border-indigo-800 cursor-not-allowed opacity-100'
-                            : 'bg-indigo-600 border-indigo-700'
-                        }`}
-                      />
-                      <span className={`text-[11px] ${isActiveMonthLocked ? 'font-black text-indigo-950 dark:text-white' : 'font-black text-indigo-800 dark:text-indigo-200'}`}>Km</span>
-                    </div>
-                    <div className={`text-[10px] mt-1 font-black ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200' : 'text-indigo-600 dark:text-indigo-400'}`}>
-                      ({toPct(activePlan.actual.todate)} of {totalLength} Km)
-                      {activePlan.actual.todate >= totalLength ? ' · Max Reached' : ''}
-                    </div>
-                    {prevMonthTodates.actual !== null && (
-                      <div className={`text-[9px] mt-0.5 ${isActiveMonthLocked ? 'text-indigo-800 dark:text-indigo-200 font-bold' : 'text-indigo-500/80 dark:text-indigo-300/80 font-medium'}`}>
-                        {prevMonthTodates.prevItem
-                          ? `Prev (${prevMonthTodates.prevItem.monthLabel}: ${prevMonthTodates.actual.toFixed(2)} Km) + ${activePlan.actual.month.toFixed(2)} Km`
-                          : `Prev (${prevMonthTodates.actual.toFixed(2)} Km) + ${activePlan.actual.month.toFixed(2)} Km`}
-                        {prevMonthTodates.actual + activePlan.actual.month > totalLength ? ` → ≤ ${totalLength} Km` : ''}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              )}
-
-              {/* % of Actual Cumulative vs Project Length (Linked with Monthly Cumulative Actual %) */}
-              <tr className={`bg-blue-50/70 dark:bg-blue-950/30 text-xs ${isActiveMonthLocked ? 'font-black' : 'font-bold'} border-t border-slate-200 dark:border-slate-800`}>
-                <td className="p-3.5 pl-6 font-black text-blue-800 dark:text-blue-200">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>
-                    <span>% of Actual Cumulative vs Project Length</span>
-                  </div>
-                  <div className={`ml-4.5 mt-1 text-[10px] flex flex-wrap items-center gap-1.5 ${isActiveMonthLocked ? 'font-black text-indigo-800 dark:text-indigo-200' : 'font-semibold text-indigo-700 dark:text-indigo-300'}`}>
-                    <Link2 className="w-2.5 h-2.5 shrink-0" />
-                    <span>
-                      Linked to Monthly Cumulative ({matchedMonthly.key || linkedEfy.slot.gregorianMonthLabel}) Actual %
-                      {matchedMonthly.actualPct !== null
-                        ? Math.abs(matchedMonthly.actualPct - Math.min(100, lengthLinkPct)) <= 0.05
-                          ? ` · In Sync (${matchedMonthly.actualPct.toFixed(2)}%)`
-                          : ` · Monthly: ${matchedMonthly.actualPct.toFixed(2)}%`
-                        : ' · Not recorded yet'}
-                    </span>
-                  </div>
+              {/* Summary Ratio Rows */}
+              <tr className="bg-slate-50/60 dark:bg-slate-800/20 text-xs tabular-nums">
+                <td className="py-3 px-4 text-slate-600 dark:text-slate-400 font-medium">
+                  Actual vs project length (%)
                 </td>
-                <td className="p-3.5 text-center">
-                  <span className="text-sm font-black text-blue-700 dark:text-blue-300">
-                    {ratioVsLength.month.toFixed(2)}%
-                  </span>
+                <td className="py-3 px-3 text-right font-medium text-slate-800 dark:text-slate-200 pr-9">
+                  {ratioVsLength.month.toFixed(2)}%
                 </td>
-                <td className="p-3.5 text-center">
-                  <span className="text-sm font-black text-blue-700 dark:text-blue-300">
-                    {ratioVsLength.quarter.toFixed(2)}%
-                  </span>
+                <td className="py-3 px-3 text-right font-medium text-slate-800 dark:text-slate-200 pr-9">
+                  {ratioVsLength.quarter.toFixed(2)}%
                 </td>
-                <td className="p-3.5 text-center">
-                  <span className="text-sm font-black text-blue-700 dark:text-blue-300">
-                    {ratioVsLength.efy.toFixed(2)}%
-                  </span>
+                <td className="py-3 px-3 text-right font-medium text-slate-800 dark:text-slate-200 pr-9">
+                  {ratioVsLength.efy.toFixed(2)}%
                 </td>
-                <td className="p-3.5 text-center bg-blue-100/60 dark:bg-blue-900/40">
-                  <span className="text-sm font-black text-blue-900 dark:text-blue-100">
-                    {ratioVsLength.todate.toFixed(2)}%
-                  </span>
-                  <div className={`text-[10px] mt-0.5 ${isActiveMonthLocked ? 'font-black text-indigo-900 dark:text-indigo-200' : 'font-bold text-indigo-700 dark:text-indigo-300'}`}>
-                    Monthly Cumulative: {matchedMonthly.actualPct !== null ? `${matchedMonthly.actualPct.toFixed(2)}%` : '—'}
-                  </div>
+                <td className="py-3 px-4 text-right font-semibold text-blue-700 dark:text-blue-400 pr-10 bg-slate-50/80 dark:bg-slate-800/40">
+                  {ratioVsLength.todate.toFixed(2)}%
                 </td>
               </tr>
 
-              {/* % of Actual Divided by ERA Plan */}
-              <tr className={`bg-emerald-50/60 dark:bg-emerald-950/30 text-xs ${isActiveMonthLocked ? 'font-black' : 'font-bold'} border-t border-slate-200 dark:border-slate-800`}>
-                <td className="p-3.5 pl-6 font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-600"></span>
-                  % of Actual Divided by ERA Plan
+              <tr className="bg-slate-50/60 dark:bg-slate-800/20 text-xs tabular-nums">
+                <td className="py-3 px-4 text-slate-600 dark:text-slate-400 font-medium">
+                  Actual vs ERA plan (%)
                 </td>
-                <td className="p-3.5 text-center">
-                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-300">
-                    {activePlan.era.month > 0 ? `${((activePlan.actual.month / activePlan.era.month) * 100).toFixed(2)}%` : '0.00%'}
-                  </span>
+                <td className="py-3 px-3 text-right font-medium text-slate-800 dark:text-slate-200 pr-9">
+                  {actualVsEra.month.toFixed(2)}%
                 </td>
-                <td className="p-3.5 text-center">
-                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-300">
-                    {activePlan.era.quarter > 0 ? `${((activePlan.actual.quarter / activePlan.era.quarter) * 100).toFixed(2)}%` : '0.00%'}
-                  </span>
+                <td className="py-3 px-3 text-right font-medium text-slate-800 dark:text-slate-200 pr-9">
+                  {actualVsEra.quarter.toFixed(2)}%
                 </td>
-                <td className="p-3.5 text-center">
-                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-300">
-                    {activePlan.era.efy > 0 ? `${((activePlan.actual.efy / activePlan.era.efy) * 100).toFixed(2)}%` : '0.00%'}
-                  </span>
+                <td className="py-3 px-3 text-right font-medium text-slate-800 dark:text-slate-200 pr-9">
+                  {actualVsEra.efy.toFixed(2)}%
                 </td>
-                <td className="p-3.5 text-center bg-emerald-100/50 dark:bg-emerald-900/40">
-                  <span className="text-sm font-black text-emerald-800 dark:text-emerald-200">
-                    {activePlan.era.todate > 0 ? `${((activePlan.actual.todate / activePlan.era.todate) * 100).toFixed(2)}%` : '0.00%'}
-                  </span>
+                <td className="py-3 px-4 text-right font-semibold text-slate-900 dark:text-slate-100 pr-10 bg-slate-50/80 dark:bg-slate-800/40">
+                  {actualVsEra.todate.toFixed(2)}%
                 </td>
               </tr>
 
-              {/* Health Status vs ERA Plan (<50% Critical, 50-60 Lagging, 60-80 Needs Improvement, 80-99 Good, >=100 On Track) */}
-              <tr className="bg-slate-50 dark:bg-slate-900 text-xs font-bold border-t border-slate-200 dark:border-slate-800">
-                <td className="p-3.5 pl-6 font-black text-slate-850 dark:text-slate-100 flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600"></span>
-                  Health Status (vs ERA Plan)
+              <tr className="text-xs">
+                <td className="py-3 px-4 text-slate-600 dark:text-slate-400 font-medium">
+                  Status vs ERA plan
                 </td>
-                <td className="p-3.5 text-center">
-                  {(() => {
-                    const ratio = activePlan.era.month > 0 ? (activePlan.actual.month / activePlan.era.month) * 100 : 0;
+                {[actualVsEra.month, actualVsEra.quarter, actualVsEra.efy, actualVsEra.todate].map(
+                  (ratio, idx) => {
                     const h = getProgressHealth(ratio);
-                    return <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-block ${h.badgeClass}`}>{h.label}</span>;
-                  })()}
-                </td>
-                <td className="p-3.5 text-center">
-                  {(() => {
-                    const ratio = activePlan.era.quarter > 0 ? (activePlan.actual.quarter / activePlan.era.quarter) * 100 : 0;
-                    const h = getProgressHealth(ratio);
-                    return <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-block ${h.badgeClass}`}>{h.label}</span>;
-                  })()}
-                </td>
-                <td className="p-3.5 text-center">
-                  {(() => {
-                    const ratio = activePlan.era.efy > 0 ? (activePlan.actual.efy / activePlan.era.efy) * 100 : 0;
-                    const h = getProgressHealth(ratio);
-                    return <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-block ${h.badgeClass}`}>{h.label}</span>;
-                  })()}
-                </td>
-                <td className="p-3.5 text-center bg-blue-50/30 dark:bg-blue-950/20">
-                  {(() => {
-                    const ratio = activePlan.era.todate > 0 ? (activePlan.actual.todate / activePlan.era.todate) * 100 : 0;
-                    const h = getProgressHealth(ratio);
-                    return <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-block ${h.badgeClass}`}>{h.label}</span>;
-                  })()}
-                </td>
+                    return (
+                      <td
+                        key={idx}
+                        className={`py-3 text-right font-medium ${
+                          idx === 3
+                            ? 'px-4 pr-10 bg-slate-50/80 dark:bg-slate-800/40'
+                            : 'px-3 pr-9'
+                        } ${getHealthTextTone(h.label).textClass}`}
+                      >
+                        {h.label}
+                      </td>
+                    );
+                  }
+                )}
               </tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      {/* 3. TWO PANELS: ARCHIVED RECORD (LEFT) & HISTORY LIST (RIGHT) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT PANEL: ARCHIVED / ELAPSED RECORD */}
-        <section className="lg:col-span-4 bg-white dark:bg-slate-850 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
-          <div className="border-b border-slate-100 dark:border-slate-800 pb-3 flex items-center justify-between">
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-2">
-              <Clock className="w-4 h-4 text-blue-600" />
-              ARCHIVED / ELAPSED RECORD
+      {/* Milestone History Archive */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Milestone history
             </h3>
-            <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px] font-black uppercase">
-              {monthLabel}
-            </span>
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {filteredHistoryList.length} recorded {filteredHistoryList.length === 1 ? 'month' : 'months'} · Select a period to load it above
+            </p>
           </div>
 
-          <div className="space-y-3 text-xs">
-            <div className={`p-3 rounded-xl border ${isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-900/80 border-slate-300 dark:border-slate-700' : 'bg-slate-50 dark:bg-slate-900/60 border-slate-100 dark:border-slate-800'}`}>
-              <div className={`text-[10px] uppercase ${isActiveMonthLocked ? 'font-black text-slate-800 dark:text-slate-200' : 'font-bold text-slate-400'}`}>Selected Period</div>
-              <div className="text-sm font-black text-slate-900 dark:text-white mt-0.5">{monthLabel}</div>
-              <div className={`text-[11px] ${isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 font-medium'}`}>{displayQuarterLabel} | {efyLabel}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Search */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                value={historySearchQuery}
+                onChange={(e) => setHistorySearchQuery(e.target.value)}
+                placeholder="Search period..."
+                className="pl-8 pr-7 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 w-36 focus:w-44 transition-all focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500"
+              />
+              {historySearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setHistorySearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </div>
 
-            {/* Lock Status & Quick Action in Left Panel */}
-            {activeRecordMatch && (
-              isActiveMonthLocked ? (
-                <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                  isMasterAdmin 
-                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100' 
-                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
-                }`}>
-                  <div className="flex items-center gap-2 text-xs font-black">
-                    <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                    <span>Validated & Locked</span>
-                  </div>
-                  {isMasterAdmin && (
-                    <button
-                      type="button"
-                      onClick={(e) => handleToggleLockAndApproveRecord(activeRecordMatch, e)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer transition shadow-2xs"
-                      title="Master Admin: Revert lock for this record"
-                    >
-                      <Unlock className="w-3 h-3" />
-                      <span>Revert Lock</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-                isDirectorateAdmin && (
-                  <button
-                    type="button"
-                    onClick={(e) => handleToggleLockAndApproveRecord(activeRecordMatch, e)}
-                    className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold uppercase tracking-wide flex items-center justify-center gap-2 border border-slate-300 dark:border-slate-700 cursor-pointer transition"
-                    title="Directorate Admin: Approve and lock this month against edits & deletion"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Approve & Lock Record</span>
-                  </button>
-                )
-              )
-            )}
-
-            <div className={`p-3 rounded-xl border space-y-2 ${isActiveMonthLocked ? 'bg-slate-100 dark:bg-slate-900/70 border-slate-300 dark:border-slate-700' : 'bg-slate-50 dark:bg-slate-900/40 border-slate-100 dark:border-slate-800'}`}>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className={isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 font-medium'}>Contractor Plan:</span>
-                <span className={isActiveMonthLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
-                  {activePlan.contractor.month.toFixed(2)} Km ({toPct(activePlan.contractor.month)})
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className={isActiveMonthLocked ? 'text-slate-800 dark:text-slate-200 font-bold' : 'text-slate-500 font-medium'}>ERA Approved Plan:</span>
-                <span className={isActiveMonthLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
-                  {activePlan.era.month.toFixed(2)} Km ({toPct(activePlan.era.month)})
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 dark:border-slate-800">
-                <span className={`text-indigo-700 dark:text-indigo-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Actual Road Completed:</span>
-                <span className="font-black text-indigo-800 dark:text-indigo-200">
-                  {activePlan.actual.month.toFixed(2)} Km ({toPct(activePlan.actual.month)})
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 dark:border-slate-800">
-                <span className={`text-blue-700 dark:text-blue-300 ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>% Actual / Project Length:</span>
-                <span className="font-black text-blue-800 dark:text-blue-200">
-                  {lengthLinkPct.toFixed(2)}%
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-indigo-100 dark:border-indigo-900/40 flex items-center justify-between">
-              <div>
-                <div className={`text-[10px] text-indigo-700 dark:text-indigo-300 uppercase ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Cumulative Actual</div>
-                <div className="text-base font-black text-indigo-900 dark:text-indigo-100">
-                  {activePlan.actual.todate.toFixed(2)} Km
-                </div>
-              </div>
-              <div className="text-right">
-                <div className={`text-[10px] text-indigo-700 dark:text-indigo-300 uppercase ${isActiveMonthLocked ? 'font-black' : 'font-bold'}`}>Physical Progress</div>
-                <div className="text-base font-black text-emerald-600 dark:text-emerald-400">
-                  {toPct(activePlan.actual.todate)}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <button
-            onClick={handleSaveActiveToSnapshot}
-            disabled={isActiveMonthLocked}
-            className={`w-full py-3 px-4 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm transition ${
-              isActiveMonthLocked
-                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-100 cursor-not-allowed border border-rose-300 dark:border-rose-700'
-                : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white cursor-pointer'
-            }`}
-            title={isActiveMonthLocked ? 'Locked by Directorate Admin - Only Master Admin can modify or revert' : undefined}
-          >
-            {isActiveMonthLocked ? <Lock className="w-4 h-4 text-rose-700 dark:text-rose-300" /> : <Save className="w-4 h-4" />}
-            <span>{isActiveMonthLocked ? `Locked Against Modification (${monthLabel})` : `Save & Update to ${monthLabel}`}</span>
-          </button>
-        </section>
-
-        {/* RIGHT PANEL: ELAPSED MONTHS & EFY HISTORY LIST */}
-        <section className="lg:col-span-8 bg-white dark:bg-slate-850 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-emerald-600" />
-                  ELAPSED MONTHS & EFY HISTORY LIST
-                </h3>
-                <span className="text-[10px] font-black text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-800">
-                  {filteredHistoryList.length} Recorded
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Archived milestone snapshots recorded for this project (latest month always on top). Click on any card to view details or edit.
-              </p>
-            </div>
-
-            {/* Controls Bar: Search, Vertical Scroll Toggle, Layout, and Record Button */}
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Search Filter */}
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={historySearchQuery}
-                  onChange={(e) => setHistorySearchQuery(e.target.value)}
-                  placeholder="Filter period..."
-                  className="pl-8 pr-2.5 py-1 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 w-32 focus:w-40 transition-all font-medium"
-                />
-                {historySearchQuery && (
-                  <button
-                    onClick={() => setHistorySearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-
-              {/* Vertical Scrolling Toggle Option */}
+            {/* Layout Toggle */}
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
               <button
                 type="button"
-                onClick={() => setIsVerticalScroll(!isVerticalScroll)}
-                className={`px-2.5 py-1 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border shadow-2xs ${
-                  isVerticalScroll
-                    ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-800 font-black'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                onClick={() => setHistoryLayout('list')}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  historyLayout === 'list'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
-                title="Toggle vertical scrolling view on or off"
+                title="Table view"
               >
-                <ChevronsUpDown className="w-3.5 h-3.5" />
-                <span>Vertical Scroll: {isVerticalScroll ? 'ON' : 'OFF'}</span>
+                <List className="w-3.5 h-3.5" />
               </button>
-
-              {/* Layout Switch (Grid / Compact List) */}
-              <div className="flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
-                <button
-                  type="button"
-                  onClick={() => setHistoryLayout('grid')}
-                  className={`p-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    historyLayout === 'grid'
-                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
-                      : 'text-slate-400 hover:text-slate-600'
-                  }`}
-                  title="Grid View (Columns)"
-                >
-                  <Grid className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHistoryLayout('list')}
-                  className={`p-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    historyLayout === 'list'
-                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
-                      : 'text-slate-400 hover:text-slate-600'
-                  }`}
-                  title="Compact List View"
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Add Previous Data Button (Lower than current progress) */}
               <button
                 type="button"
-                onClick={handleOpenAddPreviousModal}
-                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-                title="Add historical baseline data lower than current project progress"
+                onClick={() => setHistoryLayout('grid')}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  historyLayout === 'grid'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+                title="Card grid view"
               >
-                <History className="w-3.5 h-3.5" />
-                <span>Add Previous Data</span>
+                <Grid className="w-3.5 h-3.5" />
               </button>
+            </div>
 
-              {/* Record Snapshot Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  const targetKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
-                  const existingMatch = historyList.find(
-                    h => getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
+            {/* Add previous */}
+            <button
+              type="button"
+              onClick={handleOpenAddPreviousModal}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Add previous</span>
+            </button>
+
+            {/* Record current month */}
+            <button
+              type="button"
+              onClick={() => {
+                const targetKey = getCanonicalProgressPlanMonthKey(monthLabel, efyLabel);
+                const existingMatch = historyList.find(
+                  h => getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
+                );
+                if (existingMatch?.isLocked) {
+                  notify(
+                    `"${existingMatch.monthLabel}" is locked. Master Admin must unlock it before modifying.`,
+                    'error'
                   );
-                  if (existingMatch?.isLocked) {
-                    alert(`Locked Record: "${existingMatch.monthLabel}" already has a locked monthly record. Only one record per month is allowed, and Master Admin must unlock it first to modify.`);
-                    return;
-                  }
-                  const snapshotId = existingMatch?.id || `hist_${monthLabel.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`;
-                  const cTodate = prevMonthTodates.contractor !== null && !manualTodateOverrideRef.current.contractor
+                  return;
+                }
+                const snapshotId =
+                  existingMatch?.id || `hist_${monthLabel.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`;
+                const cTodate =
+                  prevMonthTodates.contractor !== null && !manualTodateOverrideRef.current.contractor
                     ? clampTodate(prevMonthTodates.contractor + activePlan.contractor.month)
                     : clampTodate(activePlan.contractor.todate);
-                  const eTodate = prevMonthTodates.era !== null && !manualTodateOverrideRef.current.era
+                const eTodate =
+                  prevMonthTodates.era !== null && !manualTodateOverrideRef.current.era
                     ? clampTodate(prevMonthTodates.era + activePlan.era.month)
                     : clampTodate(activePlan.era.todate);
-                  const aTodate = prevMonthTodates.actual !== null && !manualTodateOverrideRef.current.actual
+                const aTodate =
+                  prevMonthTodates.actual !== null && !manualTodateOverrideRef.current.actual
                     ? clampTodate(prevMonthTodates.actual + activePlan.actual.month)
                     : clampTodate(activePlan.actual.todate);
-                  const newItem: ProgressPlanHistoryItem = {
-                    id: snapshotId,
-                    monthLabel: monthLabel,
-                    quarterLabel: displayQuarterLabel,
-                    efyLabel: efyLabel,
-                    contractorMonth: activePlan.contractor.month,
-                    contractorQuarter: activePlan.contractor.quarter,
-                    contractorEfy: activePlan.contractor.efy,
-                    contractorTodate: cTodate,
-                    eraMonth: activePlan.era.month,
-                    eraQuarter: activePlan.era.quarter,
-                    eraEfy: activePlan.era.efy,
-                    eraTodate: eTodate,
-                    actualMonth: activePlan.actual.month,
-                    actualQuarter: activePlan.actual.quarter,
-                    actualEfy: activePlan.actual.efy,
-                    actualTodate: aTodate,
-                    physicalProgress: totalLength > 0 ? Number(((aTodate / totalLength) * 100).toFixed(2)) : 0
-                  };
-                  setEditingItem(newItem);
-                  setModalMode('edit');
-                  setIsModalOpen(true);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wide flex items-center gap-1.5 transition cursor-pointer"
-                title="Capture or update single milestone snapshot for the selected month"
+                setEditingItem({
+                  id: snapshotId,
+                  monthLabel,
+                  quarterLabel: displayQuarterLabel,
+                  efyLabel,
+                  contractorMonth: activePlan.contractor.month,
+                  contractorQuarter: activePlan.contractor.quarter,
+                  contractorEfy: activePlan.contractor.efy,
+                  contractorTodate: cTodate,
+                  eraMonth: activePlan.era.month,
+                  eraQuarter: activePlan.era.quarter,
+                  eraEfy: activePlan.era.efy,
+                  eraTodate: eTodate,
+                  actualMonth: activePlan.actual.month,
+                  actualQuarter: activePlan.actual.quarter,
+                  actualEfy: activePlan.actual.efy,
+                  actualTodate: aTodate,
+                  physicalProgress: totalLength > 0 ? Number(((aTodate / totalLength) * 100).toFixed(2)) : 0
+                });
+                setModalMode('edit');
+                setIsModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Record month</span>
+            </button>
+
+            {/* Admin clear controls */}
+            {canDeleteHistory && historyList.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearThisProjectHistory}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer whitespace-nowrap"
+                title="Clear all history records for this project"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Record</span>
+                Clear project
               </button>
-
-              {/* Clear History Buttons (Directorate admin, Master admin, and CPM admin only) */}
-              {canDeleteHistory && (
-                <>
-                  {historyList.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleClearThisProjectHistory}
-                      className="px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border border-rose-200 dark:border-rose-900/50"
-                      title="Authorized Admin: Delete all elapsed history records for this project"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                      <span>Clear Project History</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleClearAllProjectsHistory}
-                    className="px-2.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black uppercase tracking-wide transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-                    title="Authorized Admin: Delete all elapsed months & EFY history records across all projects"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete All Projects Records</span>
-                  </button>
-                </>
-              )}
-            </div>
+            )}
+            {isMasterAdmin && (
+              <button
+                type="button"
+                onClick={handleClearAllProjectsHistory}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 transition-colors cursor-pointer whitespace-nowrap"
+                title="Delete history across all projects"
+              >
+                Clear all projects
+              </button>
+            )}
           </div>
+        </div>
 
-          {/* Cards Container with Vertical Scrolling Option */}
-          <div className={`${
-            isVerticalScroll 
-              ? 'max-h-[520px] overflow-y-auto pr-2 overscroll-contain space-y-3' 
-              : 'space-y-3'
-          }`}>
-            {filteredHistoryList.length === 0 ? (
-              <div className="p-8 text-center bg-slate-50 dark:bg-slate-900/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto shadow-xs">
-                  <History className="w-6 h-6" />
-                </div>
-                {historySearchQuery ? (
-                  <>
-                    <p className="text-xs text-slate-500 font-bold">No milestone snapshots match your search filter.</p>
-                    <button
-                      onClick={() => setHistorySearchQuery('')}
-                      className="mt-2 text-xs text-blue-600 font-bold hover:underline cursor-pointer"
-                    >
-                      Clear filter
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <p className="text-xs text-slate-800 dark:text-slate-200 font-black uppercase tracking-tight">
-                        No elapsed months & EFY history records exist
-                      </p>
-                      <p className="text-[11px] text-slate-400 max-w-md mx-auto mt-1">
-                        You can add previous historical milestones (with values lower than current progress) to build chronological S-curves and audit comparisons.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-                      <button
-                        type="button"
-                        onClick={handleOpenAddPreviousModal}
-                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-2 transition cursor-pointer shadow-xs"
-                      >
-                        <History className="w-4 h-4" />
-                        <span>Add Previous Data (Lower Than Current)</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isActiveMonthLocked}
-                        onClick={handleSaveActiveToSnapshot}
-                        className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide flex items-center gap-2 transition ${
-                          isActiveMonthLocked
-                            ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
-                            : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white cursor-pointer'
-                        }`}
-                      >
-                        <Save className="w-4 h-4" />
-                        <span>Save Current Active Period ({monthLabel})</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : historyLayout === 'grid' ? (
-              /* Grid Layout */
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                {filteredHistoryList.map((item) => {
-                  const isActive = item.id === selectedArchivedKey;
-                  return (
-                    <div
-                      key={item.id}
-                      onClick={() => {
-                        manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
-                        setSelectedArchivedKey(item.id);
-                        setMonthLabel(item.monthLabel);
-                        setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
-                        if (item.efyLabel) setEfyLabel(item.efyLabel);
-                        const itemPrevTodates = item.isLocked
-                          ? null
-                          : resolvePreviousMonthTodate(historyList, item.monthLabel, item.efyLabel, {
-                              excludeId: item.id,
-                              maxLengthKm: totalLength,
-                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                            });
-                        setActivePlan({
-                          contractor: {
-                            month: item.contractorMonth,
-                            quarter: item.contractorQuarter || 0,
-                            efy: item.contractorEfy,
-                            todate: itemPrevTodates && itemPrevTodates.contractor !== null
-                              ? clampTodate(itemPrevTodates.contractor + item.contractorMonth)
-                              : clampTodate(item.contractorTodate || 0)
-                          },
-                          era: {
-                            month: item.eraMonth,
-                            quarter: item.eraQuarter || 0,
-                            efy: item.eraEfy,
-                            todate: itemPrevTodates && itemPrevTodates.era !== null
-                              ? clampTodate(itemPrevTodates.era + item.eraMonth)
-                              : clampTodate(item.eraTodate || 0)
-                          },
-                          actual: {
-                            month: item.actualMonth,
-                            quarter: item.actualQuarter || 0,
-                            efy: item.actualEfy,
-                            todate: itemPrevTodates && itemPrevTodates.actual !== null
-                              ? clampTodate(itemPrevTodates.actual + item.actualMonth)
-                              : clampTodate(item.actualTodate || 0)
-                          }
-                        });
-                      }}
-                      className={`p-4 rounded-xl border transition cursor-pointer relative flex flex-col justify-between ${
-                        isActive
-                          ? 'border-blue-600 bg-blue-50/30 dark:bg-blue-950/20 shadow-xs'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-sm font-black text-slate-900 dark:text-white">
-                              {item.monthLabel}
-                            </span>
-                            {item.isLocked ? (
-                              <span 
-                                className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 text-[9px] font-black uppercase tracking-wide flex items-center gap-1 border border-rose-200 dark:border-rose-900/50"
-                                title={item.approvedBy ? `Validated & Locked by ${item.approvedBy} on ${item.approvedAt ? new Date(item.approvedAt).toLocaleDateString() : 'record'}` : 'Validated & Locked by Directorate Admin'}
-                              >
-                                <Lock className="w-2.5 h-2.5 text-rose-600" />
-                                <span>Locked</span>
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800/80">
-                                Open
-                              </span>
-                            )}
-                          </div>
-                          {isActive && (
-                            <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[9px] font-black uppercase tracking-wider shrink-0">
-                              Active View
-                            </span>
-                          )}
-                        </div>
-                        <div className={`text-[10px] mt-0.5 truncate ${item.isLocked ? 'text-slate-700 dark:text-slate-200 font-bold' : 'text-slate-400 font-medium'}`}>
-                          {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)} | {item.efyLabel}
-                        </div>
-
-                        <div className="mt-3 space-y-1 text-[11px]">
-                          <div className={`flex justify-between ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-600 dark:text-slate-400'}`}>
-                            <span>Contractor:</span>
-                            <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
-                              {item.contractorMonth.toFixed(2)} Km (Tot: {(item.contractorTodate || 0).toFixed(1)})
-                            </span>
-                          </div>
-                          <div className={`flex justify-between ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-600 dark:text-slate-400'}`}>
-                            <span>ERA:</span>
-                            <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>
-                              {item.eraMonth.toFixed(2)} Km (Tot: {(item.eraTodate || 0).toFixed(1)})
-                            </span>
-                          </div>
-                          <div className={`flex justify-between ${item.isLocked ? 'text-indigo-800 dark:text-indigo-200 font-black' : 'text-indigo-600 dark:text-indigo-400 font-bold'}`}>
-                            <span>Actual:</span>
-                            <span className="font-black">
-                              {item.actualMonth.toFixed(2)} Km (Tot: {(item.actualTodate || 0).toFixed(1)})
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
-                        <span className={`text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md ${item.isLocked ? 'font-black' : 'font-bold'}`}>
-                          {item.physicalProgress !== undefined ? `${item.physicalProgress.toFixed(2)}%` : toPct(item.actualTodate || 0)}
-                        </span>
-
-                        <div className="flex items-center gap-1.5">
-                          {/* Lock / Unlock (Revert) Action Button */}
-                          {item.isLocked ? (
-                            isMasterAdmin ? (
-                              <button
-                                type="button"
-                                onClick={(e) => handleToggleLockAndApproveRecord(item, e)}
-                                className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800 transition cursor-pointer"
-                                title="Master Admin: Revert and unlock this monthly record"
-                              >
-                                <Unlock className="w-3.5 h-3.5" />
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  alert(`Unauthorized: Monthly record for "${item.monthLabel}" has been validated and locked by Directorate Admin. Only Master Admin is authorized to revert changes.`);
-                                }}
-                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-not-allowed opacity-100 font-bold"
-                                title="Validated & Locked by Directorate Admin. Only Master Admin can revert changes."
-                              >
-                                <Lock className="w-3.5 h-3.5" />
-                              </button>
-                            )
-                          ) : (
-                            isDirectorateAdmin && (
-                              <button
-                                type="button"
-                                onClick={(e) => handleToggleLockAndApproveRecord(item, e)}
-                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-emerald-950/40 text-slate-600 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 transition cursor-pointer"
-                                title="Directorate Admin: Approve and lock this monthly record against edits & deletion"
-                              >
-                                <Lock className="w-3.5 h-3.5" />
-                              </button>
-                            )
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={(e) => handleOpenEditModal(item, e)}
-                            disabled={item.isLocked}
-                            className={`p-1.5 rounded-lg transition ${
-                              item.isLocked
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-                                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer'
-                            }`}
-                            title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Edit archived record'}
-                          >
-                            <Edit className="w-3.5 h-3.5" />
-                          </button>
-
-                          {canDeleteHistory && (
-                            <button
-                              type="button"
-                              onClick={(e) => handleDeleteSnapshot(item.id, e)}
-                              disabled={item.isLocked}
-                              className={`p-1.5 rounded-lg transition ${
-                                item.isLocked
-                                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-                                  : 'bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 cursor-pointer'
-                              }`}
-                              title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Delete snapshot (Directorate admin, Master admin, and CPM admin only)'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+        {/* History Body */}
+        {filteredHistoryList.length === 0 ? (
+          <div className="px-6 py-12 text-center space-y-3">
+            <History className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+            {historySearchQuery ? (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  No milestones match "{historySearchQuery}"
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setHistorySearchQuery('')}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Clear search
+                </button>
               </div>
             ) : (
-              /* Compact List Layout */
-              <div className="space-y-2">
-                {filteredHistoryList.map((item) => {
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    No monthly snapshots recorded yet
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                    Save the active month or add earlier historical milestones to track progress over time.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenAddPreviousModal}
+                    className="px-3.5 py-2 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>Add previous milestone</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isActiveMonthLocked}
+                    onClick={handleSaveActiveToSnapshot}
+                    className="px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save {monthLabel}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : historyLayout === 'list' ? (
+          <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/90 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="py-2.5 px-6 font-medium">Period</th>
+                  <th className="py-2.5 px-3 font-medium text-right">Contractor (Km)</th>
+                  <th className="py-2.5 px-3 font-medium text-right">ERA (Km)</th>
+                  <th className="py-2.5 px-3 font-medium text-right">Actual (Km)</th>
+                  <th className="py-2.5 px-3 font-medium text-right">Progress</th>
+                  <th className="py-2.5 px-3 font-medium">Status</th>
+                  <th className="py-2.5 px-6 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
+                {filteredHistoryList.map(item => {
                   const isActive = item.id === selectedArchivedKey;
+                  const pctText =
+                    item.physicalProgress !== undefined
+                      ? `${item.physicalProgress.toFixed(2)}%`
+                      : toPct(item.actualTodate || 0);
                   return (
-                    <div
+                    <tr
                       key={item.id}
-                      onClick={() => {
-                        manualTodateOverrideRef.current = { contractor: false, era: false, actual: false };
-                        setSelectedArchivedKey(item.id);
-                        setMonthLabel(item.monthLabel);
-                        setQuarterLabel(canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel));
-                        if (item.efyLabel) setEfyLabel(item.efyLabel);
-                        const itemPrevTodates = item.isLocked
-                          ? null
-                          : resolvePreviousMonthTodate(historyList, item.monthLabel, item.efyLabel, {
-                              excludeId: item.id,
-                              maxLengthKm: totalLength,
-                              efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                            });
-                        setActivePlan({
-                          contractor: {
-                            month: item.contractorMonth,
-                            quarter: item.contractorQuarter || 0,
-                            efy: item.contractorEfy,
-                            todate: itemPrevTodates && itemPrevTodates.contractor !== null
-                              ? clampTodate(itemPrevTodates.contractor + item.contractorMonth)
-                              : clampTodate(item.contractorTodate || 0)
-                          },
-                          era: {
-                            month: item.eraMonth,
-                            quarter: item.eraQuarter || 0,
-                            efy: item.eraEfy,
-                            todate: itemPrevTodates && itemPrevTodates.era !== null
-                              ? clampTodate(itemPrevTodates.era + item.eraMonth)
-                              : clampTodate(item.eraTodate || 0)
-                          },
-                          actual: {
-                            month: item.actualMonth,
-                            quarter: item.actualQuarter || 0,
-                            efy: item.actualEfy,
-                            todate: itemPrevTodates && itemPrevTodates.actual !== null
-                              ? clampTodate(itemPrevTodates.actual + item.actualMonth)
-                              : clampTodate(item.actualTodate || 0)
-                          }
-                        });
-                      }}
-                      className={`p-3 rounded-xl border transition cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                      onClick={() => handleSelectHistoryItem(item)}
+                      className={`transition-colors cursor-pointer ${
                         isActive
-                          ? 'border-blue-600 bg-blue-50/40 dark:bg-blue-950/30 shadow-xs'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 hover:border-slate-300 dark:hover:border-slate-700'
+                          ? 'bg-blue-50/60 dark:bg-blue-950/25'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="min-w-28">
-                          <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                            <span>{item.monthLabel}</span>
-                            {item.isLocked ? (
-                              <span 
-                                className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 text-[9px] font-black uppercase flex items-center gap-0.5 border border-rose-200 dark:border-rose-900/50"
-                                title="Validated & Locked by Directorate Admin"
-                              >
-                                <Lock className="w-2.5 h-2.5 text-rose-600" />
-                                <span>Locked</span>
-                              </span>
-                            ) : (
-                              <span className="px-1 py-0.2 rounded text-[9px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800/80">
-                                Open
-                              </span>
-                            )}
-                            {isActive && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-                            )}
-                          </div>
-                          <div className={`text-[10px] ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-400 font-medium'}`}>
-                            {item.efyLabel}
-                          </div>
+                      <td className="py-3 px-6">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {item.monthLabel}
+                          {isActive && (
+                            <span className="ml-2 text-[11px] font-normal text-blue-600 dark:text-blue-400">
+                              Viewing
+                            </span>
+                          )}
                         </div>
-
-                        <div className={`hidden sm:block text-[11px] max-w-52 truncate ${item.isLocked ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-500'}`}>
-                          {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)}
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)} · {item.efyLabel}
                         </div>
-                      </div>
-
-                      {/* Numbers Strip */}
-                      <div className={`flex items-center gap-4 text-xs ${item.isLocked ? 'font-bold' : 'font-medium'}`}>
-                        <div>
-                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-slate-700 dark:text-slate-200 font-black' : 'text-slate-400 font-bold'}`}>Contractor</span>
-                          <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>{item.contractorMonth.toFixed(2)} Km</span>
-                        </div>
-                        <div>
-                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-slate-700 dark:text-slate-200 font-black' : 'text-slate-400 font-bold'}`}>ERA</span>
-                          <span className={item.isLocked ? 'font-black text-slate-950 dark:text-white' : 'font-bold text-slate-800 dark:text-slate-200'}>{item.eraMonth.toFixed(2)} Km</span>
-                        </div>
-                        <div>
-                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-indigo-700 dark:text-indigo-300 font-black' : 'text-indigo-500 font-bold'}`}>Actual</span>
-                          <span className="font-black text-indigo-800 dark:text-indigo-200">{item.actualMonth.toFixed(2)} Km</span>
-                        </div>
-                        <div>
-                          <span className={`text-[9px] uppercase block ${item.isLocked ? 'text-emerald-700 dark:text-emerald-300 font-black' : 'text-emerald-500 font-bold'}`}>Progress</span>
-                          <span className="font-black text-emerald-700 dark:text-emerald-300">
-                            {item.physicalProgress !== undefined ? `${item.physicalProgress.toFixed(2)}%` : toPct(item.actualTodate || 0)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Actions */}
-                      <div className="flex items-center gap-1.5 shrink-0 self-end md:self-auto">
-                        {/* Lock / Revert Action */}
-                        {item.isLocked ? (
-                          isMasterAdmin ? (
-                            <button
-                              type="button"
-                              onClick={(e) => handleToggleLockAndApproveRecord(item, e)}
-                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800 transition cursor-pointer"
-                              title="Master Admin: Revert and unlock this monthly record"
-                            >
-                              <Unlock className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                alert(`Unauthorized: Monthly record for "${item.monthLabel}" has been validated and locked by Directorate Admin. Only Master Admin is authorized to revert changes.`);
-                              }}
-                              className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-not-allowed opacity-100 font-bold"
-                              title="Validated & Locked by Directorate Admin. Only Master Admin can revert changes."
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                            </button>
-                          )
-                        ) : (
-                          isDirectorateAdmin && (
-                            <button
-                              type="button"
-                              onClick={(e) => handleToggleLockAndApproveRecord(item, e)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-emerald-950/40 text-slate-600 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 transition cursor-pointer"
-                              title="Directorate Admin: Approve and lock this monthly record against edits & deletion"
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                            </button>
-                          )
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={(e) => handleOpenEditModal(item, e)}
-                          disabled={item.isLocked}
-                          className={`p-1.5 rounded-lg transition ${
+                      </td>
+                      <td className="py-3 px-3 text-right text-slate-700 dark:text-slate-300">
+                        <div>{item.contractorMonth.toFixed(2)}</div>
+                        <div className="text-[11px] text-slate-400">Tot {(item.contractorTodate || 0).toFixed(1)}</div>
+                      </td>
+                      <td className="py-3 px-3 text-right text-slate-700 dark:text-slate-300">
+                        <div>{item.eraMonth.toFixed(2)}</div>
+                        <div className="text-[11px] text-slate-400">Tot {(item.eraTodate || 0).toFixed(1)}</div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-medium text-slate-900 dark:text-slate-100">
+                        <div>{item.actualMonth.toFixed(2)}</div>
+                        <div className="text-[11px] font-normal text-slate-400">Tot {(item.actualTodate || 0).toFixed(1)}</div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-semibold text-emerald-700 dark:text-emerald-400">
+                        {pctText}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span
+                          className={`text-xs font-medium ${
                             item.isLocked
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-                              : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-500 dark:text-slate-400'
                           }`}
-                          title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Edit archived record'}
                         >
-                          <Edit className="w-3.5 h-3.5" />
-                        </button>
-
-                        {canDeleteHistory && (
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteSnapshot(item.id, e)}
-                            disabled={item.isLocked}
-                            className={`p-1.5 rounded-lg transition ${
-                              item.isLocked
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-                                : 'bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 cursor-pointer'
-                            }`}
-                            title={item.isLocked ? 'Locked by Directorate Admin (Master Admin must unlock first)' : 'Delete snapshot (Directorate admin, Master admin, and CPM admin only)'}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                          {item.isLocked ? 'Locked' : 'Open'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-6 text-right">
+                        <div className="inline-flex justify-end">{renderHistoryActions(item)}</div>
+                      </td>
+                    </tr>
                   );
                 })}
-              </div>
-            )}
-
-            {/* Vertical Scrolling Indicator */}
-            {isVerticalScroll && filteredHistoryList.length > 3 && (
-              <div className="pt-2 text-center text-[10px] font-bold text-slate-400 flex items-center justify-center gap-1.5">
-                <ChevronsUpDown className="w-3 h-3 text-blue-500 animate-bounce" />
-                <span>Showing all {filteredHistoryList.length} milestones • Scroll vertically to explore complete archive</span>
-              </div>
-            )}
+              </tbody>
+            </table>
           </div>
-        </section>
-      </div>
-
-
-      {/* 4. MODAL: ADD PREVIOUS / EDIT ARCHIVED MILESTONE RECORD */}
-      {isModalOpen && editingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in overflow-y-auto">
-          <div className="bg-white dark:bg-slate-850 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-3xl w-full p-6 space-y-5 animate-in zoom-in-95 my-6">
-            {/* Modal Header */}
-            <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
-              <div className="flex items-start gap-3">
-                <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                  modalMode === 'add_previous' 
-                    ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' 
-                    : 'bg-emerald-600 text-white shadow-md shadow-emerald-500/20'
-                }`}>
-                  {modalMode === 'add_previous' ? <History className="w-5 h-5" /> : <Edit className="w-5 h-5" />}
-                </div>
-                <div>
-                  <div className={`text-[10px] font-black uppercase tracking-wider ${
-                    modalMode === 'add_previous' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'
-                  }`}>
-                    {modalMode === 'add_previous' ? 'Previous Milestone Data Entry' : 'Archived Milestone Record'}
-                  </div>
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white mt-0.5">
-                    {modalMode === 'add_previous' ? 'Add Previous Milestone (Historical Data)' : `Edit Snapshot: ${editingItem.monthLabel}`}
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {modalMode === 'add_previous' 
-                      ? `Add earlier historical progress data lower than the current project progress (${activePlan.actual.todate.toFixed(2)} Km / ${toPct(activePlan.actual.todate)}).`
-                      : 'Update recorded values for this snapshot period. All plans and actuals can be adjusted for this month.'}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Locked Milestone Notification Banner */}
-            {editingItem.isLocked && (
-              <div className="p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-xl shrink-0 bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100">
-                    <Lock className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-black uppercase tracking-wider flex items-center gap-2 flex-wrap">
-                      <span>Monthly Record Approved &amp; Locked</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-black">
-                        Directorate Admin Lock
+        ) : (
+          <div className="p-6 max-h-[520px] overflow-y-auto grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredHistoryList.map(item => {
+              const isActive = item.id === selectedArchivedKey;
+              const pctText =
+                item.physicalProgress !== undefined
+                  ? `${item.physicalProgress.toFixed(2)}%`
+                  : toPct(item.actualTodate || 0);
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => handleSelectHistoryItem(item)}
+                  className={`p-4 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-4 ${
+                    isActive
+                      ? 'border-blue-500 bg-blue-50/35 dark:bg-blue-950/20'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {item.monthLabel}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {item.efyLabel} · {item.isLocked ? 'Locked' : 'Open'}
+                          {isActive ? ' · Viewing' : ''}
+                        </div>
+                      </div>
+                      <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                        {pctText}
                       </span>
                     </div>
-                    <div className="text-[11px] font-bold text-rose-950 dark:text-rose-100 opacity-100 mt-0.5">
-                      {isMasterAdmin 
-                        ? 'This record is locked (Read-Only). Click Unlock Record to reopen this month for editing.' 
-                        : 'This milestone record has been approved and locked by Directorate Admin. Master Admin must unlock it before edits are permitted.'}
-                      {editingItem.approvedAt && (
-                        <span className="ml-1 font-black text-rose-900 dark:text-rose-200 opacity-100">
-                          (Locked on {new Date(editingItem.approvedAt).toLocaleDateString()}{editingItem.approvedBy ? ` by ${editingItem.approvedBy}` : ''})
+
+                    <div className="space-y-1.5 text-xs tabular-nums">
+                      <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                        <span>Contractor</span>
+                        <span className="text-slate-900 dark:text-slate-100 font-medium">
+                          {item.contractorMonth.toFixed(2)} Km (Tot {(item.contractorTodate || 0).toFixed(1)})
                         </span>
-                      )}
+                      </div>
+                      <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                        <span>ERA plan</span>
+                        <span className="text-slate-900 dark:text-slate-100 font-medium">
+                          {item.eraMonth.toFixed(2)} Km (Tot {(item.eraTodate || 0).toFixed(1)})
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                        <span>Actual</span>
+                        <span className="text-blue-700 dark:text-blue-400 font-semibold">
+                          {item.actualMonth.toFixed(2)} Km (Tot {(item.actualTodate || 0).toFixed(1)})
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {isMasterAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!window.confirm(`Unlock monthly record for "${editingItem.monthLabel}"?`)) return;
-                      const nowIso = new Date().toISOString();
-                      const actorName = currentUser?.fullName || currentUser?.username || 'Master Admin';
-                      const unlockedDraft: ProgressPlanHistoryItem = {
-                        ...editingItem,
-                        isLocked: false,
-                        approvedByDirectorate: false,
-                        approvedAt: undefined,
-                        approvedBy: undefined,
-                        lockedAt: undefined,
-                        lockedBy: undefined,
-                        unlockedAt: nowIso,
-                        unlockedBy: actorName
-                      };
-                      const existing = project.progressPlanHistory && project.progressPlanHistory.length > 0 ? project.progressPlanHistory : historyList;
-                      const updatedHistory = existing.map(h => h.id === editingItem.id ? unlockedDraft : h);
-                      const sortedHistory = sortProgressPlanHistoryDescending(updatedHistory);
-                      try {
-                        localStorage.setItem(`era_hist_backup_${project.id}`, JSON.stringify(sortedHistory));
-                      } catch {}
-                      onUpdateProject({ progressPlanHistory: sortedHistory }, `Unlocked monthly status report for ${editingItem.monthLabel} (${actorName})`);
-                      setEditingItem(unlockedDraft);
-                      setSaveSuccessMsg(`Monthly record for "${editingItem.monthLabel}" unlocked by Master Admin.`);
-                      setTimeout(() => setSaveSuccessMsg(null), 3000);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black uppercase tracking-wide flex items-center gap-1.5 shrink-0 transition cursor-pointer shadow-xs"
-                    title="Master Admin: Unlock this record to enable editing"
-                  >
-                    <Unlock className="w-3.5 h-3.5" />
-                    <span>Unlock Record</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Current Project Progress Benchmark Banner */}
-            <div className="p-3.5 bg-gradient-to-r from-blue-50/90 to-indigo-50/90 dark:from-blue-950/40 dark:to-indigo-950/40 rounded-2xl border border-blue-200 dark:border-blue-900/50 space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-blue-900 dark:text-blue-200">
-                  <Activity className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                  <span>Current Project Active Progress Benchmark:</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 bg-blue-600 text-white rounded-md text-[10px] font-black uppercase">
-                    Active: {monthLabel}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={editingItem.isLocked}
-                    onClick={() => {
-                      const decrActual = Math.max(0, Number((activePlan.actual.todate - 1.0).toFixed(2)));
-                      const decrContr = Math.max(0, Number((activePlan.contractor.todate - 1.5).toFixed(2)));
-                      const decrEra = Math.max(0, Number((activePlan.era.todate - 1.2).toFixed(2)));
-                      setEditingItem({
-                        ...editingItem,
-                        actualTodate: decrActual,
-                        contractorTodate: decrContr,
-                        eraTodate: decrEra,
-                        physicalProgress: Number(((decrActual / totalLength) * 100).toFixed(2))
-                      });
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-[10px] font-black uppercase tracking-wide transition cursor-pointer flex items-center gap-1 shadow-xs"
-                    title="Set safe previous values lower by 1.0 Km"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Auto-Lower (-1.0 Km)</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5 text-xs">
-                <div className="bg-white/80 dark:bg-slate-900/80 p-2.5 rounded-xl border border-blue-100 dark:border-blue-900/40">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Actual Completed (Current)</div>
-                  <div className="text-sm font-black text-indigo-700 dark:text-indigo-300">
-                    {activePlan.actual.todate.toFixed(2)} Km
-                  </div>
-                  <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                    {toPct(activePlan.actual.todate)} Physical
-                  </div>
-                </div>
-
-                <div className="bg-white/80 dark:bg-slate-900/80 p-2.5 rounded-xl border border-red-200 dark:border-red-900/40">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Contractor Plan (Current)</div>
-                  <div className="text-sm font-black text-red-600 dark:text-red-400">
-                    {activePlan.contractor.todate.toFixed(2)} Km
-                  </div>
-                  <div className="text-[10px] font-bold text-slate-500">
-                    {toPct(activePlan.contractor.todate)}
-                  </div>
-                </div>
-
-                <div className="bg-white/80 dark:bg-slate-900/80 p-2.5 rounded-xl border border-blue-100 dark:border-blue-900/40">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">ERA Milestone (Current)</div>
-                  <div className="text-sm font-black text-emerald-700 dark:text-emerald-300">
-                    {activePlan.era.todate.toFixed(2)} Km
-                  </div>
-                  <div className="text-[10px] font-bold text-slate-500">
-                    {toPct(activePlan.era.todate)}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Period Labels Inputs */}
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className={`block text-[10px] uppercase mb-1 ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-400'}`}>Month Label</label>
-                  <CalendarMonthPickerField
-                    value={editingItem.monthLabel}
-                    efyHint={editingItem.efyLabel}
-                    disabled={editingItem.isLocked}
-                    placeholder="e.g. Aug '24"
-                    inputClassName={`w-full px-3 py-1.5 rounded-xl border text-xs ${
-                      editingItem.isLocked
-                        ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white'
-                    }`}
-                    onTextChange={(nextMonth) => {
-                      const resolved = resolvePeriodOnMonthInput(nextMonth, editingItem.efyLabel);
-                      const nextEfy = resolved ? resolved.efyLabel : editingItem.efyLabel;
-                      const nextPrev = parseProgressPlanMonthRank(nextMonth, nextEfy) > 0
-                        ? resolvePreviousMonthTodate(historyList, nextMonth, nextEfy, {
-                            excludeId: editingItem.id,
-                            maxLengthKm: totalLength,
-                            efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                          })
-                        : null;
-                      const cTodate = nextPrev && nextPrev.contractor !== null
-                        ? clampTodate(nextPrev.contractor + (editingItem.contractorMonth || 0))
-                        : editingItem.contractorTodate;
-                      const eTodate = nextPrev && nextPrev.era !== null
-                        ? clampTodate(nextPrev.era + (editingItem.eraMonth || 0))
-                        : editingItem.eraTodate;
-                      const aTodate = nextPrev && nextPrev.actual !== null
-                        ? clampTodate(nextPrev.actual + (editingItem.actualMonth || 0))
-                        : editingItem.actualTodate;
-                      setEditingItem({
-                        ...editingItem,
-                        monthLabel: nextMonth,
-                        ...(resolved ? { quarterLabel: resolved.quarterLabel, efyLabel: resolved.efyLabel } : {}),
-                        contractorTodate: cTodate,
-                        eraTodate: eTodate,
-                        actualTodate: aTodate,
-                        ...(aTodate !== undefined && totalLength > 0
-                          ? { physicalProgress: Number(((aTodate / totalLength) * 100).toFixed(2)) }
-                          : {})
-                      });
-                    }}
-                    onPickCalendarMonth={({ monthLabel: pickedMonth, quarterLabel: pickedQuarter, efyLabel: pickedEfy }) => {
-                      const nextPrev = resolvePreviousMonthTodate(historyList, pickedMonth, pickedEfy, {
-                        excludeId: editingItem.id,
-                        maxLengthKm: totalLength,
-                        efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                      });
-                      const cTodate = nextPrev.contractor !== null
-                        ? clampTodate(nextPrev.contractor + (editingItem.contractorMonth || 0))
-                        : editingItem.contractorTodate;
-                      const eTodate = nextPrev.era !== null
-                        ? clampTodate(nextPrev.era + (editingItem.eraMonth || 0))
-                        : editingItem.eraTodate;
-                      const aTodate = nextPrev.actual !== null
-                        ? clampTodate(nextPrev.actual + (editingItem.actualMonth || 0))
-                        : editingItem.actualTodate;
-                      setEditingItem({
-                        ...editingItem,
-                        monthLabel: pickedMonth,
-                        quarterLabel: pickedQuarter,
-                        efyLabel: pickedEfy,
-                        contractorTodate: cTodate,
-                        eraTodate: eTodate,
-                        actualTodate: aTodate,
-                        ...(aTodate !== undefined && totalLength > 0
-                          ? { physicalProgress: Number(((aTodate / totalLength) * 100).toFixed(2)) }
-                          : {})
-                      });
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className={`block text-[10px] uppercase mb-1 ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-400'}`}>Quarter Label</label>
-                  {(() => {
-                    const modalQuarterValue = canonicalizeMilestoneQuarter(
-                      editingItem.quarterLabel,
-                      editingItem.monthLabel,
-                      editingItem.efyLabel
-                    );
-                    const modalQuarterOptions = buildEfyQuarterOptions(
-                      editingItem.monthLabel,
-                      editingItem.efyLabel,
-                      modalQuarterValue
-                    );
-                    return (
-                      <select
-                        value={modalQuarterValue}
-                        disabled={editingItem.isLocked}
-                        onChange={(e) =>
-                          setEditingItem({
-                            ...editingItem,
-                            quarterLabel: canonicalizeMilestoneQuarter(e.target.value, undefined, editingItem.efyLabel)
-                          })
-                        }
-                        className={`w-full px-3 py-1.5 rounded-xl border text-xs ${
-                          editingItem.isLocked
-                            ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white cursor-pointer'
-                        }`}
-                      >
-                        {modalQuarterOptions.map(qOpt => (
-                          <option key={qOpt} value={qOpt}>{qOpt}</option>
-                        ))}
-                      </select>
-                    );
-                  })()}
-                </div>
-                <div>
-                  <label className={`block text-[10px] uppercase mb-1 ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-400'}`}>EFY Label</label>
-                  <input
-                    type="text"
-                    value={editingItem.efyLabel}
-                    disabled={editingItem.isLocked}
-                    onChange={(e) => {
-                      const nextEfy = e.target.value;
-                      const currentModalQ = canonicalizeMilestoneQuarter(
-                        editingItem.quarterLabel,
-                        editingItem.monthLabel,
-                        editingItem.efyLabel
-                      );
-                      const shiftedQuarter = resolveQuarterOnEfyInput(nextEfy, currentModalQ);
-                      const nextPrev = /\b(?:19|20)\d{2}\b/.test(nextEfy)
-                        ? resolvePreviousMonthTodate(historyList, editingItem.monthLabel, nextEfy, {
-                            excludeId: editingItem.id,
-                            maxLengthKm: totalLength,
-                            efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                          })
-                        : null;
-                      const cTodate = nextPrev && nextPrev.contractor !== null
-                        ? clampTodate(nextPrev.contractor + (editingItem.contractorMonth || 0))
-                        : editingItem.contractorTodate;
-                      const eTodate = nextPrev && nextPrev.era !== null
-                        ? clampTodate(nextPrev.era + (editingItem.eraMonth || 0))
-                        : editingItem.eraTodate;
-                      const aTodate = nextPrev && nextPrev.actual !== null
-                        ? clampTodate(nextPrev.actual + (editingItem.actualMonth || 0))
-                        : editingItem.actualTodate;
-                      setEditingItem({
-                        ...editingItem,
-                        efyLabel: nextEfy,
-                        ...(shiftedQuarter ? { quarterLabel: shiftedQuarter } : {}),
-                        contractorTodate: cTodate,
-                        eraTodate: eTodate,
-                        actualTodate: aTodate,
-                        ...(aTodate !== undefined && totalLength > 0
-                          ? { physicalProgress: Number(((aTodate / totalLength) * 100).toFixed(2)) }
-                          : {})
-                      });
-                    }}
-                    placeholder="e.g. EFY 2017"
-                    className={`w-full px-3 py-1.5 rounded-xl border text-xs ${
-                      editingItem.isLocked
-                        ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white'
-                    }`}
-                  />
-                </div>
-              </div>
-              {(() => {
-                const targetKey = getCanonicalProgressPlanMonthKey(editingItem.monthLabel, editingItem.efyLabel, editingItem.id);
-                const clash = historyList.find(
-                  h =>
-                    h.id !== editingItem.id &&
-                    getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
-                );
-                if (!clash) return null;
-                const clashQuarter = canonicalizeMilestoneQuarter(clash.quarterLabel, clash.monthLabel, clash.efyLabel);
-                return (
-                  <div
-                    className={`text-[11px] font-bold px-3 py-1.5 rounded-xl border flex items-center gap-2 ${
-                      clash.isLocked
-                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                        : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
-                    }`}
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {clash.isLocked
-                        ? `Locked record already exists for "${clash.monthLabel}" (${clashQuarter}). Only one record per month is allowed and it cannot be overwritten while locked.`
-                        : `Record for "${clash.monthLabel}" (${clashQuarter}) already exists — saving will update this single monthly record (no duplicate Quarter entry will be kept).`}
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400 truncate">
+                      {canonicalizeMilestoneQuarter(item.quarterLabel, item.monthLabel, item.efyLabel)}
                     </span>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Modal Matrix Table */}
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    <th className="p-3">Category</th>
-                    <th className="p-3 text-center">Month (Km)</th>
-                    <th className="p-3 text-center">Quarter (Km)</th>
-                    <th className="p-3 text-center">EFY (Km)</th>
-                    <th className="p-3 text-center bg-blue-50/50 dark:bg-blue-950/20">Cumulative To Date (Km)</th>
-                  </tr>
-                </thead>
-                <tbody className={`divide-y divide-slate-100 dark:divide-slate-800 ${editingItem.isLocked ? 'font-bold' : 'font-medium'}`}>
-                  {/* Contractor */}
-                  <tr>
-                    <td className="p-3 font-black text-slate-900 dark:text-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-red-500 shadow-xs"></span>
-                        <span>Contractor Plan</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.contractorMonth}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setEditingItem(prev => {
-                              if (!prev) return prev;
-                              const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
-                                excludeId: prev.id,
-                                maxLengthKm: totalLength,
-                                efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                              });
-                              const nextTodate = prevTodates.contractor !== null
-                                ? clampTodate(prevTodates.contractor + val)
-                                : clampTodate(Math.max(0, (prev.contractorTodate || 0) - (prev.contractorMonth || 0)) + val);
-                              return { ...prev, contractorMonth: val, contractorTodate: nextTodate };
-                            });
-                          }}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-slate-500">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.contractorQuarter || 0}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, contractorQuarter: parseFloat(e.target.value) || 0 })}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-slate-500">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.contractorEfy}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, contractorEfy: parseFloat(e.target.value) || 0 })}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-slate-500">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          max={totalLength}
-                          value={editingItem.contractorTodate || 0}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, contractorTodate: clampTodate(parseFloat(e.target.value) || 0) })}
-                          className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-blue-100 dark:bg-blue-900/60 border-blue-400 dark:border-blue-600 font-black text-blue-950 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-white dark:bg-slate-800 border-blue-300 dark:border-blue-700 font-bold text-blue-900 dark:text-blue-100'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300">Km</span>
-                      </div>
-                      <div className="text-[9px] mt-1 font-bold">
-                        {editingItem.contractorTodate !== undefined && editingItem.contractorTodate <= activePlan.contractor.todate ? (
-                          <span className="text-emerald-600 dark:text-emerald-400">✓ {(activePlan.contractor.todate - editingItem.contractorTodate).toFixed(2)} Km lower</span>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400">▲ Higher than active</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-
-                  {/* ERA */}
-                  <tr>
-                    <td className="p-3 font-black text-slate-900 dark:text-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                        <span>ERA Milestone</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.eraMonth}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setEditingItem(prev => {
-                              if (!prev) return prev;
-                              const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
-                                excludeId: prev.id,
-                                maxLengthKm: totalLength,
-                                efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                              });
-                              const nextTodate = prevTodates.era !== null
-                                ? clampTodate(prevTodates.era + val)
-                                : clampTodate(Math.max(0, (prev.eraTodate || 0) - (prev.eraMonth || 0)) + val);
-                              return { ...prev, eraMonth: val, eraTodate: nextTodate };
-                            });
-                          }}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-slate-500">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.eraQuarter || 0}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, eraQuarter: parseFloat(e.target.value) || 0 })}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-slate-500">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.eraEfy}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, eraEfy: parseFloat(e.target.value) || 0 })}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-slate-100 dark:bg-slate-900 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 font-bold'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-slate-500">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center bg-blue-50/30 dark:bg-blue-950/10">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          max={totalLength}
-                          value={editingItem.eraTodate || 0}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, eraTodate: clampTodate(parseFloat(e.target.value) || 0) })}
-                          className={`w-20 text-center px-2 py-1 border rounded-lg text-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-emerald-100 dark:bg-emerald-900/60 border-emerald-400 dark:border-emerald-600 font-black text-emerald-950 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-white dark:bg-slate-800 border-emerald-300 dark:border-emerald-700 font-bold text-emerald-900 dark:text-emerald-100'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">Km</span>
-                      </div>
-                      <div className="text-[9px] mt-1 font-bold">
-                        {editingItem.eraTodate !== undefined && editingItem.eraTodate <= activePlan.era.todate ? (
-                          <span className="text-emerald-600 dark:text-emerald-400">✓ {(activePlan.era.todate - editingItem.eraTodate).toFixed(2)} Km lower</span>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400">▲ Higher than active</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-
-                  {/* Actual Completed */}
-                  <tr className="bg-indigo-50/40 dark:bg-indigo-950/20">
-                    <td className="p-3 font-black text-indigo-800 dark:text-indigo-200">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-indigo-600"></span>
-                        <span>Actual Completed (Km)</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.actualMonth}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setEditingItem(prev => {
-                              if (!prev) return prev;
-                              const prevTodates = resolvePreviousMonthTodate(historyList, prev.monthLabel, prev.efyLabel, {
-                                excludeId: prev.id,
-                                maxLengthKm: totalLength,
-                                efyPlans: autoSyncEfy ? project.efyPlans : undefined
-                              });
-                              const nextTodate = prevTodates.actual !== null
-                                ? clampTodate(prevTodates.actual + val)
-                                : clampTodate(Math.max(0, (prev.actualTodate || 0) - (prev.actualMonth || 0)) + val);
-                              return {
-                                ...prev,
-                                actualMonth: val,
-                                actualTodate: nextTodate,
-                                physicalProgress: totalLength > 0 ? Number(((nextTodate / totalLength) * 100).toFixed(2)) : 0
-                              };
-                            });
-                          }}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.actualQuarter || 0}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, actualQuarter: parseFloat(e.target.value) || 0 })}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editingItem.actualEfy}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => setEditingItem({ ...editingItem, actualEfy: parseFloat(e.target.value) || 0 })}
-                          className={`w-18 text-center px-2 py-1 border rounded-lg text-xs font-black shadow-2xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-500 text-indigo-950 dark:text-white cursor-not-allowed opacity-100'
-                              : 'bg-white dark:bg-slate-800 border-indigo-400 text-indigo-700 dark:text-indigo-300'
-                          }`}
-                        />
-                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Km</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-center bg-indigo-100/40 dark:bg-indigo-900/30">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          max={totalLength}
-                          value={editingItem.actualTodate || 0}
-                          disabled={editingItem.isLocked}
-                          onChange={(e) => {
-                            const val = clampTodate(parseFloat(e.target.value) || 0);
-                            setEditingItem({ 
-                              ...editingItem, 
-                              actualTodate: val,
-                              physicalProgress: totalLength > 0 ? Number(((val / totalLength) * 100).toFixed(2)) : 0
-                            });
-                          }}
-                          className={`w-20 text-center px-2 py-1 rounded-lg text-xs font-black shadow-xs ${
-                            editingItem.isLocked
-                              ? 'locked-bold-field-accent bg-indigo-700 text-white border border-indigo-800 cursor-not-allowed opacity-100'
-                              : 'bg-indigo-600 text-white'
-                          }`}
-                        />
-                        <span className="text-[10px] font-black text-indigo-800 dark:text-indigo-200">Km</span>
-                      </div>
-                      <div className="text-[9px] mt-1 font-bold">
-                        {editingItem.actualTodate !== undefined && editingItem.actualTodate <= activePlan.actual.todate ? (
-                          <span className="text-emerald-700 dark:text-emerald-300">✓ {(activePlan.actual.todate - editingItem.actualTodate).toFixed(2)} Km lower than current</span>
-                        ) : (
-                          <span className="text-rose-600 dark:text-rose-400 font-black">⚠️ {(editingItem.actualTodate! - activePlan.actual.todate).toFixed(2)} Km above current</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            {/* Physical Progress indicator and Warning if higher */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between px-4 py-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-100 dark:border-slate-800">
-                <span className={`text-xs ${editingItem.isLocked ? 'font-black text-slate-800 dark:text-slate-100' : 'font-bold text-slate-500'}`}>Calculated Physical Progress for this Milestone:</span>
-                <span className="text-sm font-black text-emerald-600 dark:text-emerald-400">
-                  {totalLength > 0 && editingItem.actualTodate !== undefined
-                    ? `${((editingItem.actualTodate / totalLength) * 100).toFixed(2)}%`
-                    : `${editingItem.physicalProgress || 0}%`}
-                </span>
-              </div>
-
-              {editingItem.actualTodate !== undefined && editingItem.actualTodate > activePlan.actual.todate && (
-                <div className="p-3 bg-rose-50 dark:bg-rose-950/30 rounded-xl border border-rose-200 dark:border-rose-900/50 flex items-start gap-2 text-xs text-rose-800 dark:text-rose-300">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold">Note:</span> The entered cumulative actual ({editingItem.actualTodate.toFixed(2)} Km) is higher than the current project progress ({activePlan.actual.todate.toFixed(2)} Km). For previous historical milestones, values are typically lower.
+                    {renderHistoryActions(item)}
                   </div>
                 </div>
-              )}
-            </div>
-
-            {/* Modal Actions */}
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold uppercase bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              {(() => {
-                const targetKey = getCanonicalProgressPlanMonthKey(editingItem.monthLabel, editingItem.efyLabel, editingItem.id);
-                const lockedClash = historyList.some(
-                  h =>
-                    h.id !== editingItem.id &&
-                    h.isLocked &&
-                    getCanonicalProgressPlanMonthKey(h.monthLabel, h.efyLabel, h.id) === targetKey
-                );
-                const isBlocked = Boolean(editingItem.isLocked || lockedClash);
-                return (
-                  <button
-                    type="button"
-                    onClick={handleSaveModalUpdates}
-                    disabled={isBlocked}
-                    className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide shadow-xs transition flex items-center gap-1.5 ${
-                      isBlocked
-                        ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-100 border border-rose-300 dark:border-rose-700 cursor-not-allowed'
-                        : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white cursor-pointer'
-                    }`}
-                  >
-                    {isBlocked ? <Lock className="w-4 h-4 text-rose-700 dark:text-rose-300" /> : <Check className="w-4 h-4" />}
-                    <span>{isBlocked ? 'Locked Record (Master Admin Only)' : (modalMode === 'add_previous' ? 'Save Previous Milestone Record' : 'Save Updates')}</span>
-                  </button>
-                );
-              })()}
-            </div>
+              );
+            })}
           </div>
-        </div>
-      )}
+        )}
+      </section>
 
-      {/* 5. MODAL: PDF REPORTING WITH VERIFICATION & APPROVAL VIEWS */}
-      {isPdfModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white dark:bg-slate-850 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-2xl w-full p-6 space-y-6 animate-in zoom-in-95">
-            {/* Header */}
-            <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-red-500/20">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-[10px] font-black uppercase tracking-wider text-red-600 dark:text-red-400">
-                    Official Executive Milestone Report
-                  </div>
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                    Monthly Status Report PDF
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Generate standardized ERA audit document in landscape A4 with statutory verification and approval sign-off stamps.
-                  </p>
-                </div>
-              </div>
+      {/* Modals */}
+      <MilestoneEditModal
+        isOpen={isModalOpen}
+        modalMode={modalMode}
+        editingItem={editingItem}
+        setEditingItem={setEditingItem}
+        onClose={() => setIsModalOpen(false)}
+        onSave={handleSaveModalUpdates}
+        onUnlockFromModal={() => {
+          if (!editingItem) return;
+          setConfirmModal({
+            title: `Unlock ${editingItem.monthLabel}?`,
+            message: 'This record will become editable until Directorate Admin approves and locks it again.',
+            confirmLabel: 'Unlock record',
+            tone: 'warning',
+            onConfirm: () => applyLockToggle(editingItem, updated => setEditingItem(updated))
+          });
+        }}
+        activePlan={activePlan}
+        monthLabel={monthLabel}
+        totalLength={totalLength}
+        historyList={historyList}
+        project={project}
+        autoSyncEfy={autoSyncEfy}
+        isMasterAdmin={isMasterAdmin}
+        clampTodate={clampTodate}
+        toPct={toPct}
+        resolvePeriodOnMonthInput={resolvePeriodOnMonthInput}
+        resolveQuarterOnEfyInput={resolveQuarterOnEfyInput}
+        buildEfyQuarterOptions={buildEfyQuarterOptions}
+      />
 
-              <button
-                onClick={() => setIsPdfModalOpen(false)}
-                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <ProgressPdfModal
+        isOpen={isPdfModalOpen}
+        onClose={() => setIsPdfModalOpen(false)}
+        onGenerate={handleGeneratePdf}
+        isGenerating={isGeneratingPdf}
+        includeHistory={includeHistoryInPdf}
+        setIncludeHistory={setIncludeHistoryInPdf}
+        includeVerification={includeVerificationInPdf}
+        setIncludeVerification={setIncludeVerificationInPdf}
+        historyCount={historyList.length}
+        currentUser={currentUser}
+      />
 
-            {/* Document Configuration Options */}
-            <div className="space-y-3 bg-slate-50 dark:bg-slate-900/40 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
-              <div className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                Document Sections & Content Options:
-              </div>
-
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeHistoryInPdf}
-                  onChange={(e) => setIncludeHistoryInPdf(e.target.checked)}
-                  className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500"
-                />
-                <span className="font-bold text-slate-700 dark:text-slate-200">
-                  Include Elapsed Months & EFY Milestone Historical Audit Trail Table ({historyList.length} snapshots)
-                </span>
-              </label>
-
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeVerificationInPdf}
-                  onChange={(e) => setIncludeVerificationInPdf(e.target.checked)}
-                  className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="font-bold text-slate-700 dark:text-slate-200">
-                  Include Statutory Verification & Executive Approval Audit Stamps
-                </span>
-              </label>
-            </div>
-
-            {/* Verification & Approval Views Preview Box */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-black uppercase text-slate-500">
-                <span className="flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  Included Verification & Approval Views:
-                </span>
-                <span className="text-[10px] text-slate-400 font-bold">Standardized ERA 3-Tier Sign-Off</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
-                {/* 1. Prepared By */}
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
-                  <div className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
-                    1. Prepared & Registered
-                  </div>
-                  <div className="font-bold text-slate-850 dark:text-slate-100">
-                    {getCredentialSignatures(currentUser).printedBy}
-                  </div>
-                  <div className="text-[10px] text-slate-400">
-                    {currentUser?.username || 'Authorized User'}
-                  </div>
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[9px] text-slate-400 italic">
-                    Digital Audit Record • {new Date().toLocaleDateString()}
-                  </div>
-                </div>
-
-                {/* 2. Verified By Stamp */}
-                <div className="p-3 rounded-xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      2. Verified & Audited
-                    </span>
-                    <span className="px-1.5 py-0.5 bg-blue-600 text-white text-[8px] font-black rounded uppercase">
-                      ✓ Audit
-                    </span>
-                  </div>
-                  <div className="font-bold text-blue-900 dark:text-blue-200">
-                    {getCredentialSignatures(currentUser).verifiedBy}
-                  </div>
-                  <div className="pt-2 border-t border-blue-200 dark:border-blue-800 text-[9px] text-blue-600 dark:text-blue-400 italic">
-                    Verification Signature Line & Stamp
-                  </div>
-                </div>
-
-                {/* 3. Approved By Seal */}
-                <div className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider">
-                      3. Statutory Approval
-                    </span>
-                    <span className="px-1.5 py-0.5 bg-emerald-600 text-white text-[8px] font-black rounded uppercase">
-                      ★ Seal
-                    </span>
-                  </div>
-                  <div className="font-bold text-emerald-900 dark:text-emerald-200">
-                    {getCredentialSignatures(currentUser).approvedBy}
-                  </div>
-                  <div className="pt-2 border-t border-emerald-200 dark:border-emerald-800 text-[9px] text-emerald-600 dark:text-emerald-400 italic">
-                    Executive Seal & Statutory Stamp
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Actions */}
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsPdfModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold uppercase bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleGeneratePdf}
-                disabled={isGeneratingPdf}
-                className="px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-700 hover:to-rose-800 text-white shadow-xs transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                {isGeneratingPdf ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Generating Official PDF...</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-4 h-4" />
-                    <span>Download Official PDF Report</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ProgressConfirmModal state={confirmModal} onClose={() => setConfirmModal(null)} />
     </div>
   );
 };
