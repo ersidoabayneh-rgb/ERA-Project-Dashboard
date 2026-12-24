@@ -58,6 +58,7 @@ import {
 import { sortProgressPlanHistoryDescending } from './lib/monthlySync';
 import { buildProjectUpdatesFromEfyPlans } from './lib/efyPlanSync';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from './lib/monthlyEvaluationLocks';
+import { syncRowMetricsFromSections } from './lib/rowUtils';
 
 export function hasApprovalCredentials(user: User | null): boolean {
   if (!user) return false;
@@ -6792,7 +6793,7 @@ let isBatchSyncRunning = false;
                   onUpdateRowMetrics={(rowMetrics) => handleProjectUpdate({ rowMetrics }, 'ROW checkmark list updated')}
                   onUpdateRowCompensation={(rowCompensation) => handleProjectUpdate({ rowCompensation }, 'ROW compensation payments updated')}
                   onUpdateUtilityCompensation={(utilityCompensation) => handleProjectUpdate({ utilityCompensation }, 'Utilities relocation compensation updated')}
-                  onUpdateRowStatus={(rowStatus) => handleProjectUpdate({ rowStatus }, 'ROW status section table updated')}
+                  onUpdateRowStatus={(rowStatus) => handleProjectUpdate({ rowStatus, rowMetrics: syncRowMetricsFromSections(currentProject.rowMetrics || [], rowStatus) }, 'ROW status section table updated')}
                 />
               )}
 

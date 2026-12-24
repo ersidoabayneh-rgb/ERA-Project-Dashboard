@@ -17,10 +17,13 @@ import {
   Target,
   Clock,
   ArrowRight,
-  Scale
+  Scale,
+  Calendar
 } from 'lucide-react';
 import { Project, RowMetric, RowCompensationItem, UtilityCompensationItem, RowStatusItem, formatAccounting } from '../types';
 import { defaultZeroRowMetrics, defaultProjectTemplate } from '../data/defaultProject';
+import { parseLocalDate, toInputDateStr, formatShortDateStr } from '../lib/dateUtils';
+import { getEffectiveRowEvaluation, normalizeRowSectionStatus as sharedNormalizeRowSectionStatus } from '../lib/rowUtils';
 
 interface RowStatusViewProps {
   project: Project;
@@ -181,6 +184,20 @@ export default function RowStatusView({
           ...item,
           [field]: value
         };
+
+        // Auto-fill today's date when marking a section as Fully Handover if no date is set yet
+        if (field === 'status' && value === 'Fully Handover' && !item.handedOverDate) {
+          nextItem.handedOverDate = toInputDateStr(new Date());
+        }
+
+        // Automatically mark section as Fully Handover when a handover date is inserted
+        // (preserve Partially Handover if the user already chose partial handover)
+        if (field === 'handedOverDate' && value) {
+          const currentNorm = (item.status || '').trim();
+          if (currentNorm !== 'Partially Handover' && currentNorm !== 'Partially Cleared') {
+            nextItem.status = 'Fully Handover';
+          }
+        }
         
         // Auto-calculate length if 'from' or 'to' changes
         if (field === 'from' || field === 'to') {
@@ -250,7 +267,8 @@ export default function RowStatusView({
       from: lastFrom,
       to: lastTo,
       length: '1.00 Km',
-      status: 'Fully Handover',
+      contractorRequestDate: toInputDateStr(new Date()),
+      status: 'Not Handover',
       remark: ''
     };
     onUpdateRowStatus([...rowStatusItems, newRowStatus]);
@@ -323,13 +341,104 @@ export default function RowStatusView({
     return list;
   }, [metrics, compensations, utilityCompensations]);
 
-  // ROW Evaluation KPI Variables
-  const reqMetric = metrics.find(m => m.name === 'ROW Request By Contractor');
-  const clearedMetric = metrics.find(m => m.name === 'ROW Obstruction free Section');
-  const requestedKm = reqMetric ? (reqMetric.value || 0) : 0;
-  const clearedKm = clearedMetric ? (clearedMetric.value || 0) : 0;
-  const pendingKm = Math.max(0, requestedKm - clearedKm);
-  const clearanceRate = requestedKm > 0 ? (clearedKm / requestedKm) * 100 : 0;
+  // ROW Evaluation KPI Variables (linked directly from ROW requested & handed-over sections when logged)
+  const rowEval = useMemo(
+    () => getEffectiveRowEvaluation({ rowStatus: rowStatusItems, rowMetrics: metrics, lengthKm: project.lengthKm }),
+    [rowStatusItems, metrics, project.lengthKm]
+  );
+  const requestedKm = rowEval.requestedKm;
+  const clearedKm = rowEval.clearedKm;
+  const pendingKm = rowEval.pendingKm;
+  const clearanceRate = rowEval.clearanceRatePct;
+
+  // Evaluate 4-Month Priority Window & Handover Alerts for ROW Requested Sections
+  const normalizeRowSectionStatus = sharedNormalizeRowSectionStatus;
+
+  const evaluateRowSectionPriority = (item: RowStatusItem) => {
+    const normalizedStatus = normalizeRowSectionStatus(item.status);
+    const isHandedOver = normalizedStatus === 'Fully Handover';
+
+    const reqDate = parseLocalDate(item.contractorRequestDate);
+    const handedDate = parseLocalDate(item.handedOverDate);
+    const handedOverLabel = handedDate ? formatShortDateStr(handedDate) : '—';
+    const handedOverBeforeRequest = Boolean(reqDate && handedDate && handedDate.getTime() < reqDate.getTime());
+
+    if (!reqDate) {
+      return {
+        normalizedStatus,
+        isHandedOver,
+        hasRequestDate: false,
+        hasHandedOverDate: Boolean(handedDate),
+        handedOverLabel,
+        handedOverBeforeRequest: false,
+        handoverDurationDays: null as number | null,
+        handedOverLateDays: null as number | null,
+        deadlineDate: null as Date | null,
+        deadlineLabel: '—',
+        daysRemaining: null as number | null,
+        alertLevel: isHandedOver ? ('handed_over' as const) : ('no_date' as const),
+      };
+    }
+
+    // Add 4 calendar months safely (clamp end-of-month overflow)
+    const targetMonth = reqDate.getMonth() + 4;
+    const deadlineDate = new Date(reqDate.getFullYear(), targetMonth, 1);
+    const daysInTargetMonth = new Date(deadlineDate.getFullYear(), deadlineDate.getMonth() + 1, 0).getDate();
+    deadlineDate.setDate(Math.min(reqDate.getDate(), daysInTargetMonth));
+    deadlineDate.setHours(0, 0, 0, 0);
+
+    const reqStart = new Date(reqDate.getFullYear(), reqDate.getMonth(), reqDate.getDate());
+    reqStart.setHours(0, 0, 0, 0);
+
+    let handoverDurationDays: number | null = null;
+    let handedOverLateDays: number | null = null;
+    if (handedDate) {
+      const handedDay = new Date(handedDate.getFullYear(), handedDate.getMonth(), handedDate.getDate());
+      handedDay.setHours(0, 0, 0, 0);
+      handoverDurationDays = Math.round((handedDay.getTime() - reqStart.getTime()) / 86400000);
+      handedOverLateDays = Math.round((handedDay.getTime() - deadlineDate.getTime()) / 86400000);
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const daysRemaining = Math.round((deadlineDate.getTime() - today.getTime()) / 86400000);
+
+    let alertLevel: 'handed_over' | 'overdue' | 'due_soon' | 'active' | 'no_date' = 'active';
+    if (isHandedOver) {
+      alertLevel = 'handed_over';
+    } else if (daysRemaining <= 0) {
+      alertLevel = 'overdue';
+    } else if (daysRemaining <= 30) {
+      alertLevel = 'due_soon';
+    } else {
+      alertLevel = 'active';
+    }
+
+    return {
+      normalizedStatus,
+      isHandedOver,
+      hasRequestDate: true,
+      hasHandedOverDate: Boolean(handedDate),
+      handedOverLabel,
+      handedOverBeforeRequest,
+      handoverDurationDays,
+      handedOverLateDays,
+      deadlineDate,
+      deadlineLabel: formatShortDateStr(deadlineDate),
+      daysRemaining,
+      alertLevel,
+    };
+  };
+
+  const rowSectionEvaluations = useMemo(() => {
+    return rowStatusItems.map((item) => ({
+      item,
+      evalInfo: evaluateRowSectionPriority(item),
+    }));
+  }, [rowStatusItems]);
+
+  const overdueSections = rowSectionEvaluations.filter((e) => e.evalInfo.alertLevel === 'overdue');
+  const dueSoonSections = rowSectionEvaluations.filter((e) => e.evalInfo.alertLevel === 'due_soon');
 
   return (
     <div className="space-y-6">
@@ -386,7 +495,11 @@ export default function RowStatusView({
             <div className="space-y-0.5">
               <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">ROW Request By Contractor</span>
               <span className="text-base font-black text-indigo-600 dark:text-indigo-400 font-mono">{requestedKm.toFixed(2)} Km</span>
-              <span className="text-[10px] text-slate-400 block">Baseline Contractor Demand</span>
+              <span className="text-[10px] text-slate-400 block">
+                {rowEval.isLinkedToSections
+                  ? `Linked: ${rowEval.requestedCount} requested section${rowEval.requestedCount === 1 ? '' : 's'}`
+                  : 'Baseline Contractor Demand'}
+              </span>
             </div>
             <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/20 text-indigo-600 dark:text-indigo-400">
               <Target className="w-5 h-5" />
@@ -397,7 +510,11 @@ export default function RowStatusView({
             <div className="space-y-0.5">
               <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold uppercase tracking-wider block">ROW Obstruction free Section</span>
               <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">{clearedKm.toFixed(2)} Km</span>
-              <span className="text-[10px] text-slate-400 block">Corridor Site Handover</span>
+              <span className="text-[10px] text-slate-400 block">
+                {rowEval.isLinkedToSections
+                  ? `Linked: ${rowEval.handedOverCount} / ${rowEval.requestedCount} handed over`
+                  : 'Corridor Site Handover'}
+              </span>
             </div>
             <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400">
               <ShieldCheck className="w-5 h-5" />
@@ -454,7 +571,14 @@ export default function RowStatusView({
                     </td>
                   </tr>
                 ) : (
-                  metrics.map((m, idx) => (
+                  metrics.map((m, idx) => {
+                    const isReqRow = m.name === 'ROW Request By Contractor';
+                    const isClearedRow = m.name === 'ROW Obstruction free Section';
+                    const isAutoLinked = rowEval.isLinkedToSections && (isReqRow || isClearedRow);
+                    const displayedValue = isAutoLinked
+                      ? (isReqRow ? rowEval.requestedKm : rowEval.clearedKm)
+                      : m.value;
+                    return (
                     <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/10">
                       <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
                       <td className="p-3 font-semibold text-slate-750 dark:text-slate-350">
@@ -462,17 +586,18 @@ export default function RowStatusView({
                           <input
                             type="text"
                             value={m.name}
+                            disabled={isAutoLinked}
                             onChange={(e) => handleFieldChange(idx, 'name', e.target.value)}
-                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500"
+                            className={`w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-blue-500 ${isAutoLinked ? 'opacity-80 cursor-not-allowed' : ''}`}
                           />
-                          {m.name === 'ROW Request By Contractor' && (
+                          {isReqRow && (
                             <span className="shrink-0 px-2 py-0.5 rounded text-[10px] font-black uppercase font-mono bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                              Evaluation Demand
+                              {isAutoLinked ? 'Linked from Sections' : 'Evaluation Demand'}
                             </span>
                           )}
-                          {m.name === 'ROW Obstruction free Section' && (
+                          {isClearedRow && (
                             <span className="shrink-0 px-2 py-0.5 rounded text-[10px] font-black uppercase font-mono bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                              Evaluation Cleared
+                              {isAutoLinked ? 'Linked from Sections' : 'Evaluation Cleared'}
                             </span>
                           )}
                         </div>
@@ -482,20 +607,32 @@ export default function RowStatusView({
                           <input
                             type="number"
                             step="0.01"
-                            value={m.value}
+                            value={displayedValue}
+                            readOnly={isAutoLinked}
+                            disabled={isAutoLinked}
+                            title={isAutoLinked ? 'Auto-summed from the ROW Section Status Tracker below' : undefined}
                             onChange={(e) => handleFieldChange(idx, 'value', e.target.value)}
                             className={`w-28 bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-center font-mono font-extrabold text-xs focus:outline-none ${
-                              m.value < 0
+                              isAutoLinked
+                                ? isReqRow
+                                  ? 'border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 bg-indigo-50/50 dark:bg-indigo-950/30 cursor-not-allowed'
+                                  : 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30 cursor-not-allowed'
+                                : displayedValue < 0
                                 ? 'border-rose-500 text-rose-600 bg-rose-50/50 dark:bg-rose-950/40'
-                                : m.unit?.toLowerCase().includes('km') && m.value > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM
+                                : m.unit?.toLowerCase().includes('km') && displayedValue > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM
                                 ? 'border-amber-400 text-amber-700 bg-amber-50/40 dark:bg-amber-950/30'
                                 : 'border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 focus:border-blue-500'
                             }`}
                           />
-                          {m.value < 0 && (
+                          {isAutoLinked && (
+                            <span className="text-[9px] text-slate-400 font-medium block">
+                              Auto-summed ({isReqRow ? `${rowEval.requestedCount} req.` : `${rowEval.handedOverCount} handed over`})
+                            </span>
+                          )}
+                          {!isAutoLinked && displayedValue < 0 && (
                             <span className="text-[10px] text-rose-500 font-bold block">Must be positive</span>
                           )}
-                          {m.value >= 0 && m.unit?.toLowerCase().includes('km') && m.value > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM && (
+                          {!isAutoLinked && displayedValue >= 0 && m.unit?.toLowerCase().includes('km') && displayedValue > TYPICAL_CORRIDOR_LENGTH_LIMIT_KM && (
                             <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold block">⚠️ &gt; 1,000 Km</span>
                           )}
                         </div>
@@ -511,13 +648,16 @@ export default function RowStatusView({
                       <td className="p-3 text-center">
                         <button
                           onClick={() => onUpdateRowMetrics(metrics.filter((_, i) => i !== idx))}
-                          className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
+                          disabled={isAutoLinked}
+                          title={isAutoLinked ? 'Linked to ROW Section Status Tracker' : 'Remove parameter'}
+                          className={`p-1 rounded-lg transition ${isAutoLinked ? 'text-slate-300 dark:text-slate-600 cursor-not-allowed' : 'text-slate-400 hover:text-rose-500'}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -525,7 +665,353 @@ export default function RowStatusView({
         </div>
       </div>
       
-      {/* SECTION 2: Right-Of-Way Compensation Payment Breakdown */}
+      {/* SECTION 2: Right‑of‑Way Chainage Clearance Status Tracker */}
+      <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-700/50">
+        <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
+              <MapPin className="w-5 h-5 text-indigo-500" />
+              Right‑of‑Way (ROW) Section Status Tracker
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tracks contractor ROW request dates, actual handover dates after obstruction removal, and a <strong>4-month priority handover window</strong> with alerts for sections not yet handed over.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            {overdueSections.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {overdueSections.length} Overdue (&gt;4 Mo)
+              </span>
+            )}
+            {dueSoonSections.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                {dueSoonSections.length} Due &le;30d
+              </span>
+            )}
+            <button
+              onClick={handleAddRowStatus}
+              className="bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/20 dark:text-indigo-400 text-indigo-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add ROW Section
+            </button>
+          </div>
+        </div>
+
+        {/* 4-Month Priority Handover Alert Banner */}
+        {(overdueSections.length > 0 || dueSoonSections.length > 0) && (
+          <div className={`p-4 rounded-2xl border shadow-sm space-y-2 ${
+            overdueSections.length > 0
+              ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70 text-rose-950 dark:text-rose-100'
+              : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100'
+          }`}>
+            <div className="flex items-center gap-2 font-black text-xs uppercase tracking-wide">
+              <AlertTriangle className={`w-4 h-4 shrink-0 ${overdueSections.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`} />
+              <span>
+                4-Month ROW Priority Handover Alert — Sections Not Handed Over ({overdueSections.length + dueSoonSections.length})
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+              {overdueSections.map(({ item, evalInfo }, i) => (
+                <div key={item.id || `ov-${i}`} className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-rose-200/80 dark:border-rose-800/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-black text-rose-800 dark:text-rose-300">
+                      {item.from} – {item.to} ({item.length})
+                    </div>
+                    <div className="text-[10px] text-slate-600 dark:text-slate-400 font-mono">
+                      Requested: {formatShortDateStr(item.contractorRequestDate)} • Priority Due: {evalInfo.deadlineLabel} • Status: {evalInfo.normalizedStatus}
+                    </div>
+                  </div>
+                  <span className="shrink-0 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black font-mono">
+                    {evalInfo.daysRemaining === 0 ? 'DUE TODAY' : `${Math.abs(evalInfo.daysRemaining || 0)}d OVERDUE`}
+                  </span>
+                </div>
+              ))}
+              {dueSoonSections.map(({ item, evalInfo }, i) => (
+                <div key={item.id || `ds-${i}`} className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-800/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-black text-amber-800 dark:text-amber-300">
+                      {item.from} – {item.to} ({item.length})
+                    </div>
+                    <div className="text-[10px] text-slate-600 dark:text-slate-400 font-mono">
+                      Requested: {formatShortDateStr(item.contractorRequestDate)} • Priority Due: {evalInfo.deadlineLabel} • Status: {evalInfo.normalizedStatus}
+                    </div>
+                  </div>
+                  <span className="shrink-0 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-black font-mono">
+                    {evalInfo.daysRemaining}d LEFT
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Editable ROW Section Status Table */}
+        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
+          <div className="overflow-x-auto max-h-[500px] overflow-y-auto scroll-smooth">
+            <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-2xs">
+                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
+                  <th className="p-3 w-12 text-center">No</th>
+                  <th className="p-3 w-36">From</th>
+                  <th className="p-3 w-36">To</th>
+                  <th className="p-3 w-28 text-center">Length</th>
+                  <th className="p-3 w-40 text-center">Contractor Request Date</th>
+                  <th className="p-3 w-40 text-center">Handed Over Date</th>
+                  <th className="p-3 w-52 text-center">4-Mo Priority &amp; Handover Alert</th>
+                  <th className="p-3 w-44 text-center">Status</th>
+                  <th className="p-3">Remark</th>
+                  <th className="p-3 w-12 text-center">Del</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
+                {rowStatusItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="p-8 text-center text-slate-400 dark:text-slate-500">
+                      No ROW section status records registered. Click 'Add ROW Section' to create segment statuses.
+                    </td>
+                  </tr>
+                ) : (
+                  rowSectionEvaluations.map(({ item, evalInfo }, idx) => {
+                    const rowTint =
+                      evalInfo.alertLevel === 'overdue'
+                        ? 'bg-rose-50/40 dark:bg-rose-950/15 hover:bg-rose-50/70 dark:hover:bg-rose-950/25'
+                        : evalInfo.alertLevel === 'due_soon'
+                          ? 'bg-amber-50/30 dark:bg-amber-950/10 hover:bg-amber-50/60 dark:hover:bg-amber-950/20'
+                          : 'hover:bg-slate-50/50 dark:hover:bg-slate-900/10';
+
+                    return (
+                      <tr key={item.id || idx} className={rowTint}>
+                        <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
+                        
+                        {/* From Station */}
+                        <td className="p-3">
+                          <input
+                            type="text"
+                            value={item.from}
+                            onChange={(e) => handleRowStatusFieldChange(idx, 'from', e.target.value)}
+                            placeholder="e.g. Km 0+000"
+                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                          />
+                        </td>
+
+                        {/* To Station */}
+                        <td className="p-3">
+                          <input
+                            type="text"
+                            value={item.to}
+                            onChange={(e) => handleRowStatusFieldChange(idx, 'to', e.target.value)}
+                            placeholder="e.g. Km 01+000"
+                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                          />
+                        </td>
+
+                        {/* Length */}
+                        <td className="p-3 text-center">
+                          <input
+                            type="text"
+                            value={item.length}
+                            onChange={(e) => handleRowStatusFieldChange(idx, 'length', e.target.value)}
+                            placeholder="e.g. 1.00 Km"
+                            className="w-24 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-center font-mono font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:border-indigo-500"
+                          />
+                        </td>
+
+                        {/* Date of Contractor Request */}
+                        <td className="p-3 text-center">
+                          <div className="relative flex items-center justify-center">
+                            <input
+                              type="date"
+                              value={item.contractorRequestDate ? toInputDateStr(item.contractorRequestDate) : ''}
+                              onChange={(e) => handleRowStatusFieldChange(idx, 'contractorRequestDate', e.target.value)}
+                              className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                        </td>
+
+                        {/* Handed Over Date (After Obstruction Removal) */}
+                        <td className="p-3 text-center">
+                          <div className="flex flex-col items-center gap-0.5">
+                            <input
+                              type="date"
+                              value={item.handedOverDate ? toInputDateStr(item.handedOverDate) : ''}
+                              onChange={(e) => handleRowStatusFieldChange(idx, 'handedOverDate', e.target.value)}
+                              title="Date handed over after obstruction removed"
+                              className={`w-full bg-slate-50 dark:bg-slate-900 border rounded-lg px-2 py-1 text-xs font-mono font-semibold focus:outline-none ${
+                                evalInfo.handedOverBeforeRequest
+                                  ? 'border-rose-400 text-rose-600 dark:text-rose-400'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:border-indigo-500'
+                              }`}
+                            />
+                            {evalInfo.handedOverBeforeRequest && (
+                              <span className="text-[9.5px] font-bold text-rose-600 dark:text-rose-400">
+                                Before request date
+                              </span>
+                            )}
+                            {!evalInfo.handedOverBeforeRequest && evalInfo.hasHandedOverDate && (
+                              <div className="inline-flex items-center gap-1 mt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRowStatusFieldChange(idx, 'status', 'Fully Handover')}
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition cursor-pointer ${
+                                    evalInfo.normalizedStatus === 'Fully Handover'
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'
+                                  }`}
+                                  title="Mark as Fully Handed Over"
+                                >
+                                  Full
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRowStatusFieldChange(idx, 'status', 'Partially Handover')}
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition cursor-pointer ${
+                                    evalInfo.normalizedStatus === 'Partially Handover'
+                                      ? 'bg-amber-500 text-white shadow-2xs'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-amber-50 hover:text-amber-700'
+                                  }`}
+                                  title="Mark as Partially Handed Over"
+                                >
+                                  Partial
+                                </button>
+                              </div>
+                            )}
+                            {!evalInfo.hasHandedOverDate && evalInfo.isHandedOver && (
+                              <span className="text-[9.5px] font-semibold text-slate-400">
+                                Enter handover date
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* 4-Month Priority Window & Handover Alert */}
+                        <td className="p-3 text-center">
+                          {evalInfo.alertLevel === 'handed_over' && (
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              {evalInfo.handedOverLateDays !== null && evalInfo.handedOverLateDays > 0 ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-black">
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  Handed Over ({evalInfo.handedOverLateDays}d Late)
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-black">
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  Handed Over
+                                  {evalInfo.handoverDurationDays !== null && evalInfo.handoverDurationDays >= 0
+                                    ? ` (${evalInfo.handoverDurationDays}d)`
+                                    : ''}
+                                </span>
+                              )}
+                              {evalInfo.hasHandedOverDate ? (
+                                <span className="text-[9.5px] font-mono text-slate-500 dark:text-slate-400">
+                                  On: {evalInfo.handedOverLabel}
+                                  {evalInfo.hasRequestDate ? ` • Due: ${evalInfo.deadlineLabel}` : ''}
+                                </span>
+                              ) : evalInfo.hasRequestDate ? (
+                                <span className="text-[9.5px] font-mono text-slate-400">
+                                  Priority: {evalInfo.deadlineLabel}
+                                </span>
+                              ) : null}
+                            </div>
+                          )}
+                          {evalInfo.alertLevel === 'overdue' && (
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black shadow-2xs">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                {evalInfo.daysRemaining === 0
+                                  ? 'Priority Due Today — Not Fully Handed Over'
+                                  : `Not Handed Over (${Math.abs(evalInfo.daysRemaining || 0)}d overdue)`}
+                              </span>
+                              <span className="text-[9.5px] font-mono font-bold text-rose-600 dark:text-rose-400">
+                                {evalInfo.normalizedStatus === 'Partially Handover' && evalInfo.hasHandedOverDate
+                                  ? `Partial: ${evalInfo.handedOverLabel} • `
+                                  : ''}
+                                4-Mo Limit: {evalInfo.deadlineLabel}
+                              </span>
+                            </div>
+                          )}
+                          {evalInfo.alertLevel === 'due_soon' && (
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-black">
+                                <Clock className="w-3 h-3 shrink-0" />
+                                Not Handed Over ({evalInfo.daysRemaining}d left)
+                              </span>
+                              <span className="text-[9.5px] font-mono font-semibold text-amber-700 dark:text-amber-400">
+                                {evalInfo.normalizedStatus === 'Partially Handover' && evalInfo.hasHandedOverDate
+                                  ? `Partial: ${evalInfo.handedOverLabel} • `
+                                  : ''}
+                                4-Mo Limit: {evalInfo.deadlineLabel}
+                              </span>
+                            </div>
+                          )}
+                          {evalInfo.alertLevel === 'active' && (
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold">
+                                <Calendar className="w-3 h-3 shrink-0" />
+                                {evalInfo.daysRemaining}d left in 4-Mo Window
+                              </span>
+                              <span className="text-[9.5px] font-mono text-slate-400">
+                                Priority Due: {evalInfo.deadlineLabel}
+                              </span>
+                            </div>
+                          )}
+                          {evalInfo.alertLevel === 'no_date' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[10px] font-semibold">
+                              Set request date
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Status Selector */}
+                        <td className="p-3 text-center">
+                          <select
+                            value={evalInfo.normalizedStatus}
+                            onChange={(e) => handleRowStatusFieldChange(idx, 'status', e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                          >
+                            <option value="Fully Handover">🟢 Fully Handover</option>
+                            <option value="Partially Handover">🟡 Partially Handover</option>
+                            <option value="Not Handover">🔴 Not Handover</option>
+                            <option value="Under Dispute">🟠 Under Dispute</option>
+                            <option value="Compensation Pending">🔵 Compensation Pending</option>
+                          </select>
+                        </td>
+
+                        {/* Remark */}
+                        <td className="p-3">
+                          <input
+                            type="text"
+                            value={item.remark}
+                            onChange={(e) => handleRowStatusFieldChange(idx, 'remark', e.target.value)}
+                            placeholder="e.g. All properties compensated, ready for clearing"
+                            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:border-indigo-500"
+                          />
+                        </td>
+
+                        {/* Delete button */}
+                        <td className="p-3 text-center">
+                          <button
+                            onClick={() => handleRemoveRowStatus(idx)}
+                            className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
+                            title="Delete section status"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION 3: Right-Of-Way Compensation Payment Breakdown */}
       <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-700/50">
         {/* ROW Compensation Payment Header */}
         <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -769,7 +1255,7 @@ export default function RowStatusView({
         </div>
       </div>
 
-      {/* SECTION 3: Utilities Relocation Compensation Payment Tracker */}
+      {/* SECTION 4: Utilities Relocation Compensation Payment Tracker */}
       <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-700/50">
         <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
@@ -954,132 +1440,6 @@ export default function RowStatusView({
                           onClick={() => handleRemoveUtilRow(idx)}
                           className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
                           title="Delete utility record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      {/* SECTION 4: Right‑of‑Way Chainage Clearance Status Tracker */}
-      <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-700/50">
-        <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
-              <MapPin className="w-5 h-5 text-indigo-500" />
-              Right‑of‑Way (ROW) Section Status Tracker
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto">
-            <button
-              onClick={handleAddRowStatus}
-              className="bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/20 dark:text-indigo-400 text-indigo-700 text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add ROW Section
-            </button>
-          </div>
-        </div>
-
-        {/* Editable ROW Section Status Table */}
-        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto scroll-smooth">
-            <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
-              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-2xs">
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
-                  <th className="p-3 w-12 text-center">No</th>
-                  <th className="p-3 w-44">From</th>
-                  <th className="p-3 w-44">To</th>
-                  <th className="p-3 w-36 text-center">Length</th>
-                  <th className="p-3 w-44 text-center">Status</th>
-                  <th className="p-3">Remark</th>
-                  <th className="p-3 w-12 text-center">Del</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-55 dark:divide-slate-700/40">
-                {rowStatusItems.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-400 dark:text-slate-500">
-                      No ROW section status records registered. Click 'Add ROW Section' to create segment statuses.
-                    </td>
-                  </tr>
-                ) : (
-                  rowStatusItems.map((item, idx) => (
-                    <tr key={item.id || idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/10">
-                      <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
-                      
-                      {/* From Station */}
-                      <td className="p-3">
-                        <input
-                          type="text"
-                          value={item.from}
-                          onChange={(e) => handleRowStatusFieldChange(idx, 'from', e.target.value)}
-                          placeholder="e.g. Km 0+000"
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
-                        />
-                      </td>
-
-                      {/* To Station */}
-                      <td className="p-3">
-                        <input
-                          type="text"
-                          value={item.to}
-                          onChange={(e) => handleRowStatusFieldChange(idx, 'to', e.target.value)}
-                          placeholder="e.g. Km 01+000"
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
-                        />
-                      </td>
-
-                      {/* Length */}
-                      <td className="p-3 text-center">
-                        <input
-                          type="text"
-                          value={item.length}
-                          onChange={(e) => handleRowStatusFieldChange(idx, 'length', e.target.value)}
-                          placeholder="e.g. 1.00 Km"
-                          className="w-28 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-center font-mono font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:border-indigo-500"
-                        />
-                      </td>
-
-                      {/* Status Selector */}
-                      <td className="p-3 text-center">
-                        <select
-                          value={item.status}
-                          onChange={(e) => handleRowStatusFieldChange(idx, 'status', e.target.value)}
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none focus:border-indigo-500"
-                        >
-                          <option value="Fully Handover">🟢 Fully Handover</option>
-                          <option value="Partially Handover">🟡 Partially Handover</option>
-                          <option value="Not Handover">🔴 Not Handover</option>
-                          <option value="Under Dispute">🟠 Under Dispute</option>
-                          <option value="Compensation Pending">🔵 Compensation Pending</option>
-                        </select>
-                      </td>
-
-                      {/* Remark */}
-                      <td className="p-3">
-                        <input
-                          type="text"
-                          value={item.remark}
-                          onChange={(e) => handleRowStatusFieldChange(idx, 'remark', e.target.value)}
-                          placeholder="e.g. All properties compensated, ready for clearing"
-                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:border-indigo-500"
-                        />
-                      </td>
-
-                      {/* Delete button */}
-                      <td className="p-3 text-center">
-                        <button
-                          onClick={() => handleRemoveRowStatus(idx)}
-                          className="p-1 text-slate-400 hover:text-rose-500 rounded-lg transition"
-                          title="Delete section status"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

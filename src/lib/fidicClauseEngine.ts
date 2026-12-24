@@ -16,6 +16,7 @@
 import { Project } from '../types';
 import { calculateProjectEvm } from './evmCalculations';
 import { getBondEvaluation } from './bondUtils';
+import { getEffectiveRowEvaluation } from './rowUtils';
 
 export interface FidicClauseMapping {
   eot: string;
@@ -800,8 +801,9 @@ export function generateFidicContractualAnalysis(project: Project): FidicAnalysi
   }
 
   // C2. Employer Right-of-Way (ROW) Handover & Site Access Default
-  const rowClear = (project.rowMetrics || []).find(m => m.name === 'ROW Obstruction free Section')?.value || 0;
-  const rowReq = (project.rowMetrics || []).find(m => m.name === 'ROW Request By Contractor')?.value || 0;
+  const rowEval = getEffectiveRowEvaluation(project);
+  const rowClear = rowEval.clearedKm;
+  const rowReq = rowEval.requestedKm;
   const rowTarget = rowReq > 0 ? rowReq : project.lengthKm;
   const rowImpediment = Math.max(0, rowTarget - rowClear);
 
@@ -872,8 +874,9 @@ export function generateFidicExecutiveRecommendations(project: Project): FidicEx
   });
 
   // Recommendation 2: ROW & Site Access
-  const rowClear = (project.rowMetrics || []).find(m => m.name === 'ROW Obstruction free Section')?.value || 0;
-  const rowReq = (project.rowMetrics || []).find(m => m.name === 'ROW Request By Contractor')?.value || 0;
+  const rowEvalRec = getEffectiveRowEvaluation(project);
+  const rowClear = rowEvalRec.clearedKm;
+  const rowReq = rowEvalRec.requestedKm;
   const rowTarget = rowReq > 0 ? rowReq : project.lengthKm;
   if (rowClear < rowTarget - 2) {
     const rowClauseNum = is1987 ? 'Clause 42.1' : 'Sub-Clause 2.1';
@@ -1046,7 +1049,7 @@ export function getFidicProjectDocuments(project: Project): FidicProjectDocument
       documentSummary: `Site possession and utility clearance register recording ROW handover status across the ${project.lengthKm} Km road project corridor.`,
       contractualAnalysis: `FIDIC ${info.fidicName} Sub-Clause 2.1 obligates the Employer (ERA) to grant continuous, unhindered site possession. Delayed site release directly triggers Contractor entitlement to Extension of Time (EOT) under ${info.clauses.eot} and reimbursement of idle equipment costs.`,
       analysisRecommendation: `Issue prioritized, phased site possession certificates focusing on critical structures (bridges, culverts) to unblock CPM critical-path activities while mitigating Contractor idle equipment claims.`,
-      status: (project.rowMetrics || []).some(m => m.name.includes('Obstruction free') && m.value < project.lengthKm - 2) ? 'Caution' : 'Compliant',
+      status: (() => { const ev = getEffectiveRowEvaluation(project); return ev.clearedKm < (ev.requestedKm > 0 ? ev.requestedKm : project.lengthKm) - 2 ? 'Caution' : 'Compliant'; })(),
       dateLogged: '2026-08-15',
     },
     {

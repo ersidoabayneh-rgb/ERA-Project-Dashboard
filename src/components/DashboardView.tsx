@@ -74,6 +74,7 @@ import { downloadMonthlyActivitiesSummaryPdf, resolveTargetMonthYYYYMM, formatMo
 import { getBondEvaluation } from '../lib/bondUtils';
 import { UpcomingMilestonesBanner } from './UpcomingMilestonesBanner';
 import { getUpcomingMilestoneDeadlines } from '../lib/upcomingMilestones';
+import { getEffectiveRowEvaluation, syncRowMetricsFromSections } from '../lib/rowUtils';
 
 export { sortProgressPlanHistoryDescending };
 
@@ -451,7 +452,7 @@ export default function DashboardView({
   const timeOverrun = project.origDays > 0 ? (project.eotDays / project.origDays) * 100 : 0;
 
   // Immediate safe resolution of selected dropdowns (ensures zero delay/glitch on project switches or table edits)
-  const availableRowMetrics = project.rowMetrics || [];
+  const availableRowMetrics = syncRowMetricsFromSections(project.rowMetrics || [], project.rowStatus || []);
   const activeRowMetric = availableRowMetrics.some(m => m.name === selectedRowMetric)
     ? selectedRowMetric
     : ((availableRowMetrics[4]?.name) || availableRowMetrics[0]?.name || 'ROW Obstruction free Section');
@@ -1290,8 +1291,9 @@ export default function DashboardView({
   const maturedUnpaidCombined = maturedUnpaidEtbSum + (maturedUnpaidUsdSum * rateIpc);
   const withinMaturityUnpaidCombined = withinMaturityUnpaidEtbSum + (withinMaturityUnpaidUsdSum * rateIpc);
 
-  const rowClearMetric = (project.rowMetrics || []).find(m => m.name === 'ROW Obstruction free Section')?.value || 0;
-  const rowRequestedMetric = (project.rowMetrics || []).find(m => m.name === 'ROW Request By Contractor')?.value || 0;
+  const rowEval = getEffectiveRowEvaluation(project);
+  const rowClearMetric = rowEval.clearedKm;
+  const rowRequestedMetric = rowEval.requestedKm;
   // Official comparison for any ROW evaluation is between ROW Request By Contractor and ROW Obstruction free Section
   const rowEvaluationDenominator = rowRequestedMetric > 0 ? rowRequestedMetric : project.lengthKm;
   const rowImpediment = Math.max(0, rowEvaluationDenominator - rowClearMetric);

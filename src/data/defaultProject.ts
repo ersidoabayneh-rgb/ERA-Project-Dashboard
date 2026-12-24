@@ -18,6 +18,7 @@ import { calculateProjectEvm } from '../lib/evmCalculations';
 import { getProjectConsultantEvaluation, evaluateQualitativeGrade, DEFAULT_GRADE_THRESHOLDS } from './consultantEvaluationMatrix';
 import { calculateProgressKpiScores } from '../lib/kpiProgressCalculator';
 import { isRfiRecord, deduplicateSubmittals, isSubmittalApproved, isSubmittalRejected } from '../lib/submittalHelpers';
+import { getEffectiveRowEvaluation } from '../lib/rowUtils';
 
 export function getContractorEvalGradeFromScore(scorePct: number): 'A' | 'B' | 'C' | 'D' | 'F' {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(scorePct) ? scorePct : 0));
@@ -1025,8 +1026,9 @@ export function getIntegratedKpiAllocated(project: Project): KpiAllocatedItem[] 
   const rowMetricsList = project.rowMetrics || [];
   const projectLengthVal = project.lengthKm > 0 ? project.lengthKm : 1;
 
-  const rowClearMetric = rowMetricsList.find(m => m.name === 'ROW Obstruction free Section')?.value || 0;
-  const rowRequestedMetric = rowMetricsList.find(m => m.name === 'ROW Request By Contractor')?.value || 0;
+  const rowEval = getEffectiveRowEvaluation(project);
+  const rowClearMetric = rowEval.clearedKm;
+  const rowRequestedMetric = rowEval.requestedKm;
   // Comparison for any ROW evaluation is strictly between ROW Request By Contractor and ROW Obstruction free Section
   const rowEvaluationDenominator = rowRequestedMetric > 0 ? rowRequestedMetric : projectLengthVal;
   const rowPercent = (rowClearMetric / rowEvaluationDenominator) * 100;
@@ -2552,9 +2554,9 @@ export function defaultProjectTemplate(): Project {
       { id: 'util_3', utilityType: 'Water Supply Pipelines', ownerAgency: 'Woreda Water Bureau', quantity: '2.5 Km Pipe', compensationRequired: 3.80, compensationPaid: 0.00, unpaidBalance: 3.80, status: 'Unpaid', remarks: 'Survey and cost estimation finalized; awaiting funding release.' }
     ],
     rowStatus: [
-      { id: 'row_status_1', from: 'Km 0+000', to: 'Km 01+000', length: '1.00 Km', status: 'Fully Cleared', remark: 'Ready for excavation' },
-      { id: 'row_status_2', from: 'Km 01+000', to: 'Km 05+000', length: '4.00 Km', status: 'Partially Cleared', remark: 'Electric pole removal pending' },
-      { id: 'row_status_3', from: 'Km 05+000', to: 'Km 12+000', length: '7.00 Km', status: 'Not Cleared', remark: 'Disputed PAP claims under review' }
+      { id: 'row_status_1', from: 'Km 0+000', to: 'Km 01+000', length: '1.00 Km', contractorRequestDate: '2026-06-15', handedOverDate: '2026-09-20', status: 'Fully Handover', remark: 'Ready for excavation' },
+      { id: 'row_status_2', from: 'Km 01+000', to: 'Km 05+000', length: '4.00 Km', contractorRequestDate: '2026-09-05', status: 'Partially Handover', remark: 'Electric pole removal pending' },
+      { id: 'row_status_3', from: 'Km 05+000', to: 'Km 12+000', length: '7.00 Km', contractorRequestDate: '2026-07-10', status: 'Not Handover', remark: 'Disputed PAP claims under review' }
     ],
     monthly: getDefaultMonthly(),
     series: defaultDBBSeries(),

@@ -43,6 +43,7 @@ import eraLogo from '../assets/logo.png';
 import { drawEraLogo, STRICT_1_INCH_MARGIN, drawSafeTable } from '../lib/pdfReportEngine';
 import { getBondEvaluation, isBondRecoveredOrReturned } from '../lib/bondUtils';
 import ChangelogAuditHistory from './ChangelogAuditHistory';
+import { getEffectiveRowEvaluation } from '../lib/rowUtils';
 import {
   normalizeMonthToYYYYMM,
 } from '../lib/monthlyEvaluationLocks';
@@ -255,9 +256,10 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
     []
   );
 
-  // Right-of-Way metrics: Comparison for any evaluation is between ROW Request By Contractor and ROW Obstruction free Section
-  const rowClearMetric = (p.rowMetrics || []).find(m => m.name === 'ROW Obstruction free Section')?.value || 0;
-  const rowRequestedMetric = (p.rowMetrics || []).find(m => m.name === 'ROW Request By Contractor')?.value || 0;
+  // Right-of-Way metrics: Comparison for any evaluation is between ROW Request By Contractor and ROW Obstruction free Section (linked from sections when available)
+  const rowEval = getEffectiveRowEvaluation(p);
+  const rowClearMetric = rowEval.clearedKm;
+  const rowRequestedMetric = rowEval.requestedKm;
   const rowEvaluationDenominator = rowRequestedMetric > 0 ? rowRequestedMetric : p.lengthKm;
   const rowImpediment = Math.max(0, rowEvaluationDenominator - rowClearMetric);
   
@@ -753,7 +755,10 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
         return { ...rm, value: p.lengthKm || 65.0 };
       }
       if (rm.name === 'ROW Request By Contractor') {
-        return { ...rm, value: p.lengthKm || 65.0 };
+        return { ...rm, value: rowEval.isLinkedToSections ? rowEval.requestedKm : (rm.value || p.lengthKm || 65.0) };
+      }
+      if (rm.name === 'ROW Obstruction free Section') {
+        return { ...rm, value: rowEval.isLinkedToSections ? rowEval.clearedKm : rm.value };
       }
       if (rm.name === 'Properties identified, measured, evaluated') {
         return { ...rm, name: 'Measurement Identification Complete' };

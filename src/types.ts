@@ -50,6 +50,8 @@ export interface RowStatusItem {
   from: string;
   to: string;
   length: string;
+  contractorRequestDate?: string;
+  handedOverDate?: string;
   status: string;
   remark: string;
 }

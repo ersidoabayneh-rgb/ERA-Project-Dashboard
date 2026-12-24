@@ -13,6 +13,7 @@ import { isRfiRecord, deduplicateSubmittals, isSubmittalApproved, isSubmittalRej
 import { isBondNeutralStatus, isBondValidOrRecovered } from './bondUtils';
 import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultProject';
 import { resolveCurrentMonthKey } from './monthlySync';
+import { getEffectiveRowEvaluation } from './rowUtils';
 
 export type PerformanceGrade = 'Excellent' | 'Good' | 'Satisfactory' | 'Marginal' | 'Unsatisfactory';
 
@@ -872,10 +873,10 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   }).length;
   const reworkCostEtb = dlpList.reduce((s, d) => s + (d.estimatedRectificationCostEtb || 0), 0);
 
-  const rowMetricsList = project.rowMetrics || [];
-  const rowRequestedKm = rowMetricsList.find(m => m.name === 'ROW Request By Contractor')?.value || 0;
-  const rowClearedKm = rowMetricsList.find(m => m.name === 'ROW Obstruction free Section')?.value || 0;
-  const rowDenomKm = rowRequestedKm > 0 ? rowRequestedKm : (project.lengthKm || 0);
+  const rowEval = getEffectiveRowEvaluation(project);
+  const rowRequestedKm = rowEval.requestedKm;
+  const rowClearedKm = rowEval.clearedKm;
+  const rowDenomKm = rowEval.denominatorKm;
   const rowClearPct = rowDenomKm > 0 ? Math.min(100, (rowClearedKm / rowDenomKm) * 100) : 0;
 
   // KPI Goals & Subgroups
