@@ -575,11 +575,11 @@ export default function SpecialistContractorAuditPanel({
           </table>
           <div className={`px-3 py-2 border-t text-[10px] font-mono flex flex-wrap items-center gap-x-3 gap-y-1 ${isDark ? 'bg-slate-900/60 border-white/10 text-slate-300' : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}>
             <span className="font-bold uppercase tracking-wider opacity-80">Standard Rating Scale:</span>
-            <span><strong className="text-emerald-500">A</strong> ≥90% Excellent</span>
-            <span><strong className="text-blue-500">B</strong> 75–89% Good</span>
-            <span><strong className="text-amber-500">C</strong> 60–74% Satisfactory</span>
-            <span><strong className="text-orange-500">D</strong> 45–59% Marginal</span>
-            <span><strong className="text-rose-500">F</strong> &lt;45% Unsatisfactory</span>
+            <span><strong className="text-emerald-500">A</strong> 90–100% Excellent</span>
+            <span><strong className="text-blue-500">B</strong> 75–89.9% Good</span>
+            <span><strong className="text-amber-500">C</strong> 60–74.9% Satisfactory</span>
+            <span><strong className="text-orange-500">D</strong> 45–59.9% Marginal</span>
+            <span><strong className="text-rose-500">F</strong> &lt;45% Non-Performing Contractor</span>
             <span className="ml-auto opacity-80">Time Overrun: days past orig. completion ÷ orig. days (≤10%=100%, 10–20%=50%, &gt;20%=0%). Cost Overrun: add. cost ÷ orig. contract (&lt;5%=100%, 5–10%=75%, 10–20%=50%, &gt;20%=0%).</span>
           </div>
         </div>

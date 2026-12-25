@@ -5069,7 +5069,7 @@ export default function GroupReportGenerator({
       `• SLA (${nc.sla}%) • Staff (${nc.staff}%) • IPC (${nc.ipc}%) • Claims (${nc.claims}%) • Quality/WIR (${nc.quality}%) • Cost Overrun (${nc.costOverrun}%) • Time Overrun (${nc.timeOverrun}%) • Elapsed Time (${nc.elapsedTime}%) • FIDIC (${nc.fidicCompliance}%)`, 48, curY + 18
     );
     doc.text(
-      "• Cost: <5%=100%, 5-10%=75%, 10-20%=50%, >20%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89%) C(60-74%) D(50-59%) Failed(<50%)", 48, curY + 25.5
+      "• Cost: <5%=100%, 5-10%=75%, 10-20%=50%, >20%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89.9%) C(60-74.9%) D(45-59.9%) F(<45% Non-Performing Contractor)", 48, curY + 25.5
     );
 
     curY += methBoxH + 10;

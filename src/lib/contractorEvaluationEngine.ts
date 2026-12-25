@@ -15,7 +15,7 @@ import { buildKpiHierarchy, getIntegratedKpiAllocated } from '../data/defaultPro
 import { resolveCurrentMonthKey } from './monthlySync';
 import { getEffectiveRowEvaluation } from './rowUtils';
 
-export type PerformanceGrade = 'Excellent' | 'Good' | 'Satisfactory' | 'Marginal' | 'Unsatisfactory';
+export type PerformanceGrade = 'Excellent' | 'Good' | 'Satisfactory' | 'Marginal' | 'Non-Performing Contractor';
 
 export interface LinkedCriterionDetail {
   itemId: string;
@@ -324,14 +324,14 @@ export function getPerformanceAuditGrade(scorePct: number): {
     };
   } else {
     return {
-      grade: 'Unsatisfactory',
+      grade: 'Non-Performing Contractor',
       letter: 'F',
       scaleValue,
       colorClass: 'text-rose-600 dark:text-rose-400',
       bgClass: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
       borderClass: 'border-rose-500/30',
       badgeClass: 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40',
-      description: 'Major contractual failures, uncorrected delay, material financial risk to Employer.'
+      description: 'Non-performing contractor: major contractual failures, uncorrected delay, and material financial risk to Employer.'
     };
   }
 }
@@ -2201,7 +2201,10 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       scaleValue: overallAuditGrade.scaleValue,
       grade: overallAuditGrade.grade,
       letter: overallAuditGrade.letter,
-      classification: `${overallAuditGrade.grade.toUpperCase()} PERFORMANCE (Grade ${overallAuditGrade.letter})`,
+      classification:
+        overallAuditGrade.letter === 'F'
+          ? 'NON-PERFORMING CONTRACTOR (Grade F)'
+          : `${overallAuditGrade.grade.toUpperCase()} PERFORMANCE (Grade ${overallAuditGrade.letter})`,
       standingNote: overallAuditGrade.description
     }
   };
