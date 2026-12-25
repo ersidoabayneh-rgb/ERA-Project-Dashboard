@@ -580,7 +580,7 @@ export default function SpecialistContractorAuditPanel({
             <span><strong className="text-amber-500">C</strong> 60–74% Satisfactory</span>
             <span><strong className="text-orange-500">D</strong> 45–59% Marginal</span>
             <span><strong className="text-rose-500">F</strong> &lt;45% Unsatisfactory</span>
-            <span className="ml-auto opacity-80">Overruns isolate contractor-attributable performance (VOs, PA, VAT &amp; excusable EOT excluded).</span>
+            <span className="ml-auto opacity-80">Time Overrun: days past orig. completion ÷ orig. days (≤10%=100%, 10–20%=50%, &gt;20%=0%). Cost Overrun: add. cost ÷ orig. contract (&lt;5%=100%, 5–10%=75%, 10–20%=50%, &gt;20%=0%).</span>
           </div>
         </div>
 

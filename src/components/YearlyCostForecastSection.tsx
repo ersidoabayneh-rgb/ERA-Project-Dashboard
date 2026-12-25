@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { motion } from 'motion/react';
 import {
   DollarSign, BarChart3, Sliders,
   Copy, Check, Download, Layers, Sparkles, RefreshCw, Info,
@@ -1936,9 +1937,12 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                     {row.remainingPlanPct.toFixed(1)}% share
                   </span>
                   <div className="w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 mt-1 ml-auto overflow-hidden">
-                    <div
+                    <motion.div
+                      initial={{ width: 0 }}
+                      whileInView={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
+                      viewport={{ once: true }}
+                      transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                       className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
-                      style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
                     />
                   </div>
                 </div>
@@ -2194,9 +2198,12 @@ PPA 20% Statutory Cap (Certified + Forecasted PA): ${formatBr(totalLifetimePa)} 
                       {row.remainingPlanPct.toFixed(1)}%
                     </span>
                     <div className="w-16 lg:w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1 mx-auto mt-1.5 overflow-hidden">
-                      <div
+                      <motion.div
+                        initial={{ width: 0 }}
+                        whileInView={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
+                        viewport={{ once: true }}
+                        transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                         className={`h-full rounded-full ${isCurrent ? 'bg-amber-500' : isFinish ? 'bg-emerald-500' : 'bg-indigo-500'}`}
-                        style={{ width: `${Math.min(100, Math.max(0, row.weightSharePct))}%` }}
                       />
                     </div>
                   </td>

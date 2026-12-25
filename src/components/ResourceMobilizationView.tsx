@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Project,
   ResourceMobilizationItem,
@@ -2036,7 +2037,11 @@ export default function ResourceMobilizationView({
                             </span>
                           </div>
                           <div className="mt-1 h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                            <div
+                            <motion.div
+                              initial={{ width: 0 }}
+                              whileInView={{ width: `${readiness}%` }}
+                              viewport={{ once: true }}
+                              transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                               className={`h-full rounded-full ${
                                 readiness >= 100
                                   ? 'bg-emerald-500'
@@ -2044,7 +2049,6 @@ export default function ResourceMobilizationView({
                                     ? 'bg-amber-500'
                                     : 'bg-rose-500'
                               }`}
-                              style={{ width: `${readiness}%` }}
                             />
                           </div>
                         </td>

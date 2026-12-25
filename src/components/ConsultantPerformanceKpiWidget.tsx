@@ -1576,11 +1576,14 @@ export default function ConsultantPerformanceKpiWidget({
                           <td className="py-2.5 px-3 text-center font-bold">
                             <div className="flex items-center justify-center gap-1.5">
                               <div className="w-12 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
-                                <div 
+                                <motion.div
+                                  initial={{ width: 0 }}
+                                  whileInView={{ width: `${stat.onTimePct}%` }}
+                                  viewport={{ once: true }}
+                                  transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                                   className={`h-1.5 rounded-full ${
                                     stat.onTimePct >= 90 ? 'bg-emerald-500' : stat.onTimePct >= 70 ? 'bg-indigo-500' : 'bg-rose-500'
                                   }`}
-                                  style={{ width: `${stat.onTimePct}%` }}
                                 />
                               </div>
                               <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">

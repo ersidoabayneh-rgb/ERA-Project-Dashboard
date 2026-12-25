@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { motion } from 'motion/react';
 import { Project } from '../types';
 import { EacScenarioId, EvmMetrics } from '../lib/evmCalculations';
 import { EvmProfessionalEvaluation } from '../lib/evmEvaluation';
@@ -312,9 +313,12 @@ export default function TcpiAnalysisPanel({
           </div>
 
           <div className="relative h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-            <div
+            <motion.div
+              initial={{ width: 0 }}
+              whileInView={{ width: barWidth(primaryEval.value) }}
+              viewport={{ once: true }}
+              transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
               className={`h-full rounded-full ${toneBar(primaryEval.judgmentTone)}`}
-              style={{ width: barWidth(primaryEval.value) }}
             />
             <div
               className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
@@ -371,9 +375,12 @@ export default function TcpiAnalysisPanel({
           </div>
 
           <div className="relative h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-            <div
+            <motion.div
+              initial={{ width: 0 }}
+              whileInView={{ width: barWidth(eacEval.value) }}
+              viewport={{ once: true }}
+              transition={{ duration: 0.7, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
               className={`h-full rounded-full ${toneBar(eacEval.judgmentTone)}`}
-              style={{ width: barWidth(eacEval.value) }}
             />
             <div
               className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"

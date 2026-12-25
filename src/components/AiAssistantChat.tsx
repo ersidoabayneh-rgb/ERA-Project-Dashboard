@@ -367,7 +367,7 @@ export default function AiAssistantChat({ project, currentUserObj, onProjectUpda
     const prompt = `Act as a Project Controls & Contract Administration Specialist. Evaluate the contractor's performance for "${project.name}" (Contract Type: ${project.contractType || 'FIDIC Red Book'}) across six weighted evaluation groups:
 1. Schedule & Progress Performance (20%): Monthly & linear plan vs actual, cumulative plan variance, amendments log incorporation, recovery & look-ahead.
 2. Earned Value Management (EVM) (15%): Schedule Performance Index (SPI >=1.0 full marks, proportional <1.0) & SV, Cost Performance Index (CPI >=1.0 full marks, proportional <1.0) & CV, Earned Value realization & EAC/BAC/VAC forecasting.
-3. Cost, Time Overruns & Compliance (20%): Cost & time overrun tiered scoring (0% full, 0-10% & 10-20% proportional, >20% zero), cash flow & IPC accuracy, valid bonds & insurance, claims & variations.
+3. Cost, Time Overruns & Compliance (20%): Time overrun past original completion date (<=10% full marks, >10-20% 50%, >20% zero), Cost overrun vs original contract (<5% full marks, 5-10% 75%, >10-20% 50%, >20% zero), cash flow & IPC accuracy, valid bonds & insurance, claims & variations.
 4. Resource Mobilization & Risk Management (15%): Monthly resource deployment vs plan, project risk (<50% full marks, proportional toward/above 60%), risk register & HSE.
 5. Quality Assurance & Control (20%): Specification compliance, ITP/lab testing, NCR closure (full marks for zero critical NCRs), QA/QC documentation.
 6. Key Performance Indicators & Governance (10%): Core KPI scorecard, reporting/EVM data accuracy, responsiveness & RFI turnaround.

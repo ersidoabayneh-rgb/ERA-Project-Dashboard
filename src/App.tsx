@@ -5621,9 +5621,12 @@ let isBatchSyncRunning = false;
                                       <span className="underline font-bold text-emerald-600 dark:text-emerald-400">View & Report Defects →</span>
                                     </div>
                                     <div className="w-full bg-emerald-200/50 dark:bg-emerald-900/50 h-1.5 rounded-full overflow-hidden">
-                                      <div 
-                                        className="h-full bg-emerald-500 rounded-full" 
-                                        style={{ width: `${curDlp.elapsedPct}%` }}
+                                      <motion.div
+                                        initial={{ width: 0 }}
+                                        whileInView={{ width: `${curDlp.elapsedPct}%` }}
+                                        viewport={{ once: true }}
+                                        transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                                        className="h-full bg-emerald-500 rounded-full"
                                       />
                                     </div>
                                     <span className="text-[8px] text-slate-500 dark:text-slate-400 block leading-tight font-sans">

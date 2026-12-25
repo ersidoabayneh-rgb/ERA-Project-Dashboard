@@ -1326,15 +1326,17 @@ export default function DlpDefectModal({
                 <span>Elapsed: <strong className="text-white">{dlpInfo.daysElapsed}d ({dlpInfo.elapsedPct.toFixed(1)}%)</strong></span>
               </div>
               <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-slate-800">
-                <div 
-                  className={`h-full rounded-full transition-all duration-300 ${
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${dlpInfo.elapsedPct}%` }}
+                  transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
+                  className={`h-full rounded-full ${
                     dlpInfo.isExpired 
                       ? 'bg-blue-500' 
                       : dlpInfo.isNearExpiry 
                         ? 'bg-gradient-to-r from-amber-500 to-rose-500' 
                         : 'bg-gradient-to-r from-emerald-500 to-teal-400'
                   }`}
-                  style={{ width: `${dlpInfo.elapsedPct}%` }}
                 />
               </div>
             </div>
@@ -1526,9 +1528,11 @@ export default function DlpDefectModal({
                       Resolution Rate:
                     </span>
                     <div className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden min-w-[90px]">
-                      <div
-                        className="h-full bg-emerald-500 transition-all duration-300"
-                        style={{ width: `${resolutionPct}%` }}
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${resolutionPct}%` }}
+                        transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                        className="h-full bg-emerald-500"
                       />
                     </div>
                     <span className="text-[11px] font-mono font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
@@ -2085,9 +2089,11 @@ export default function DlpDefectModal({
                   <div className="flex items-center gap-2 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
                     <span className="text-[10px] font-bold uppercase text-slate-500">Detail Score</span>
                     <div className="w-20 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500 transition-all duration-300"
-                        style={{ width: `${formCompletenessPct}%` }}
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${formCompletenessPct}%` }}
+                        transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+                        className="h-full bg-emerald-500"
                       />
                     </div>
                     <span className="text-[11px] font-mono font-black text-emerald-600 dark:text-emerald-400">

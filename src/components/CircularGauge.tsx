@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 
 interface CircularGaugeProps {
   value: number;
@@ -116,19 +117,21 @@ export default function CircularGauge({
               strokeDasharray={`${arcLength} ${circumference}`}
               strokeLinecap="round"
             />
-            {/* Active colored arc with smooth transition animation */}
-            <circle
+            {/* Active colored arc with smooth entrance animation */}
+            <motion.circle
               cx="60"
               cy="60"
               r={radius}
               className={`fill-none ${isYellow ? '' : color}`}
               style={{
                 ...strokeStyle,
-                transition: 'stroke-dashoffset 1.2s cubic-bezier(0.34, 1.56, 0.64, 1), stroke 0.8s ease-in-out'
+                transition: 'stroke 0.6s ease-in-out'
               }}
               strokeWidth={strokeWidth + 0.5}
               strokeDasharray={`${arcLength} ${circumference}`}
-              strokeDashoffset={strokeDashoffset}
+              initial={{ strokeDashoffset: arcLength }}
+              animate={{ strokeDashoffset }}
+              transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
               strokeLinecap="round"
             />
           </g>

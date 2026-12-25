@@ -1645,11 +1645,13 @@ export default function DashboardView({
                       <span>{dlpInfo.elapsedPct.toFixed(1)}% Completed</span>
                     </div>
                     <div className="w-full bg-white/10 h-2.5 rounded-full overflow-hidden p-0.5 border border-white/15">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${dlpInfo.elapsedPct}%` }}
+                        transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
+                        className={`h-full rounded-full ${
                           dlpInfo.isExpired ? 'bg-blue-400' : dlpInfo.isNearExpiry ? 'bg-amber-400' : 'bg-emerald-400'
                         }`}
-                        style={{ width: `${dlpInfo.elapsedPct}%` }}
                       />
                     </div>
                   </div>
@@ -2161,15 +2163,24 @@ export default function DashboardView({
                 )}
 
                 {/* Executed station intervals placed strictly at their chainage */}
-                {item.plottedSegments.map((seg) => (
-                  <div
+                {item.plottedSegments.map((seg, segIdx) => (
+                  <motion.div
                     key={seg.key}
+                    initial={{ scaleX: 0, opacity: 0.3 }}
+                    whileInView={{ scaleX: 1, opacity: 1 }}
+                    viewport={{ once: true }}
+                    transition={{
+                      duration: 0.65,
+                      delay: Math.min(segIdx * 0.03, 0.25),
+                      ease: [0.22, 1, 0.36, 1]
+                    }}
                     className={`absolute top-0 bottom-0 z-10 flex items-center justify-center overflow-hidden border-r border-white/25 transition-opacity hover:opacity-90 ${
                       seg.isSpur ? 'bg-emerald-600 dark:bg-emerald-500' : item.color
                     }`}
                     style={{
                       left: `${seg.leftPct}%`,
                       width: `${Math.max(0.35, seg.widthPct)}%`,
+                      transformOrigin: 'left center'
                     }}
                     title={`${item.name} (${seg.isSpur ? 'Spur' : 'Main'}): Km ${seg.fromLabel} – Km ${seg.toLabel} (${seg.lengthKm.toFixed(2)} Km executed)`}
                   >
@@ -2178,7 +2189,7 @@ export default function DashboardView({
                         {seg.lengthKm.toFixed(seg.lengthKm % 1 === 0 ? 0 : 1)} km
                       </span>
                     )}
-                  </div>
+                  </motion.div>
                 ))}
               </div>
             </div>
@@ -2810,9 +2821,10 @@ export default function DashboardView({
                   <div className="w-full h-4 bg-slate-100 dark:bg-slate-900/80 rounded-lg overflow-hidden border border-slate-200/40 dark:border-slate-800 relative shadow-inner">
                     <motion.div
                       initial={{ width: 0 }}
-                      animate={{ width: `${Math.min(100, (paidPercent !== undefined && paidPercent !== null && !isNaN(Number(paidPercent))) ? Number(paidPercent) : 0)}%` }}
-                      transition={{ duration: 1 }}
-                      className={`h-full ${progressColor} opacity-95 relative rounded-l-md transition-all duration-300`}
+                      whileInView={{ width: `${Math.min(100, (paidPercent !== undefined && paidPercent !== null && !isNaN(Number(paidPercent))) ? Number(paidPercent) : 0)}%` }}
+                      viewport={{ once: true }}
+                      transition={{ duration: 0.8, delay: Math.min(index * 0.06, 0.3), ease: [0.22, 1, 0.36, 1] }}
+                      className={`h-full ${progressColor} opacity-95 relative rounded-l-md`}
                     />
 
                     {/* Milestone / Ticks Overlay */}

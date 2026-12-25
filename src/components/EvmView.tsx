@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -465,9 +466,12 @@ export default function EvmView({
                     </span>
                   </div>
                   <div className="relative h-2.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                    <div
+                    <motion.div
+                      initial={{ width: 0 }}
+                      whileInView={{ width: `${Math.min(100, earnedRatio * 100)}%` }}
+                      viewport={{ once: true }}
+                      transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                       className="h-full bg-blue-600 dark:bg-blue-500 rounded-full"
-                      style={{ width: `${Math.min(100, earnedRatio * 100)}%` }}
                     />
                     <div
                       className="absolute top-0 bottom-0 w-0.5 bg-slate-700 dark:bg-slate-200"
@@ -491,9 +495,12 @@ export default function EvmView({
                     </span>
                   </div>
                   <div className="h-2.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                    <div
+                    <motion.div
+                      initial={{ width: 0 }}
+                      whileInView={{ width: `${Math.min(100, spendRatio * 100)}%` }}
+                      viewport={{ once: true }}
+                      transition={{ duration: 0.7, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
                       className={`h-full rounded-full ${getBarColor(AC / Math.max(1, BAC), isBudgetThresholdExceeded)}`}
-                      style={{ width: `${Math.min(100, spendRatio * 100)}%` }}
                     />
                   </div>
                   <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -512,11 +519,14 @@ export default function EvmView({
                     </span>
                   </div>
                   <div className="h-2.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                    <div
+                    <motion.div
+                      initial={{ width: 0 }}
+                      whileInView={{ width: `${Math.min(100, forecastRatio * 100)}%` }}
+                      viewport={{ once: true }}
+                      transition={{ duration: 0.7, delay: 0.16, ease: [0.22, 1, 0.36, 1] }}
                       className={`h-full rounded-full ${
                         EAC > spendCeiling ? 'bg-rose-600 dark:bg-rose-500' : 'bg-indigo-600 dark:bg-indigo-500'
                       }`}
-                      style={{ width: `${Math.min(100, forecastRatio * 100)}%` }}
                     />
                   </div>
                   <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">

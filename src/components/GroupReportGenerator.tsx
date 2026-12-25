@@ -5069,7 +5069,7 @@ export default function GroupReportGenerator({
       `• SLA (${nc.sla}%) • Staff (${nc.staff}%) • IPC (${nc.ipc}%) • Claims (${nc.claims}%) • Quality/WIR (${nc.quality}%) • Cost Overrun (${nc.costOverrun}%) • Time Overrun (${nc.timeOverrun}%) • Elapsed Time (${nc.elapsedTime}%) • FIDIC (${nc.fidicCompliance}%)`, 48, curY + 18
     );
     doc.text(
-      "• Cost: <5%=100%, 5-10%=75%, 10-15%=50%, >15%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89%) C(60-74%) D(50-59%) Failed(<50%)", 48, curY + 25.5
+      "• Cost: <5%=100%, 5-10%=75%, 10-20%=50%, >20%=0% | Time: <=10%=100%, 10-20%=50%, >20%=0% | Prog/Elapsed: 0%→0%, 100%→100% linear | Scale: A(90-100%) B(75-89%) C(60-74%) D(50-59%) Failed(<50%)", 48, curY + 25.5
     );
 
     curY += methBoxH + 10;
@@ -15369,8 +15369,8 @@ export default function GroupReportGenerator({
                     const g3Sub = normalizeContractorGroup3SubWeights(tempContractorWeights.group3SubWeights);
                     const g3SubSum = g3Sub.timeOverrun + g3Sub.costOverrun + g3Sub.elapsedTime;
                     const g3Items: Array<{ key: 'timeOverrun' | 'costOverrun' | 'elapsedTime'; label: string; hint: string }> = [
-                      { key: 'timeOverrun', label: 'Time Overrun', hint: 'Excl. approved EOT' },
-                      { key: 'costOverrun', label: 'Cost Overrun', hint: 'Excl. VAT, PA & VOs' },
+                      { key: 'timeOverrun', label: 'Time Overrun', hint: 'Days past orig. completion / orig. days' },
+                      { key: 'costOverrun', label: 'Cost Overrun', hint: '(Revised − Original) / Original' },
                       { key: 'elapsedTime', label: 'Progress vs. Elapsed Time', hint: 'PT-1 / rev. duration' }
                     ];
                     return (

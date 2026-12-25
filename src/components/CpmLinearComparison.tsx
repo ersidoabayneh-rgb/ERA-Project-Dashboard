@@ -396,9 +396,12 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                         </span>
                       </div>
                       <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-900 rounded-full overflow-hidden border border-slate-200/50 dark:border-slate-700">
-                        <div 
-                          className={`h-full bg-gradient-to-r ${tier.color} rounded-full transition-all duration-700`}
-                          style={{ width: `${tier.progress.pct}%` }}
+                        <motion.div
+                          initial={{ width: 0 }}
+                          whileInView={{ width: `${tier.progress.pct}%` }}
+                          viewport={{ once: true }}
+                          transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                          className={`h-full bg-gradient-to-r ${tier.color} rounded-full`}
                         />
                       </div>
                     </div>
@@ -494,9 +497,12 @@ export default function CpmLinearComparison({ project }: CpmLinearComparisonProp
                   <div key={tier.id} className="flex items-center gap-2 text-[10px]">
                     <span className="w-28 text-slate-600 dark:text-slate-300 truncate font-bold text-right pr-2">{tier.label}:</span>
                     <div className="flex-1 h-3.5 bg-slate-200 dark:bg-slate-800 rounded-sm overflow-hidden border border-slate-300/30 relative">
-                      <div 
-                        className={`h-full bg-gradient-to-r ${tier.color} transition-all duration-500`}
-                        style={{ width: `${tier.progress.pct}%` }}
+                      <motion.div
+                        initial={{ width: 0 }}
+                        whileInView={{ width: `${tier.progress.pct}%` }}
+                        viewport={{ once: true }}
+                        transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                        className={`h-full bg-gradient-to-r ${tier.color}`}
                       />
                       <span className="absolute inset-0 flex justify-end pr-2 text-[9px] font-bold text-white drop-shadow items-center font-mono tabular-nums">
                         {tier.progress.pct.toFixed(2)}%

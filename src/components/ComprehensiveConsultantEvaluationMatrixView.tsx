@@ -2312,11 +2312,14 @@ export default function ComprehensiveConsultantEvaluationMatrixView({
 
                       {/* Progress visual */}
                       <div className="w-24 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden hidden md:block">
-                        <div
+                        <motion.div
+                          initial={{ width: 0 }}
+                          whileInView={{ width: `${pct}%` }}
+                          viewport={{ once: true }}
+                          transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                           className={`h-full rounded-full ${
                             pct >= 85 ? 'bg-emerald-500' : pct >= 70 ? 'bg-amber-500' : 'bg-rose-500'
                           }`}
-                          style={{ width: `${pct}%` }}
                         />
                       </div>
 

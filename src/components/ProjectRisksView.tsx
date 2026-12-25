@@ -738,7 +738,11 @@ export default function ProjectRisksView({
             </div>
           </div>
           <div className="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full mt-2.5 overflow-hidden">
-            <div 
+            <motion.div
+              initial={{ width: 0 }}
+              whileInView={{ width: `${Math.min(100, (totalExposureScore / 25) * 100)}%` }}
+              viewport={{ once: true }}
+              transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
               className={`h-full rounded-full ${
                 totalExposureScore > 18.75 
                   ? 'bg-rose-500' 
@@ -746,7 +750,6 @@ export default function ProjectRisksView({
                     ? 'bg-amber-500' 
                     : 'bg-emerald-500'
               }`}
-              style={{ width: `${Math.min(100, (totalExposureScore / 25) * 100)}%` }}
             />
           </div>
         </div>
@@ -1145,11 +1148,14 @@ export default function ProjectRisksView({
                   </div>
                   
                   <div className="w-full bg-slate-100 dark:bg-slate-800 h-1 rounded-full overflow-hidden">
-                    <div 
-                      className={`h-full rounded-full transition-all duration-300 ${
+                    <motion.div
+                      initial={{ width: 0 }}
+                      whileInView={{ width: `${sscScore}%` }}
+                      viewport={{ once: true }}
+                      transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                      className={`h-full rounded-full ${
                         sscScore <= 50 ? 'bg-emerald-500' : sscScore <= 75 ? 'bg-amber-500' : 'bg-rose-500'
-                      }`} 
-                      style={{ width: `${sscScore}%` }} 
+                      }`}
                     />
                   </div>
                 </div>

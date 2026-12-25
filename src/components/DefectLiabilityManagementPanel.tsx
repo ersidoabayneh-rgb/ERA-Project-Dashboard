@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -486,15 +487,17 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
           {/* Progress Bar + FAC Issuance Readiness */}
           <div className="space-y-1.5">
             <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className={`h-full transition-all duration-300 ${
+              <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: `${currentDlpInfo.elapsedPct}%` }}
+                transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
+                className={`h-full ${
                   currentDlpInfo.isExpired
                     ? 'bg-blue-600'
                     : currentDlpInfo.isNearExpiry
                       ? 'bg-amber-500'
                       : 'bg-emerald-600'
                 }`}
-                style={{ width: `${currentDlpInfo.elapsedPct}%` }}
               />
             </div>
             <div className="flex items-start justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
@@ -623,24 +626,32 @@ export const DefectLiabilityManagementPanel: React.FC<DefectLiabilityManagementP
           <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex">
             {remedialStats.total > 0 ? (
               <>
-                <div
-                  className="h-full bg-emerald-600 transition-all"
-                  style={{ width: `${(remedialStats.closed / remedialStats.total) * 100}%` }}
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${(remedialStats.closed / remedialStats.total) * 100}%` }}
+                  transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+                  className="h-full bg-emerald-600"
                   title={`Closed: ${remedialStats.closed}`}
                 />
-                <div
-                  className="h-full bg-blue-500 transition-all"
-                  style={{ width: `${(remedialStats.rectified / remedialStats.total) * 100}%` }}
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${(remedialStats.rectified / remedialStats.total) * 100}%` }}
+                  transition={{ duration: 0.65, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+                  className="h-full bg-blue-500"
                   title={`Rectified: ${remedialStats.rectified}`}
                 />
-                <div
-                  className="h-full bg-amber-500 transition-all"
-                  style={{ width: `${(remedialStats.underRectification / remedialStats.total) * 100}%` }}
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${(remedialStats.underRectification / remedialStats.total) * 100}%` }}
+                  transition={{ duration: 0.65, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
+                  className="h-full bg-amber-500"
                   title={`Under Rectification: ${remedialStats.underRectification}`}
                 />
-                <div
-                  className="h-full bg-rose-500 transition-all"
-                  style={{ width: `${(remedialStats.open / remedialStats.total) * 100}%` }}
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${(remedialStats.open / remedialStats.total) * 100}%` }}
+                  transition={{ duration: 0.65, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
+                  className="h-full bg-rose-500"
                   title={`Open: ${remedialStats.open}`}
                 />
               </>

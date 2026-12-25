@@ -1348,15 +1348,21 @@ export default function ProjectsPage({
           <div className="space-y-0.5">
             <div className="w-full bg-slate-100 dark:bg-slate-700/50 h-1.5 rounded-full overflow-hidden relative">
               {planned !== null && (
-                <div 
+                <motion.div
+                  initial={{ width: 0 }}
+                  whileInView={{ width: `${Math.min(100, Math.max(0, planned))}%` }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                   className="absolute top-0 bottom-0 bg-slate-300 dark:bg-slate-600 rounded-full"
-                  style={{ width: `${Math.min(100, Math.max(0, planned))}%` }}
                   title={`Planned Progress Target: ${planned.toFixed(1)}%`}
                 />
               )}
-              <div 
-                className={`h-full rounded-full transition-all duration-500 relative z-10 ${getProgressBarColor(actual)}`}
-                style={{ width: `${Math.min(100, Math.max(0, actual))}%` }}
+              <motion.div
+                initial={{ width: 0 }}
+                whileInView={{ width: `${Math.min(100, Math.max(0, actual))}%` }}
+                viewport={{ once: true }}
+                transition={{ duration: 0.7, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+                className={`h-full rounded-full relative z-10 ${getProgressBarColor(actual)}`}
               />
             </div>
             {planned !== null && (
@@ -1662,15 +1668,21 @@ export default function ProjectsPage({
             {/* Dual Progress Bar */}
             <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden relative">
               {planned !== null && (
-                <div 
+                <motion.div
+                  initial={{ width: 0 }}
+                  whileInView={{ width: `${Math.min(100, Math.max(0, planned))}%` }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                   className="absolute top-0 bottom-0 bg-slate-400/40 dark:bg-slate-500/40 rounded-full"
-                  style={{ width: `${Math.min(100, Math.max(0, planned))}%` }}
                   title={`Planned Target: ${planned.toFixed(1)}%`}
                 />
               )}
-              <div 
-                className={`h-full rounded-full transition-all duration-300 relative z-10 ${getProgressBarColor(actual)}`}
-                style={{ width: `${Math.min(100, Math.max(0, actual))}%` }}
+              <motion.div
+                initial={{ width: 0 }}
+                whileInView={{ width: `${Math.min(100, Math.max(0, actual))}%` }}
+                viewport={{ once: true }}
+                transition={{ duration: 0.7, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+                className={`h-full rounded-full relative z-10 ${getProgressBarColor(actual)}`}
               />
             </div>
           </div>
@@ -3238,14 +3250,18 @@ export default function ProjectsPage({
                         <div className="space-y-1">
                           <div className="w-full bg-slate-200 dark:bg-slate-700 h-2.5 rounded-full overflow-hidden relative">
                             {planned !== null && (
-                              <div 
+                              <motion.div
+                                initial={{ width: 0 }}
+                                animate={{ width: `${Math.min(100, Math.max(0, planned))}%` }}
+                                transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                                 className="absolute top-0 bottom-0 bg-slate-400/50 dark:bg-slate-500/50 rounded-full"
-                                style={{ width: `${Math.min(100, Math.max(0, planned))}%` }}
                               />
                             )}
-                            <div 
-                              className={`h-full rounded-full transition-all duration-300 relative z-10 ${getProgressBarColor(actual)}`}
-                              style={{ width: `${Math.min(100, Math.max(0, actual))}%` }}
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{ width: `${Math.min(100, Math.max(0, actual))}%` }}
+                              transition={{ duration: 0.7, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+                              className={`h-full rounded-full relative z-10 ${getProgressBarColor(actual)}`}
                             />
                           </div>
                           <div className="flex justify-between text-[10px] text-slate-400">

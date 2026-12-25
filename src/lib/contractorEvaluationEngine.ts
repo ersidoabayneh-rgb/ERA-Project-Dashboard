@@ -393,19 +393,19 @@ export function computeEvmIndexScorePct(idx: number): number {
  * Cost Overrun Scoring Rule:
  * - < 5%: Full marks (100%)
  * - 5% to 10%: 75%
- * - > 10% to 15%: 50%
- * - > 15%: 0%
+ * - > 10% to 20%: 50%
+ * - > 20%: 0%
  */
 export function computeCostOverrunScorePct(overrunPct: number): number {
   if (!Number.isFinite(overrunPct) || overrunPct < 5) return 100;
   if (overrunPct <= 10) return 75;
-  if (overrunPct <= 15) return 50;
+  if (overrunPct <= 20) return 50;
   return 0;
 }
 
 /**
  * Time Overrun Scoring Rule:
- * - <= 10%: Full marks (100%)
+ * - 0% to <= 10%: Full marks (100%)
  * - > 10% to 20%: 50%
  * - > 20%: 0%
  */
@@ -1497,76 +1497,101 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   const g5CostPts = round2((g3SubW.costOverrun / g5SubSum) * 20);
   const g5ElapsedPts = round2(Math.max(0, 20 - g5TimePts - g5CostPts));
 
-  // 5.1 Time Overrun (default 35% of G5 = 7.0 pts) — unexcused delay excluding approved EOT
-  const elapsedPastRevPct = totalContractDays > 0 && elapsedDays > totalContractDays
-    ? ((elapsedDays - totalContractDays) / (origDays || totalContractDays)) * 100
-    : 0;
-  const effectiveExpectedPlan = (evmMetrics.revisedPlannedPct && evmMetrics.revisedPlannedPct > 0)
-    ? evmMetrics.revisedPlannedPct
-    : origPlanPct;
-  const contractorDelayPct = actualProgressVal >= 99.5
-    ? 0
-    : Math.max(0, effectiveExpectedPlan - actualProgressVal);
-  const effectiveTimeOverrunPct = Math.max(elapsedPastRevPct, contractorDelayPct);
+  // 5.1 Time Overrun (default 35% of G5 = 7.0 pts)
+  // After the original contract period is completed:
+  // Time Overrun % = (Days Passed Past Original Completion Date / Original Contract Period) × 100
+  const origCompletionMs =
+    startDt && !isNaN(startDt.getTime()) && origDays > 0
+      ? startDt.getTime() + origDays * 86_400_000
+      : null;
+  const origCompletionDateStr = origCompletionMs !== null
+    ? new Date(origCompletionMs).toISOString().slice(0, 10)
+    : 'N/A';
+  const isProjectCompleted =
+    project.status === 'Completed' ||
+    project.status === 'Completed and Closed' ||
+    actualProgressVal >= 100;
+  const parsedCompletionMs = project.completionDate
+    ? new Date(project.completionDate).getTime()
+    : NaN;
+  const timeEvalEndMs =
+    isProjectCompleted && !isNaN(parsedCompletionMs)
+      ? parsedCompletionMs
+      : todayRef.getTime();
+  const elapsedForOverrunDays =
+    startDt && !isNaN(startDt.getTime())
+      ? Math.max(0, (timeEvalEndMs - startDt.getTime()) / 86_400_000)
+      : 0;
+  const daysPastOrigCompletion =
+    origDays > 0 && elapsedForOverrunDays > origDays
+      ? elapsedForOverrunDays - origDays
+      : 0;
+  const isPastOrigCompletion = daysPastOrigCompletion > 0;
+  const elapsedPastRevPct =
+    totalContractDays > 0 && elapsedForOverrunDays > totalContractDays
+      ? ((elapsedForOverrunDays - totalContractDays) / (origDays || totalContractDays)) * 100
+      : 0;
+  const effectiveTimeOverrunPct =
+    origDays > 0 ? (daysPastOrigCompletion / origDays) * 100 : 0;
   const g5_1TimeOverrunScorePct = computeTimeOverrunScorePct(effectiveTimeOverrunPct);
   const timeTierLabel = effectiveTimeOverrunPct <= 10
-    ? '<= 10% Overrun (Full Marks - 100%)'
+    ? '0–10% Overrun (Full Marks - 100%)'
     : effectiveTimeOverrunPct <= 20
       ? '10–20% Overrun (50% Marks)'
       : '> 20% Overrun (Zero Marks - 0%)';
   const g5_1TimeSub = buildSubCriterion({
     id: 'G5-1',
-    name: 'Time Overrun (Excl. Approved EOT)',
+    name: 'Time Overrun (Past Original Completion Date)',
     maxPoints: g5TimePts,
     scorePct: g5_1TimeOverrunScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: `Weight: ${((g3SubW.timeOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5TimePts.toFixed(1)} base pts). <=10% = 100% (Full marks); 10–20% = 50%; >20% = 0%. Approved & interim EOT excluded.`,
-    deductionJustification: effectiveTimeOverrunPct <= 10
-      ? `No deduction: Unexcused time overrun/lag is ${effectiveTimeOverrunPct.toFixed(2)}% (<= 10% threshold = 100%). Excluded EOT: ${eotDays}d (+${interimEotDays}d interim).`
-      : effectiveTimeOverrunPct > 20
-        ? `BREACH — Full deduction (-${g5TimePts.toFixed(2)} pts): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% exceeds 20% threshold (0% score; EOT ${eotDays + interimEotDays}d excluded).`
-        : `Deducted ${round2(g5TimePts * (1 - g5_1TimeOverrunScorePct / 100)).toFixed(2)} pts (50% tier): Unexcused time overrun/lag of +${effectiveTimeOverrunPct.toFixed(2)}% is in 10–20% band (EOT ${eotDays + interimEotDays}d excluded).`,
+    ruleApplied: `Weight: ${((g3SubW.timeOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5TimePts.toFixed(1)} base pts). Calculated after original contract period ends: (Days Past Original Completion ÷ Original Days) × 100. 0–10% = 100%; >10–20% = 50%; >20% = 0%.`,
+    deductionJustification: !isPastOrigCompletion
+      ? `No deduction: Original contract period has not been exceeded (0d past ${origCompletionDateStr}, 0.00% overrun = 100% full marks). Ref EOT: ${eotDays}d (+${interimEotDays}d interim).`
+      : effectiveTimeOverrunPct <= 10
+        ? `No deduction: ${Math.round(daysPastOrigCompletion)}d passed past original completion (${origCompletionDateStr}) ÷ ${origDays}d orig. period = ${effectiveTimeOverrunPct.toFixed(2)}% (<= 10% = 100% full marks). Ref EOT: ${eotDays}d (+${interimEotDays}d interim).`
+        : effectiveTimeOverrunPct > 20
+          ? `BREACH — Full deduction (-${g5TimePts.toFixed(2)} pts): ${Math.round(daysPastOrigCompletion)}d passed past original completion (${origCompletionDateStr}) ÷ ${origDays}d orig. period = +${effectiveTimeOverrunPct.toFixed(2)}% (> 20% threshold = 0% score). Ref EOT: ${eotDays + interimEotDays}d.`
+          : `Deducted ${round2(g5TimePts * (1 - g5_1TimeOverrunScorePct / 100)).toFixed(2)} pts (50% tier): ${Math.round(daysPastOrigCompletion)}d passed past original completion (${origCompletionDateStr}) ÷ ${origDays}d orig. period = +${effectiveTimeOverrunPct.toFixed(2)}% (10–20% band). Ref EOT: ${eotDays + interimEotDays}d.`,
     evidenceMetrics: [
-      { label: 'Ctr Time Overrun / Lag', value: `${effectiveTimeOverrunPct.toFixed(2)}%`, status: effectiveTimeOverrunPct <= 10 ? 'positive' : effectiveTimeOverrunPct <= 20 ? 'warning' : 'critical' },
+      { label: 'Time Overrun %', value: `${effectiveTimeOverrunPct.toFixed(2)}%`, status: effectiveTimeOverrunPct <= 10 ? 'positive' : effectiveTimeOverrunPct <= 20 ? 'warning' : 'critical' },
       { label: 'Applied Band', value: timeTierLabel, status: effectiveTimeOverrunPct <= 10 ? 'positive' : effectiveTimeOverrunPct <= 20 ? 'warning' : 'critical' },
-      { label: 'Days Past Rev. Completion', value: `${Math.max(0, Math.round(elapsedDays - totalContractDays))}d`, status: elapsedPastRevPct <= 0 ? 'positive' : 'critical' },
-      { label: 'Excluded: Approved EOT', value: `${eotDays}d + ${interimEotDays}d interim`, status: 'neutral' }
+      { label: 'Days Past Orig. Completion', value: `${Math.round(daysPastOrigCompletion)}d / ${origDays}d (${origCompletionDateStr})`, status: !isPastOrigCompletion ? 'positive' : effectiveTimeOverrunPct <= 10 ? 'warning' : 'critical' },
+      { label: 'Ref: Days Past Rev. / EOT', value: `${Math.max(0, Math.round(elapsedForOverrunDays - totalContractDays))}d • ${eotDays}d (+${interimEotDays}d int.)`, status: 'neutral' }
     ]
   });
 
-  // 5.2 Cost Overrun (default 35% of G5 = 7.0 pts) — contractor-attributable (ex-VAT/PA/approved VOs)
-  const netBaseOverrunVsEvPct = evmMetrics.EV > 0 && netBaseAcExVatPa > evmMetrics.EV
-    ? ((netBaseAcExVatPa - evmMetrics.EV) / evmMetrics.EV) * 100
+  // 5.2 Cost Overrun (default 35% of G5 = 7.0 pts)
+  // Cost Overrun % = (Additional Cost Above Original Contract / Original Contract Amount) × 100
+  const additionalCostAboveOrig = Math.max(0, revContractVal - origContractVal);
+  const effectiveCostOverrunPct = origContractVal > 0
+    ? (additionalCostAboveOrig / origContractVal) * 100
     : 0;
-  const unapprovedExcessOverRevPct = revContractVal > 0 && netBaseAcExVatPa > revContractVal
-    ? ((netBaseAcExVatPa - revContractVal) / revContractVal) * 100
-    : 0;
-  const effectiveCostOverrunPct = Math.max(0, netBaseOverrunVsEvPct, unapprovedExcessOverRevPct);
   const g5_2CostScorePct = computeCostOverrunScorePct(effectiveCostOverrunPct);
   const costOverrunTierLabel = effectiveCostOverrunPct < 5
     ? '< 5% Overrun (Full Marks - 100%)'
     : effectiveCostOverrunPct <= 10
       ? '5–10% Overrun (75% Marks)'
-      : effectiveCostOverrunPct <= 15
-        ? '10–15% Overrun (50% Marks)'
-        : '> 15% Overrun (Zero Marks - 0%)';
+      : effectiveCostOverrunPct <= 20
+        ? '10–20% Overrun (50% Marks)'
+        : '> 20% Overrun (Zero Marks - 0%)';
   const g5_2CostSub = buildSubCriterion({
     id: 'G5-2',
-    name: 'Cost Overrun (Excl. VAT, PA & Approved VOs)',
+    name: 'Cost Overrun (vs. Original Contract Amount)',
     maxPoints: g5CostPts,
     scorePct: g5_2CostScorePct,
     attributionScope: 'Contractor-Attributable',
-    ruleApplied: `Weight: ${((g3SubW.costOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5CostPts.toFixed(1)} base pts). <5% = 100%; 5–10% = 75%; 10–15% = 50%; >15% = 0%. Excludes VAT, PA & approved VOs.`,
+    ruleApplied: `Weight: ${((g3SubW.costOverrun / g5SubSum) * 100).toFixed(0)}% of Group 5 (${g5CostPts.toFixed(1)} base pts). (Additional Cost Above Original ÷ Original Contract) × 100. <5% = 100%; 5–10% = 75%; >10–20% = 50%; >20% = 0%.`,
     deductionJustification: effectiveCostOverrunPct < 5
-      ? `No deduction: Contractor-attributable cost overrun is ${effectiveCostOverrunPct.toFixed(2)}% (< 5% threshold = 100%). Excluded VO: ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}%, PA: ETB ${(actualPaToDate / 1e6).toFixed(2)}M.`
-      : effectiveCostOverrunPct > 15
-        ? `BREACH — Full deduction (-${g5CostPts.toFixed(2)} pts): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% exceeds 15% threshold (0% score; VOs & PA excluded).`
-        : `Deducted ${round2(g5CostPts * (1 - g5_2CostScorePct / 100)).toFixed(2)} pts (${g5_2CostScorePct.toFixed(0)}% tier): Contractor-attributable cost overrun of +${effectiveCostOverrunPct.toFixed(2)}% falls in ${costOverrunTierLabel} (VOs & PA excluded).`,
+      ? `No deduction: Additional cost of ETB ${(additionalCostAboveOrig / 1e6).toFixed(2)}M ÷ ETB ${(origContractVal / 1e6).toFixed(2)}M original contract = ${effectiveCostOverrunPct.toFixed(2)}% (< 5% threshold = 100% full marks).`
+      : effectiveCostOverrunPct > 20
+        ? `BREACH — Full deduction (-${g5CostPts.toFixed(2)} pts): Additional cost of ETB ${(additionalCostAboveOrig / 1e6).toFixed(2)}M ÷ ETB ${(origContractVal / 1e6).toFixed(2)}M original contract = +${effectiveCostOverrunPct.toFixed(2)}% (> 20% threshold = 0% score).`
+        : `Deducted ${round2(g5CostPts * (1 - g5_2CostScorePct / 100)).toFixed(2)} pts (${g5_2CostScorePct.toFixed(0)}% tier): Additional cost of ETB ${(additionalCostAboveOrig / 1e6).toFixed(2)}M ÷ ETB ${(origContractVal / 1e6).toFixed(2)}M original contract = +${effectiveCostOverrunPct.toFixed(2)}% (${costOverrunTierLabel}).`,
     evidenceMetrics: [
-      { label: 'Ctr Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct < 5 ? 'positive' : effectiveCostOverrunPct <= 15 ? 'warning' : 'critical' },
-      { label: 'Applied Band', value: costOverrunTierLabel, status: effectiveCostOverrunPct < 5 ? 'positive' : effectiveCostOverrunPct <= 15 ? 'warning' : 'critical' },
-      { label: 'Base AC (ex-VAT/PA) vs EV', value: `ETB ${(netBaseAcExVatPa / 1e6).toFixed(1)}M / ${(evmMetrics.EV / 1e6).toFixed(1)}M`, status: netBaseAcExVatPa <= evmMetrics.EV ? 'positive' : 'warning' },
-      { label: 'Excluded: Approved VO / PA', value: `${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(1)}% / ETB ${(actualPaToDate / 1e6).toFixed(1)}M`, status: 'neutral' }
+      { label: 'Cost Overrun %', value: `${effectiveCostOverrunPct.toFixed(2)}%`, status: effectiveCostOverrunPct < 5 ? 'positive' : effectiveCostOverrunPct <= 20 ? 'warning' : 'critical' },
+      { label: 'Applied Band', value: costOverrunTierLabel, status: effectiveCostOverrunPct < 5 ? 'positive' : effectiveCostOverrunPct <= 20 ? 'warning' : 'critical' },
+      { label: 'Add. Cost / Original', value: `ETB ${(additionalCostAboveOrig / 1e6).toFixed(2)}M / ${(origContractVal / 1e6).toFixed(2)}M`, status: additionalCostAboveOrig <= 0 ? 'positive' : effectiveCostOverrunPct < 5 ? 'positive' : 'warning' },
+      { label: 'Ref: Base AC vs EV / PA', value: `ETB ${(netBaseAcExVatPa / 1e6).toFixed(1)}M / ${(evmMetrics.EV / 1e6).toFixed(1)}M · PA ${(actualPaToDate / 1e6).toFixed(1)}M`, status: 'neutral' }
     ]
   });
 
@@ -1893,7 +1918,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       groupNumber: 5,
       id: 'cost_time_compliance',
       name: groupLabel('costTimeCompliance', '5. Performance Overrun Criteria'),
-      objective: groupObjective('costTimeCompliance', 'Time overrun (excl. approved EOT), Cost overrun (excl. VAT, PA & approved VOs), and Progress vs. elapsed time.'),
+      objective: groupObjective('costTimeCompliance', 'Time overrun (past original completion date ÷ original days), Cost overrun (additional cost ÷ original contract), and Progress vs. elapsed time.'),
       maxWeight: wG5,
       earnedPoints: g5Scaled.earned,
       deductionPoints: round2(Math.max(0, wG5 - g5Scaled.earned)),
@@ -1902,7 +1927,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       grade: g5Grade.grade,
       letter: g5Grade.letter,
       statusColor: g5Grade.badgeClass,
-      summaryFinding: `Time overrun/lag +${effectiveTimeOverrunPct.toFixed(1)}% (EOT ${eotDays + interimEotDays}d excl.), Cost overrun +${effectiveCostOverrunPct.toFixed(1)}% (VO/PA/VAT excl.), Progress vs Elapsed ${elapsedPaceRatioPct.toFixed(1)}% (${actualProgressVal.toFixed(1)}% / ${timeElapsedVsRevPct.toFixed(1)}%).`,
+      summaryFinding: `Time overrun +${effectiveTimeOverrunPct.toFixed(1)}% (${Math.round(daysPastOrigCompletion)}d past orig. / ${origDays}d), Cost overrun +${effectiveCostOverrunPct.toFixed(1)}% (ETB ${(additionalCostAboveOrig / 1e6).toFixed(2)}M / ${(origContractVal / 1e6).toFixed(2)}M), Progress vs Elapsed ${elapsedPaceRatioPct.toFixed(1)}% (${actualProgressVal.toFixed(1)}% / ${timeElapsedVsRevPct.toFixed(1)}%).`,
       subCriteria: g5Scaled.subs,
       linkedGoalIds: ['G2', 'G3', 'G4']
     },
@@ -1979,12 +2004,12 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
   if (evmMetrics.CPI >= 1.0) highlights.push(`Cost efficiency positive (CPI ${evmMetrics.CPI.toFixed(3)}, CV ETB ${(evmMetrics.CV / 1e6).toFixed(2)}M).`);
   else if (evmMetrics.CPI < 0.90) redFlags.push(`Cost efficiency deficit: CPI ${evmMetrics.CPI.toFixed(3)} (Actual Cost exceeds Earned Value).`);
 
-  if (effectiveCostOverrunPct < 5) highlights.push(`Contractor-attributable cost overrun within <5% full-marks threshold (+${effectiveCostOverrunPct.toFixed(1)}%).`);
-  else if (effectiveCostOverrunPct > 15) redFlags.push(`Cost overrun breach: +${effectiveCostOverrunPct.toFixed(1)}% (>15% threshold — 0% score, VOs/PA excluded).`);
-  else redFlags.push(`Contractor-attributable cost overrun: +${effectiveCostOverrunPct.toFixed(1)}% (${effectiveCostOverrunPct <= 10 ? '5–10% = 75% band' : '10–15% = 50% band'}).`);
+  if (effectiveCostOverrunPct < 5) highlights.push(`Cost overrun within <5% full-marks threshold (+${effectiveCostOverrunPct.toFixed(1)}% vs original contract).`);
+  else if (effectiveCostOverrunPct > 20) redFlags.push(`Cost overrun breach: +${effectiveCostOverrunPct.toFixed(1)}% (>20% threshold — 0% score vs original contract).`);
+  else redFlags.push(`Cost overrun vs original contract: +${effectiveCostOverrunPct.toFixed(1)}% (${effectiveCostOverrunPct <= 10 ? '5–10% = 75% band' : '10–20% = 50% band'}).`);
 
-  if (effectiveTimeOverrunPct > 20) redFlags.push(`Time overrun breach: +${effectiveTimeOverrunPct.toFixed(1)}% (>20% threshold — 0% score, EOT excluded).`);
-  else if (effectiveTimeOverrunPct > 10) redFlags.push(`Contractor-attributable time overrun/lag: +${effectiveTimeOverrunPct.toFixed(1)}% (10–20% = 50% band, EOT excluded).`);
+  if (effectiveTimeOverrunPct > 20) redFlags.push(`Time overrun breach: +${effectiveTimeOverrunPct.toFixed(1)}% (${Math.round(daysPastOrigCompletion)}d past orig. completion; >20% = 0% score).`);
+  else if (effectiveTimeOverrunPct > 10) redFlags.push(`Time overrun past original completion: +${effectiveTimeOverrunPct.toFixed(1)}% (${Math.round(daysPastOrigCompletion)}d / ${origDays}d; 10–20% = 50% band).`);
 
   if (expiredBonds.length === 0 && bondsList.length > 0) highlights.push(`All ${bondsList.length} contractual bonds & insurance policies verified active/recovered.`);
   else if (expiredBonds.length > 0) redFlags.push(`${expiredBonds.length} expired bond/insurance security requiring immediate renewal (${expiredBonds.map(b => b.type).join(', ')}).`);
@@ -2068,9 +2093,9 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       case 'G4-4':
         return `Raise Laboratory Management (SC5.7: ${sc57Val.toFixed(0)}%), RFI handling (SC5.4: ${sc54Val.toFixed(0)}%), and Supplier QA (SC5.8: ${sc58Val.toFixed(0)}%).`;
       case 'G5-1':
-        return `Accelerate execution to close unexcused time overrun/lag (+${effectiveTimeOverrunPct.toFixed(1)}%) excluding approved EOT (${eotDays + interimEotDays}d).`;
+        return `Accelerate execution to limit time overrun beyond original completion date (${origCompletionDateStr}; currently ${Math.round(daysPastOrigCompletion)}d / ${origDays}d = +${effectiveTimeOverrunPct.toFixed(1)}%).`;
       case 'G5-2':
-        return `Improve site cost efficiency to bring net base cost (ex-VAT/PA) back within Earned Value (contractor-attributable overrun currently +${effectiveCostOverrunPct.toFixed(1)}%).`;
+        return `Control additional cost above original contract (currently ETB ${(additionalCostAboveOrig / 1e6).toFixed(2)}M / ${(origContractVal / 1e6).toFixed(2)}M = +${effectiveCostOverrunPct.toFixed(1)}%).`;
       case 'G5-3':
         return `Raise physical execution pace (${actualProgressVal.toFixed(1)}%) to match elapsed revised contract duration (${timeElapsedVsRevPct.toFixed(1)}%, ratio ${elapsedPaceRatioPct.toFixed(1)}%).`;
       case 'G6-1':
@@ -2164,7 +2189,7 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       totalDeductions,
       highlights,
       redFlags,
-      narrative: `Standardized 6-group evaluation of ${contractorLabel} on ${projectLabel} for ${selectedMonth} yields ${totalEarnedPoints.toFixed(2)} / ${totalMaxWeight.toFixed(2)} (${overallAuditGrade.grade}, Grade ${overallAuditGrade.letter}, Scale ${overallAuditGrade.scaleValue.toFixed(2)}/5.00). EVM stands at SPI ${spiValue.toFixed(3)} / CPI ${evmMetrics.CPI.toFixed(3)} (CSI ${csiValue.toFixed(3)}). Contractor-attributable cost and time overruns (excluding approved VOs, price adjustment, VAT & excusable EOT) measure +${effectiveCostOverrunPct.toFixed(1)}% and +${effectiveTimeOverrunPct.toFixed(1)}%, with -${totalDeductions.toFixed(2)} pts in total deductions.`
+      narrative: `Standardized 6-group evaluation of ${contractorLabel} on ${projectLabel} for ${selectedMonth} yields ${totalEarnedPoints.toFixed(2)} / ${totalMaxWeight.toFixed(2)} (${overallAuditGrade.grade}, Grade ${overallAuditGrade.letter}, Scale ${overallAuditGrade.scaleValue.toFixed(2)}/5.00). EVM stands at SPI ${spiValue.toFixed(3)} / CPI ${evmMetrics.CPI.toFixed(3)} (CSI ${csiValue.toFixed(3)}). Cost overrun (additional cost vs original contract) is +${effectiveCostOverrunPct.toFixed(1)}% and time overrun (days past original completion vs original duration) is +${effectiveTimeOverrunPct.toFixed(1)}%, with -${totalDeductions.toFixed(2)} pts in total deductions.`
     },
     groups,
     actionPlan,
@@ -2372,12 +2397,12 @@ export function evaluateContractorPerformance(input: ContractorEvaluationInput):
       grade: group5Grade.grade,
       letter: group5Grade.letter,
       pointsEarned: group5Earned,
-      criteria: 'Time overrun (excl. approved EOT), Cost overrun (excl. VAT, PA & approved VOs), and Progress vs. elapsed time.',
+      criteria: 'Time overrun (days past original completion ÷ original days), Cost overrun (additional cost ÷ original contract), and Progress vs. elapsed time.',
       evaluationBasis: 'Group 5 Performance Overrun Audit',
-      telemetrySummary: `Time Overrun/Lag: +${effectiveTimeOverrunPct.toFixed(1)}% · Cost Overrun: +${effectiveCostOverrunPct.toFixed(1)}% · Elapsed: ${timeElapsedVsRevPct.toFixed(1)}% · Progress/Elapsed: ${elapsedPaceRatioPct.toFixed(1)}%`,
+      telemetrySummary: `Time Overrun: +${effectiveTimeOverrunPct.toFixed(1)}% (${Math.round(daysPastOrigCompletion)}d/${origDays}d) · Cost Overrun: +${effectiveCostOverrunPct.toFixed(1)}% · Elapsed: ${timeElapsedVsRevPct.toFixed(1)}% · Progress/Elapsed: ${elapsedPaceRatioPct.toFixed(1)}%`,
       attribution: {
         contractor: g5_2CostSub.deductionJustification,
-        employerOrExternal: `Excluded context — Approved VO: ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%; PA: ETB ${(actualPaToDate / 1e6).toFixed(2)}M; Approved EOT: ${eotDays + interimEotDays}d.`
+        employerOrExternal: `Reference context — Approved VO: ${variationPct >= 0 ? '+' : ''}${variationPct.toFixed(2)}%; PA: ETB ${(actualPaToDate / 1e6).toFixed(2)}M; Approved EOT: ${eotDays + interimEotDays}d.`
       },
       finding: groups[4].summaryFinding,
       statusColor: group5Grade.badgeClass,
