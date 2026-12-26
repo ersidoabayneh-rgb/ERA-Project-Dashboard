@@ -21,6 +21,7 @@ import {
 
 interface Props {
   staffFees: ContractStaffRateCondition1[];
+  dlpStaffFees?: ContractStaffRateCondition1[];
   reimbursableList: ContractReimbursableCondition1[];
   contingencyPct: number;
   vatPct: number;
@@ -38,6 +39,7 @@ interface Props {
 
 export const ContractCurrencySplitSettingsPanel: React.FC<Props> = ({
   staffFees,
+  dlpStaffFees = [],
   reimbursableList,
   contingencyPct,
   vatPct,
@@ -335,10 +337,19 @@ export const ContractCurrencySplitSettingsPanel: React.FC<Props> = ({
     }));
   };
 
-  // Aggregated Summary of the split configuration
+  // Aggregated Summary of the split configuration (including Construction, DLP, and Reimbursables)
   const splitSummary = useMemo(() => {
-    const totalStaffFeesEtb = localStaff.reduce((sum, s) => sum + (Number(s.totalEtb) || 0), 0);
-    const totalStaffFeesUsd = localStaff.reduce((sum, s) => sum + (Number(s.totalUsd) || 0), 0);
+    const constrStaffEtb = localStaff.reduce((sum, s) => sum + ((Number(s.mmConstr) || 0) * (Number(s.rateEtb) || 0)), 0);
+    const constrStaffUsd = localStaff.reduce((sum, s) => sum + ((Number(s.mmConstr) || 0) * (Number(s.rateUsd) || 0)), 0);
+
+    const filteredDlp = (dlpStaffFees || []).filter(
+      s => s.category !== 'Head Office' && !s.position?.toLowerCase().includes('project coordinator')
+    );
+    const dlpStaffEtb = filteredDlp.reduce((sum, s) => sum + ((Number(s.mmDlp) || 0) * (Number(s.rateEtb) || 0)), 0);
+    const dlpStaffUsd = filteredDlp.reduce((sum, s) => sum + ((Number(s.mmDlp) || 0) * (Number(s.rateUsd) || 0)), 0);
+
+    const totalStaffFeesEtb = constrStaffEtb + dlpStaffEtb;
+    const totalStaffFeesUsd = constrStaffUsd + dlpStaffUsd;
 
     const totalReimbEtb = localReimb.reduce((sum, r) => sum + (Number(r.amountEtb) || 0), 0);
     const totalReimbUsd = localReimb.reduce((sum, r) => sum + (Number(r.amountUsd) || 0), 0);
@@ -379,7 +390,7 @@ export const ContractCurrencySplitSettingsPanel: React.FC<Props> = ({
       overallEquivalentInEtb,
       overallUsdSharePct
     };
-  }, [localStaff, localReimb, contingencyPct, vatPct, exchangeRate]);
+  }, [localStaff, dlpStaffFees, localReimb, contingencyPct, vatPct, exchangeRate]);
 
   // Filtering Staff
   const filteredStaff = useMemo(() => {
@@ -409,58 +420,43 @@ export const ContractCurrencySplitSettingsPanel: React.FC<Props> = ({
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 border-2 border-purple-300 dark:border-purple-800 rounded-3xl shadow-lg overflow-hidden animate-in fade-in duration-200">
-      {/* Top Banner Header */}
-      <div className="px-6 py-5 bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-3 bg-purple-500/20 border border-purple-400/30 rounded-2xl">
-            <Sliders className="w-6 h-6 text-purple-300" />
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+      {/* Clean Single-Level Header */}
+      <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div className="text-xs text-slate-500 flex items-center gap-2">
+            <span>Currency Proportion Configurator</span>
+            <span aria-hidden="true">·</span>
+            <span>ETB & USD Mixed Remuneration</span>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-500/30 text-purple-200 border border-purple-400/30 uppercase tracking-wider">
-                Financial Split Engine
-              </span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                Mixed Currency (ETB & USD)
-              </span>
-            </div>
-            <h3 className="text-xl font-black tracking-tight mt-1">
-              USD / ETB Remuneration & Expense Split Settings
-            </h3>
-            <p className="text-xs text-purple-200/80 mt-0.5 max-w-2xl">
-              Configure precise percentage splits or individual fixed remuneration amounts between USD and ETB for supervisory staff positions and reimbursable expense items.
-            </p>
-          </div>
+          <h3 className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+            USD / ETB Remuneration & Expense Split Settings
+          </h3>
         </div>
 
-        {/* Operational Exchange Rate Input & Quick Save */}
-        <div className="flex flex-wrap items-center gap-3 self-end md:self-auto">
-          <div className="bg-white/10 backdrop-blur-md px-3 py-2 rounded-xl border border-white/20 flex items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-purple-200">Operational Rate:</span>
-            <div className="flex items-center gap-1 font-mono font-bold text-sm bg-black/30 px-2 py-1 rounded-lg border border-purple-300/30">
-              <span className="text-xs text-purple-300">1 USD =</span>
-              <input
-                type="number"
-                step="0.01"
-                min="1"
-                value={exchangeRate}
-                onChange={(e) => handleExchangeRateChange(parseFloat(e.target.value) || 125.0)}
-                className="w-16 text-right bg-transparent text-emerald-300 focus:outline-none focus:ring-1 focus:ring-purple-400 rounded px-1"
-                title="Operational exchange rate used for percentage split conversion"
-              />
-              <span className="text-xs text-purple-300">ETB</span>
-            </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono tabular-nums">
+            <span className="text-slate-500 font-sans">1 USD =</span>
+            <input
+              type="number"
+              step="0.01"
+              min="1"
+              value={exchangeRate}
+              onChange={(e) => handleExchangeRateChange(parseFloat(e.target.value) || 125.0)}
+              className="w-16 text-right bg-transparent font-bold text-slate-900 dark:text-white focus:outline-none"
+              title="Operational exchange rate used for percentage split conversion"
+            />
+            <span className="text-slate-500 font-sans">ETB</span>
           </div>
 
           {!isReadonly && (
             <button
               type="button"
               onClick={handleApply}
-              className="px-5 py-2.5 rounded-xl font-bold text-xs bg-emerald-500 hover:bg-emerald-600 text-white shadow-md transition flex items-center gap-2 cursor-pointer"
+              className="px-4 py-1.5 rounded-lg font-semibold text-xs bg-emerald-600 hover:bg-emerald-700 text-white transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Apply Splits to Contract Schedule</span>
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Apply Splits</span>
             </button>
           )}
 
@@ -468,208 +464,138 @@ export const ContractCurrencySplitSettingsPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-2 rounded-xl text-xs font-semibold text-purple-200 hover:text-white bg-white/10 hover:bg-white/20 transition cursor-pointer"
+              className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer whitespace-nowrap"
             >
-              Close Panel
+              Close
             </button>
           )}
         </div>
       </div>
 
-      {/* Live Financial Split Impact Summary Strip */}
-      <div className="px-6 py-4 bg-purple-50/70 dark:bg-purple-950/30 border-b border-purple-200 dark:border-purple-800/60">
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-purple-100 dark:border-purple-900/40 shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Staff Remuneration</span>
-            <div className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-              {fmt(splitSummary.totalStaffFeesEtb)} ETB
-            </div>
-            <div className="text-xs font-mono font-bold text-purple-600 dark:text-purple-300 mt-0.5">
-              ${fmt(splitSummary.totalStaffFeesUsd)} USD
-            </div>
+      {/* Hairline Financial Split Impact Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
+        <div className="px-5 py-3">
+          <span className="text-[11px] font-medium text-slate-500 block">Staff Fees (Constr + DLP)</span>
+          <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white mt-0.5">
+            {fmt(splitSummary.totalStaffFeesEtb)} ETB
           </div>
-
-          <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-purple-100 dark:border-purple-900/40 shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Reimbursables (Table 4)</span>
-            <div className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-              {fmt(splitSummary.totalReimbEtb)} ETB
-            </div>
-            <div className="text-xs font-mono font-bold text-purple-600 dark:text-purple-300 mt-0.5">
-              ${fmt(splitSummary.totalReimbUsd)} USD
-            </div>
+          <div className="text-[11px] font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+            ${fmt(splitSummary.totalStaffFeesUsd)} USD
           </div>
-
-          <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-purple-100 dark:border-purple-900/40 shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Direct Subtotal (A+B)</span>
-            <div className="text-xs font-mono font-bold text-slate-900 dark:text-white mt-1">
-              {fmt(splitSummary.directSubtotalEtb)} ETB
-            </div>
-            <div className="text-xs font-mono font-bold text-purple-600 dark:text-purple-300 mt-0.5">
-              ${fmt(splitSummary.directSubtotalUsd)} USD
-            </div>
+        </div>
+        <div className="px-5 py-3">
+          <span className="text-[11px] font-medium text-slate-500 block">Reimbursables</span>
+          <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white mt-0.5">
+            {fmt(splitSummary.totalReimbEtb)} ETB
           </div>
-
-          <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-purple-100 dark:border-purple-900/40 shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Contingency ({contingencyPct}%)</span>
-            <div className="text-xs font-mono font-semibold text-amber-600 mt-1">
-              +{fmt(splitSummary.contingencyEtb)} ETB
-            </div>
-            <div className="text-xs font-mono font-semibold text-purple-600 dark:text-purple-300 mt-0.5">
-              +${fmt(splitSummary.contingencyUsd)} USD
-            </div>
+          <div className="text-[11px] font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+            ${fmt(splitSummary.totalReimbUsd)} USD
           </div>
-
-          <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-purple-100 dark:border-purple-900/40 shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">VAT ({vatPct}%)</span>
-            <div className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-400 mt-1">
-              +{fmt(splitSummary.vatEtb)} ETB
-            </div>
-            <div className="text-xs font-mono font-semibold text-purple-600 dark:text-purple-300 mt-0.5">
-              +${fmt(splitSummary.vatUsd)} USD
-            </div>
+        </div>
+        <div className="px-5 py-3">
+          <span className="text-[11px] font-medium text-slate-500 block">Combined Total (ETB + USD×Rate)</span>
+          <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white mt-0.5">
+            {fmt(splitSummary.overallEquivalentInEtb)} ETB
           </div>
-
-          <div className="p-3 rounded-2xl bg-purple-600 text-white shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-purple-200 tracking-wider block">Total Contract Price</span>
-            <div className="text-xs font-mono font-black mt-1">
-              {fmt(splitSummary.grandTotalEtb)} ETB
-            </div>
-            <div className="text-xs font-mono font-black text-purple-200 mt-0.5">
-              ${fmt(splitSummary.grandTotalUsd)} USD
-            </div>
-            <div className="text-[9px] font-semibold text-purple-200/80 mt-1 border-t border-purple-400/40 pt-0.5">
-              Foreign Share: {splitSummary.overallUsdSharePct.toFixed(1)}% USD
-            </div>
+          <div className="text-[11px] font-mono tabular-nums text-slate-500">
+            ETB {fmt(splitSummary.grandTotalEtb)} + ${fmt(splitSummary.grandTotalUsd)}
+          </div>
+        </div>
+        <div className="px-5 py-3">
+          <span className="text-[11px] font-medium text-slate-500 block">Currency Proportion</span>
+          <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white mt-0.5">
+            {(100 - splitSummary.overallUsdSharePct).toFixed(1)}% ETB · {splitSummary.overallUsdSharePct.toFixed(1)}% USD
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-slate-500">
+            1 USD = {exchangeRate.toFixed(2)} ETB
           </div>
         </div>
       </div>
 
       {/* Quick Global Presets & Sub-Navigation */}
-      <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50 dark:bg-slate-800/40">
+      <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1">
-            <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-            Quick Presets:
-          </span>
+          <span className="text-xs font-semibold text-slate-500">Presets:</span>
           <button
             type="button"
             disabled={isReadonly}
             onClick={() => applyPresetToAll(50, 'all')}
-            className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-50 transition cursor-pointer"
+            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
           >
-            50% USD / 50% ETB All
+            50% USD / 50% ETB
           </button>
           <button
             type="button"
             disabled={isReadonly}
             onClick={() => applyPresetToAll(30, 'all')}
-            className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-50 transition cursor-pointer"
+            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
           >
-            30% USD / 70% ETB All
+            30% USD / 70% ETB
           </button>
           <button
             type="button"
             disabled={isReadonly}
             onClick={() => applyPresetToAll(40, 'key')}
-            className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 transition cursor-pointer"
+            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
           >
-            40% USD Key Personnel Only
+            40% USD Key Staff Only
           </button>
           <button
             type="button"
             disabled={isReadonly}
             onClick={() => applyPresetToAll(0, 'all')}
-            className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 transition cursor-pointer"
+            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
           >
-            100% ETB (Reset USD)
+            100% ETB
           </button>
-        </div>
-
-        {/* Section Tabs */}
-        <div className="flex items-center gap-1.5 bg-slate-200 dark:bg-slate-700 p-1 rounded-xl text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => setActiveSubSection('all')}
-            className={`px-3 py-1 rounded-lg transition cursor-pointer ${
-              activeSubSection === 'all'
-                ? 'bg-purple-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-            }`}
-          >
-            All Items ({localStaff.length + localReimb.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSubSection('staff')}
-            className={`px-3 py-1 rounded-lg transition cursor-pointer ${
-              activeSubSection === 'staff'
-                ? 'bg-purple-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-            }`}
-          >
-            Staff Positions ({localStaff.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSubSection('reimbursables')}
-            className={`px-3 py-1 rounded-lg transition cursor-pointer ${
-              activeSubSection === 'reimbursables'
-                ? 'bg-purple-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-            }`}
-          >
-            Reimbursables ({localReimb.length})
-          </button>
-        </div>
-      </div>
-
-      {/* DEDICATED EXCHANGE RATE MANAGEMENT TOOL & ADVANCED SPLIT-EDITING TOGGLE */}
-      <div className="px-6 py-4 bg-purple-100/50 dark:bg-purple-950/40 border-b border-purple-200 dark:border-purple-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-purple-600 text-white rounded-xl shadow-xs">
-            <Coins className="w-5 h-5" />
-          </div>
-          <div>
-            <h5 className="text-xs font-bold uppercase tracking-wider text-purple-900 dark:text-purple-200 flex items-center gap-2">
-              <span>Exchange Rate Management & Cascade Tool</span>
-              <span className="px-2 py-0.5 rounded text-[10px] bg-purple-200 dark:bg-purple-900 text-purple-800 dark:text-purple-300 font-mono">
-                1 USD = {exchangeRate} ETB
-              </span>
-            </h5>
-            <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-              Update exchange rate and trigger cascade recalculation across all dashboard tables and USD payments.
-            </p>
-          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {/* Advanced Split-Editing Mode Toggle */}
-          <label className="flex items-center gap-2 cursor-pointer bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-purple-300 dark:border-purple-700 shadow-2xs">
+          <label className="flex items-center gap-1.5 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
             <input
               type="checkbox"
               checked={advancedSplitMode}
               onChange={(e) => setAdvancedSplitMode(e.target.checked)}
-              className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+              className="w-3.5 h-3.5 rounded text-indigo-600 cursor-pointer"
             />
-            <span className="text-xs font-black text-purple-900 dark:text-purple-200">
-              Advanced Split-Editing Mode (Simultaneous ETB & USD Inputs)
-            </span>
+            <span>Direct ETB & USD Inputs</span>
           </label>
 
-          {!isReadonly && (
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-medium">
             <button
               type="button"
-              onClick={() => {
-                handleExchangeRateChange(exchangeRate);
-                handleApply();
-              }}
-              className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white rounded-xl font-bold text-xs shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-              title="Recalculate all USD splits and cascade updates across all dashboard contract & invoice tables"
+              onClick={() => setActiveSubSection('all')}
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                activeSubSection === 'all'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>⚡ Trigger Cascade Update of All USD Payments</span>
+              All ({localStaff.length + localReimb.length})
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setActiveSubSection('staff')}
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                activeSubSection === 'staff'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Staff ({localStaff.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubSection('reimbursables')}
+              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                activeSubSection === 'reimbursables'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Reimbursables ({localReimb.length})
+            </button>
+          </div>
         </div>
       </div>
 
@@ -897,6 +823,147 @@ export const ContractCurrencySplitSettingsPanel: React.FC<Props> = ({
                             <div className="text-xs text-purple-600 dark:text-purple-400 font-semibold mt-0.5">
                               Total: ${fmt(staff.totalUsd)}
                             </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* SECTION 2: REIMBURSABLE EXPENSES SPLIT */}
+        {(activeSubSection === 'all' || activeSubSection === 'reimbursables') && (
+          <div className="space-y-4">
+            <div className="border-b border-slate-200 dark:border-slate-800 pb-3">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                Reimbursable Expenses Split (Table B)
+              </h4>
+              <p className="text-xs text-slate-500">
+                Assign ETB and USD proportions or fixed contract amounts for direct operating expenses.
+              </p>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase text-[10px] font-bold">
+                  <tr className="border-b border-slate-200 dark:border-slate-700">
+                    <th className="py-2.5 px-3 w-12 text-center">#</th>
+                    <th className="py-2.5 px-4 min-w-[220px]">Expense Item</th>
+                    <th className="py-2.5 px-3 text-center w-28">Split Mode</th>
+                    <th className="py-2.5 px-4 min-w-[220px]">Currency Split</th>
+                    <th className="py-2.5 px-4 text-right min-w-[130px] text-emerald-700 dark:text-emerald-400">Amount (ETB)</th>
+                    <th className="py-2.5 px-4 text-right min-w-[130px] text-indigo-700 dark:text-indigo-300">Amount (USD)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {localReimb.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-400">
+                        No reimbursable items defined.
+                      </td>
+                    </tr>
+                  ) : (
+                    localReimb.map((item, idx) => {
+                      const isPct = item.splitType !== 'fixed';
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 text-center font-mono text-slate-400 font-bold">
+                            {item.no || idx + 1}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {item.item || item.description}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {item.unit || 'Month'} · Qty {item.contractQty || 1}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100 dark:bg-slate-800 text-[11px] font-medium">
+                              <button
+                                type="button"
+                                disabled={isReadonly}
+                                onClick={() => handleReimbSplitTypeChange(item.id, 'percentage')}
+                                className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                                  isPct ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs font-semibold' : 'text-slate-500'
+                                }`}
+                              >
+                                %
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isReadonly}
+                                onClick={() => handleReimbSplitTypeChange(item.id, 'fixed')}
+                                className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                                  !isPct ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs font-semibold' : 'text-slate-500'
+                                }`}
+                              >
+                                Fixed
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4">
+                            {advancedSplitMode || !isPct ? (
+                              <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+                                <input
+                                  type="number"
+                                  step="100"
+                                  disabled={isReadonly}
+                                  value={item.amountEtb || 0}
+                                  onChange={(e) => handleReimbFixedAmountChange(item.id, 'ETB', parseFloat(e.target.value) || 0)}
+                                  className="w-full px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-right font-semibold"
+                                />
+                                <input
+                                  type="number"
+                                  step="10"
+                                  disabled={isReadonly}
+                                  value={item.amountUsd || 0}
+                                  onChange={(e) => handleReimbFixedAmountChange(item.id, 'USD', parseFloat(e.target.value) || 0)}
+                                  className="w-full px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-right font-semibold"
+                                />
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                <div className="flex justify-between text-[11px] font-mono tabular-nums">
+                                  <span className="text-emerald-700 dark:text-emerald-400">
+                                    ETB {item.etbPercentage ?? (100 - (item.usdPercentage || 0))}%
+                                  </span>
+                                  <span className="text-indigo-600 dark:text-indigo-300">
+                                    USD {item.usdPercentage || 0}%
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="range"
+                                    min="0"
+                                    max="100"
+                                    step="5"
+                                    disabled={isReadonly}
+                                    value={item.usdPercentage || 0}
+                                    onChange={(e) => handleReimbPercentageChange(item.id, parseInt(e.target.value, 10) || 0)}
+                                    className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+                                  />
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    disabled={isReadonly}
+                                    value={item.usdPercentage || 0}
+                                    onChange={(e) => handleReimbPercentageChange(item.id, parseInt(e.target.value, 10) || 0)}
+                                    className="w-12 text-center bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-1 py-0.5 font-mono text-xs"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                            {fmt(item.amountEtb)} ETB
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-300">
+                            ${fmt(item.amountUsd)}
                           </td>
                         </tr>
                       );

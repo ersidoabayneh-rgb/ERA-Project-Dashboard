@@ -297,8 +297,8 @@ export default function SupervisionConsultantView({
   }, [project.supervisionConsultant, project.consultant, project.signDate, project.startDate, project.id, project.enableUsdPayments]);
 
   const [activeTab, setActiveTab] = useState<
-    'contract_data' | 'personnel' | 'invoices' | 'kpis' | 'history' | 'personnel_audit'
-  >(() => ((currentUser?.role || '').toLowerCase().includes('contractor') ? 'kpis' : 'contract_data'));
+    'contract_terms' | 'remuneration' | 'personnel' | 'invoices' | 'kpis' | 'history' | 'personnel_audit'
+  >(() => ((currentUser?.role || '').toLowerCase().includes('contractor') ? 'kpis' : 'contract_terms'));
 
   const [viewCurrency, setViewCurrency] = useState<'ETB' | 'USD'>('ETB');
   const activeExchangeRate = consultant.exchangeRate || project.usdExchangeRate || 125.0;
@@ -578,11 +578,15 @@ export default function SupervisionConsultantView({
   );
 
   const totalContractPriceE = useMemo(() => {
+    const usdMultiplier = isUsdColumnsVisible ? activeExchangeRate : 0;
     const c1 = consultant.contractAmountSchedule?.condition1;
     if (c1?.summary?.subTotal && c1.summary.subTotal > 0) {
+      const etb = c1.summary.subTotal;
+      const usd = c1.summary.subTotalUsd || consultant.revisedFeeUsd || consultant.originalFeeUsd || 0;
       return {
-        etb: c1.summary.subTotal,
-        usd: c1.summary.subTotalUsd || consultant.revisedFeeUsd || consultant.originalFeeUsd || 0
+        etb,
+        usd,
+        combinedEtb: etb + usd * usdMultiplier
       };
     }
     if (c1) {
@@ -610,24 +614,46 @@ export default function SupervisionConsultantView({
       const grandEtb = directEtb * (1 + contPct / 100) * (1 + vatPct / 100);
       const grandUsd = directUsd * (1 + contPct / 100) * (1 + vatPct / 100);
 
-      if (grandEtb > 0) return { etb: grandEtb, usd: grandUsd };
+      if (grandEtb > 0 || (isUsdColumnsVisible && grandUsd > 0)) {
+        return {
+          etb: grandEtb,
+          usd: grandUsd,
+          combinedEtb: grandEtb + grandUsd * usdMultiplier
+        };
+      }
     }
+    const fallbackEtb = consultant.revisedFeeEtb || consultant.originalFeeEtb || 0;
+    const fallbackUsd = consultant.revisedFeeUsd || consultant.originalFeeUsd || 0;
     return {
-      etb: consultant.revisedFeeEtb || consultant.originalFeeEtb || 0,
-      usd: consultant.revisedFeeUsd || consultant.originalFeeUsd || 0
+      etb: fallbackEtb,
+      usd: fallbackUsd,
+      combinedEtb: fallbackEtb + fallbackUsd * usdMultiplier
     };
-  }, [consultant]);
+  }, [consultant, isUsdColumnsVisible, activeExchangeRate]);
 
   const financialSummary = useMemo(() => {
+    const usdMultiplier = isUsdColumnsVisible ? activeExchangeRate : 0;
     const invoices = consultant.invoices || [];
-    const totalGrossInvoiced = invoices.reduce((acc, inv) => acc + (inv.grossAmountEtb || 0), 0);
-    const totalNetInvoiced = invoices.reduce((acc, inv) => acc + (inv.netAmountEtb || 0), 0);
+    const totalGrossInvoiced = invoices.reduce(
+      (acc, inv) => acc + (inv.grossAmountEtb || 0) + ((inv.grossAmountUsd || 0) * usdMultiplier),
+      0
+    );
+    const totalNetInvoiced = invoices.reduce(
+      (acc, inv) => acc + (inv.netAmountEtb || 0) + ((inv.netAmountUsd || inv.foreignCurrencyAmount || 0) * usdMultiplier),
+      0
+    );
     const paidInvoices = invoices.filter((inv) => inv.status === 'Paid');
-    const totalPaidEtb = paidInvoices.reduce((acc, inv) => acc + (inv.netAmountEtb || 0), 0);
+    const totalPaidEtb = paidInvoices.reduce(
+      (acc, inv) => acc + (inv.netAmountEtb || 0) + ((inv.netAmountUsd || inv.foreignCurrencyAmount || 0) * usdMultiplier),
+      0
+    );
+    const fallbackBudget =
+      (consultant.revisedFeeEtb || consultant.originalFeeEtb || 0) +
+      ((consultant.revisedFeeUsd || consultant.originalFeeUsd || 0) * usdMultiplier);
     const contractBudgetEtb =
-      totalContractPriceE.etb > 0
-        ? totalContractPriceE.etb
-        : consultant.revisedFeeEtb || consultant.originalFeeEtb || 1;
+      totalContractPriceE.combinedEtb > 0
+        ? totalContractPriceE.combinedEtb
+        : fallbackBudget || 1;
     return {
       totalGrossInvoiced,
       totalNetInvoiced,
@@ -635,9 +661,10 @@ export default function SupervisionConsultantView({
       contractBudgetEtb,
       financialUtilizationPct: (totalGrossInvoiced / contractBudgetEtb) * 100
     };
-  }, [consultant, totalContractPriceE]);
+  }, [consultant, totalContractPriceE, isUsdColumnsVisible, activeExchangeRate]);
 
   const invoiceTotals = useMemo(() => {
+    const usdMultiplier = isUsdColumnsVisible ? activeExchangeRate : 0;
     const invs = consultant.invoices || [];
     const totalGross = invs.reduce(
       (sum, inv) => sum + (inv.grossAmountEtb || (inv.feesAmountEtb || 0) + (inv.reimbursableAmountEtb || 0)),
@@ -648,11 +675,11 @@ export default function SupervisionConsultantView({
       0
     );
     const totalNet = invs.reduce((sum, inv) => sum + (inv.netAmountEtb || 0), 0);
-    const totalGrossUsd = hasUsdPayments ? invs.reduce((sum, inv) => sum + (inv.grossAmountUsd || 0), 0) : 0;
-    const totalDeductionsUsd = hasUsdPayments
+    const totalGrossUsd = isUsdColumnsVisible ? invs.reduce((sum, inv) => sum + (inv.grossAmountUsd || 0), 0) : 0;
+    const totalDeductionsUsd = isUsdColumnsVisible
       ? invs.reduce((sum, inv) => sum + ((inv.advanceDeductionUsd || 0) + (inv.taxDeductionUsd || 0)), 0)
       : 0;
-    const totalNetUsd = hasUsdPayments
+    const totalNetUsd = isUsdColumnsVisible
       ? invs.reduce((sum, inv) => sum + (inv.netAmountUsd || inv.foreignCurrencyAmount || 0), 0)
       : 0;
     const contractFee =
@@ -663,7 +690,9 @@ export default function SupervisionConsultantView({
       totalContractPriceE.usd > 0
         ? totalContractPriceE.usd
         : consultant.revisedFeeUsd || consultant.originalFeeUsd || 0;
-    const utilization = contractFee > 0 ? (totalGross / contractFee) * 100 : 0;
+    const combinedGross = totalGross + (totalGrossUsd * usdMultiplier);
+    const combinedContractFee = contractFee + (contractFeeUsd * usdMultiplier);
+    const utilization = combinedContractFee > 0 ? (combinedGross / combinedContractFee) * 100 : 0;
     return {
       totalGross,
       totalDeductions,
@@ -673,6 +702,8 @@ export default function SupervisionConsultantView({
       totalNetUsd,
       contractFee,
       contractFeeUsd,
+      combinedGross,
+      combinedContractFee,
       utilization
     };
   }, [
@@ -681,7 +712,8 @@ export default function SupervisionConsultantView({
     consultant.originalFeeEtb,
     consultant.revisedFeeUsd,
     consultant.originalFeeUsd,
-    hasUsdPayments,
+    isUsdColumnsVisible,
+    activeExchangeRate,
     totalContractPriceE
   ]);
 
@@ -915,10 +947,18 @@ export default function SupervisionConsultantView({
   // Handlers
   const handleSaveExchangeRate = (newRate: number) => {
     if (newRate <= 0) return;
-    saveConsultantData(
-      { ...consultant, exchangeRate: newRate },
-      `Updated operational exchange rate to 1 USD = ${newRate.toFixed(2)} ETB`
-    );
+    const msg = `Updated operational exchange rate to 1 USD = ${newRate.toFixed(2)} ETB`;
+    if (onUpdateProject) {
+      onUpdateProject(
+        {
+          usdExchangeRate: newRate,
+          supervisionConsultant: { ...consultant, exchangeRate: newRate }
+        },
+        msg
+      );
+    } else {
+      saveConsultantData({ ...consultant, exchangeRate: newRate }, msg);
+    }
     setInAppNotification({
       type: 'success',
       message: `Exchange rate updated to 1 USD = ${newRate.toFixed(2)} ETB.`
@@ -1249,7 +1289,7 @@ export default function SupervisionConsultantView({
     }
     setModalError(null);
     setIsAssignNewConsultantOpen(false);
-    setActiveTab('contract_data');
+    setActiveTab('contract_terms');
     setInAppNotification({
       type: 'success',
       message: `Assigned ${updatedConsultantInfo.firmName}. Predecessor records archived under Service History.`
@@ -1975,13 +2015,21 @@ export default function SupervisionConsultantView({
         {!isContractorUser && (
           <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:divide-slate-800 pt-4">
             <div className="pb-3 lg:pb-0 lg:pr-5">
-              <span className="text-[11px] font-medium text-slate-500 block">Total Contract Price (E)</span>
+              <span className="text-[11px] font-medium text-slate-500 block">
+                Total Contract Price (E) {isUsdColumnsVisible ? '[ETB + USD×Rate]' : ''}
+              </span>
               <div className="text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
-                {formatAccounting(totalContractPriceE.etb, 'ETB')}
+                {formatAccounting(totalContractPriceE.combinedEtb, 'ETB')}
               </div>
-              {isUsdColumnsVisible && totalContractPriceE.usd > 0 && (
+              {isUsdColumnsVisible && totalContractPriceE.combinedEtb > 0 ? (
                 <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  + {formatAccounting(totalContractPriceE.usd, 'USD')}
+                  {((totalContractPriceE.etb / totalContractPriceE.combinedEtb) * 100).toFixed(1)}% ETB ·{' '}
+                  {(((totalContractPriceE.usd * activeExchangeRate) / totalContractPriceE.combinedEtb) * 100).toFixed(1)}% USD
+                  {totalContractPriceE.usd > 0 ? ` ($${formatAccounting(totalContractPriceE.usd, '')})` : ''}
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  100.0% Local Currency (ETB)
                 </div>
               )}
             </div>
@@ -1993,6 +2041,12 @@ export default function SupervisionConsultantView({
               </div>
               <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                 Paid: {formatAccounting(financialSummary.totalPaidEtb, 'ETB')} ({financialSummary.financialUtilizationPct.toFixed(1)}%)
+                {isUsdColumnsVisible && invoiceTotals.combinedGross > 0 && invoiceTotals.totalGrossUsd > 0 && (
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {' '}· {((invoiceTotals.totalGross / invoiceTotals.combinedGross) * 100).toFixed(1)}% ETB /{' '}
+                    {(((invoiceTotals.totalGrossUsd * activeExchangeRate) / invoiceTotals.combinedGross) * 100).toFixed(1)}% USD
+                  </span>
+                )}
               </div>
             </div>
 
@@ -2066,15 +2120,30 @@ export default function SupervisionConsultantView({
           {!isContractorUser && (
             <button
               type="button"
-              onClick={() => setActiveTab('contract_data')}
+              onClick={() => setActiveTab('contract_terms')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
-                activeTab === 'contract_data'
+                activeTab === 'contract_terms'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Briefcase className="w-3.5 h-3.5" />
-              Contract Data
+              Agreement & Contract Terms
+            </button>
+          )}
+
+          {!isContractorUser && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('remuneration')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                activeTab === 'remuneration'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              Contract Data Entry & Remuneration
             </button>
           )}
 
@@ -2186,8 +2255,8 @@ export default function SupervisionConsultantView({
         </div>
       )}
 
-      {/* TAB: CONTRACT DATA */}
-      {activeTab === 'contract_data' && (
+      {/* TAB: AGREEMENT & CONTRACT TERMS */}
+      {activeTab === 'contract_terms' && (
         <div className="space-y-6">
           {isContractLocked && (
             <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 px-4 py-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 dark:text-amber-200">
@@ -2404,8 +2473,12 @@ export default function SupervisionConsultantView({
               </div>
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Contract Financial Remuneration Schedule */}
+      {/* TAB: CONTRACT DATA ENTRY & REMUNERATION */}
+      {activeTab === 'remuneration' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <ContractAmountTab
             project={project}
             consultant={consultant}
@@ -2418,7 +2491,6 @@ export default function SupervisionConsultantView({
             onSaveExchangeRate={handleSaveExchangeRate}
             isUsdEnabled={isUsdColumnsVisible}
             onToggleUsdEnabled={handleToggleUsdColumns}
-            onToggleUsdPayments={() => handleToggleUsdColumns()}
             onNavigateToInvoices={() => {
               setActiveTab('invoices');
               setInvoiceViewMode('table');
@@ -2635,7 +2707,7 @@ export default function SupervisionConsultantView({
               }}
               onBackToLedger={() => setInvoiceViewMode('table')}
               onSelectInvoice={(inv) => setSelectedInvoiceForPdfModal(inv)}
-              onNavigateToContractAmount={() => setActiveTab('contract_data')}
+              onNavigateToContractAmount={() => setActiveTab('remuneration')}
             />
           ) : invoiceViewMode === 'cards' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -3178,7 +3250,7 @@ export default function SupervisionConsultantView({
                         </td>
                       )}
                       <td colSpan={3} className="py-3 px-3 font-sans text-xs font-medium text-slate-600 dark:text-slate-300">
-                        Contract Fee: {formatAccounting(invoiceTotals.contractFee, 'ETB')} ({invoiceTotals.utilization.toFixed(1)}% used)
+                        Contract Fee: {formatAccounting(invoiceTotals.combinedContractFee, 'ETB')} ({invoiceTotals.utilization.toFixed(1)}% used)
                       </td>
                     </tr>
                   </tfoot>
@@ -3349,7 +3421,7 @@ export default function SupervisionConsultantView({
                             <dd>
                               <button
                                 type="button"
-                                onClick={() => setActiveTab('contract_data')}
+                                onClick={() => setActiveTab('remuneration')}
                                 className="font-mono font-semibold text-slate-900 dark:text-white hover:underline cursor-pointer"
                               >
                                 {rate > 0 ? formatAccounting(rate, 'ETB') : 'Unlinked'}
@@ -3571,7 +3643,7 @@ export default function SupervisionConsultantView({
                             <td className="py-3 px-3 text-right font-mono tabular-nums">
                               <button
                                 type="button"
-                                onClick={() => setActiveTab('contract_data')}
+                                onClick={() => setActiveTab('remuneration')}
                                 className="text-slate-900 dark:text-white hover:underline cursor-pointer"
                               >
                                 {rate > 0 ? formatAccounting(rate, '') : '-'}
