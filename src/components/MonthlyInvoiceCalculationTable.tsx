@@ -224,8 +224,11 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   // Staff Directory Filter (All Assigned, Active Only, Replaced History)
   const [personnelFilter, setPersonnelFilter] = useState<'all' | 'active_only' | 'replaced_only'>('all');
 
-  // USD Billing State (synchronized with Contract Data enableUsdPayments option)
-  const usdBillingEnabled = Boolean(project.enableUsdPayments === true || consultant.enableUsdPayments === true);
+  // USD Billing State (synchronized with Agreement & Contract Terms enableUsdPayments option)
+  const usdBillingEnabled =
+    consultant.enableUsdPayments !== undefined
+      ? Boolean(consultant.enableUsdPayments)
+      : Boolean(project.enableUsdPayments);
 
   // Metadata
   const [invoiceNo, setInvoiceNo] = useState<string>('INV-DKS-01');
@@ -395,7 +398,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     const name = (staffName || '').toLowerCase().trim();
 
     // 1. Check Condition 2 if USD/ETB payments enabled
-    if (consultant.enableUsdPayments && consultant.contractAmountSchedule?.condition2?.staffFees) {
+    if (usdBillingEnabled && consultant.contractAmountSchedule?.condition2?.staffFees) {
       const exchangeRate = consultant.contractAmountSchedule.condition2.exchangeRate || 35;
       const c2Staff = consultant.contractAmountSchedule.condition2.staffFees;
       const matched = c2Staff.find(s => 
@@ -1806,7 +1809,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     let grossAmountUsd = 0;
     let netAmountUsd = 0;
 
-    if (consultant.enableUsdPayments) {
+    if (usdBillingEnabled) {
       const c1 = consultant.contractAmountSchedule?.condition1;
       const c1ExchangeRate = Number(c1?.currencySplitSettings?.exchangeRate || consultant.exchangeRate || project.usdExchangeRate || 120);
 
@@ -1876,12 +1879,12 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       taxDeductionEtb: taxDeductionEtb || 0,
       overtimeEtb: overtimeEtb || 0,
       overtimeDeductionEtb: overtimeDeductionEtb || 0,
-      grossAmountUsd: consultant.enableUsdPayments ? grossAmountUsd : undefined,
-      netAmountUsd: consultant.enableUsdPayments ? netAmountUsd : undefined,
-      foreignCurrencyAmount: consultant.enableUsdPayments ? netAmountUsd : undefined,
-      foreignCurrencyCode: consultant.enableUsdPayments ? 'USD' : undefined,
-      feesAmountUsd: consultant.enableUsdPayments ? feesAmountUsd : undefined,
-      reimbursableAmountUsd: consultant.enableUsdPayments ? reimbursableAmountUsd : undefined,
+      grossAmountUsd: usdBillingEnabled ? grossAmountUsd : undefined,
+      netAmountUsd: usdBillingEnabled ? netAmountUsd : undefined,
+      foreignCurrencyAmount: usdBillingEnabled ? netAmountUsd : undefined,
+      foreignCurrencyCode: usdBillingEnabled ? 'USD' : undefined,
+      feesAmountUsd: usdBillingEnabled ? feesAmountUsd : undefined,
+      reimbursableAmountUsd: usdBillingEnabled ? reimbursableAmountUsd : undefined,
       status: (status === 'Submitted' ? 'Certified' : status) as any,
       paymentReference: paymentReference || undefined,
       paymentDate: paymentDate || undefined,
@@ -2143,7 +2146,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     let grossAmountUsd = 0;
     let netAmountUsd = 0;
 
-    if (consultant.enableUsdPayments) {
+    if (usdBillingEnabled) {
       const c1 = consultant.contractAmountSchedule?.condition1;
       const c1ExchangeRate = Number(c1?.currencySplitSettings?.exchangeRate || consultant.exchangeRate || project.usdExchangeRate || 120);
 
@@ -2225,16 +2228,16 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       taxDeductionEtb: taxDeductionEtb || 0,
       overtimeEtb: overtimeEtb || 0,
       overtimeDeductionEtb: overtimeDeductionEtb || 0,
-      grossAmountUsd: consultant.enableUsdPayments ? grossAmountUsd : undefined,
-      netAmountUsd: consultant.enableUsdPayments ? netAmountUsd : undefined,
-      foreignCurrencyAmount: consultant.enableUsdPayments ? netAmountUsd : undefined,
-      foreignCurrencyCode: consultant.enableUsdPayments ? 'USD' : undefined,
-      feesAmountUsd: consultant.enableUsdPayments ? feesAmountUsd : undefined,
-      reimbursableAmountUsd: consultant.enableUsdPayments ? reimbursableAmountUsd : undefined,
+      grossAmountUsd: usdBillingEnabled ? grossAmountUsd : undefined,
+      netAmountUsd: usdBillingEnabled ? netAmountUsd : undefined,
+      foreignCurrencyAmount: usdBillingEnabled ? netAmountUsd : undefined,
+      foreignCurrencyCode: usdBillingEnabled ? 'USD' : undefined,
+      feesAmountUsd: usdBillingEnabled ? feesAmountUsd : undefined,
+      reimbursableAmountUsd: usdBillingEnabled ? reimbursableAmountUsd : undefined,
       status: status,
       paymentReference: paymentReference || undefined,
       paymentDate: paymentDate || undefined,
-      remarks: remarks || `Computed from Attendance × Rate Tables (Subtotal 1: ${fmt(subTotal1ThisInvoice)} + Subtotal 2: ${fmt(subTotal2ThisInvoice)} minus 15% VAT)${consultant.enableUsdPayments ? ` [USD Portion: Gross $${fmt(grossAmountUsd)}, Net $${fmt(netAmountUsd)}]` : ''}.`,
+      remarks: remarks || `Computed from Attendance × Rate Tables (Subtotal 1: ${fmt(subTotal1ThisInvoice)} + Subtotal 2: ${fmt(subTotal2ThisInvoice)} minus 15% VAT)${usdBillingEnabled ? ` [USD Portion: Gross $${fmt(grossAmountUsd)}, Net $${fmt(netAmountUsd)}]` : ''}.`,
       attendanceRecords: staffRows.map(s => {
         const qty = s.daysWorked > 0 ? Number((s.daysWorked / totalDaysInMonth).toFixed(2)) : 0;
         const thisAmount = Number((qty * s.rate).toFixed(2));
@@ -2420,28 +2423,16 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
       y += boxH + (isCompactPdfMode ? 4 : 6);
 
-      // Table 1 Headers without Category, Days Worked, Month Days, Derived MM
-      const t1Headers = isUsdModeActive ? [
-        { title: 'No', width: 24, align: 'center' },
-        { title: 'Supervisory Position', width: 175, align: 'left' },
-        { title: 'Assigned Personnel Name', width: 160, align: 'left' },
-        { title: 'Unit', width: 36, align: 'center' },
-        { title: 'Unit Price (ETB)', width: 75, align: 'right' },
-        { title: 'Unit Price (USD)', width: 65, align: 'right' },
-        { title: 'Contr. MM', width: 50, align: 'right' },
-        { title: 'Preceding MM', width: 55, align: 'right' },
-        { title: 'This Month MM', width: 55, align: 'right' },
-        { title: 'To-Date MM', width: 55, align: 'right' }
-      ] : [
-        { title: 'No', width: 26, align: 'center' },
-        { title: 'Supervisory Position', width: 195, align: 'left' },
-        { title: 'Assigned Personnel Name', width: 175, align: 'left' },
-        { title: 'Unit', width: 40, align: 'center' },
-        { title: 'Unit Price (ETB)', width: 85, align: 'right' },
-        { title: 'Contr. MM', width: 55, align: 'right' },
-        { title: 'Preceding MM', width: 60, align: 'right' },
-        { title: 'This Month MM', width: 60, align: 'right' },
-        { title: 'To-Date MM', width: 60, align: 'right' }
+      // Table 1 Headers: Man-Months & Attendance Only (Unit Prices reside in Table 2)
+      const t1Headers = [
+        { title: 'No', width: 28, align: 'center' },
+        { title: 'Supervisory Position', width: 235, align: 'left' },
+        { title: 'Assigned Personnel Name', width: 225, align: 'left' },
+        { title: 'Unit', width: 44, align: 'center' },
+        { title: 'Contr. MM', width: 56, align: 'right' },
+        { title: 'Preceding MM', width: 56, align: 'right' },
+        { title: 'This Month MM', width: 56, align: 'right' },
+        { title: 'To-Date MM', width: 56, align: 'right' }
       ];
 
       const headerBoxH = isCompactPdfMode ? 14 : 16;
@@ -2469,8 +2460,8 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       displayFeeRowsComputed.forEach((row, idx) => {
         if (y > pageHeight - margin - 35) return;
 
-        const posWidth = isUsdModeActive ? 175 : 195;
-        const nameWidth = isUsdModeActive ? 160 : 175;
+        const posWidth = 235;
+        const nameWidth = 225;
         const posLines = doc.splitTextToSize(row.position || '', posWidth - 4);
         const nameLines = doc.splitTextToSize(row.name || '', nameWidth - 4);
         const maxLines = Math.max(posLines.length, nameLines.length, 1);
@@ -2489,7 +2480,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         const textYOffset = isCompactPdfMode ? 6.5 : 8;
 
         // No
-        const noW = isUsdModeActive ? 24 : 26;
+        const noW = 28;
         doc.text(String(idx + 1), rX + (noW / 2), y + textYOffset, { align: 'center' });
         rX += noW;
 
@@ -2508,45 +2499,30 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         rX += nameWidth;
 
         // Unit
-        const unitW = isUsdModeActive ? 36 : 40;
+        const unitW = 44;
         doc.text(row.unit || 'Month', rX + (unitW / 2), y + textYOffset, { align: 'center' });
         rX += unitW;
 
-        // Unit Price (ETB)
-        const rateEtbW = isUsdModeActive ? 75 : 85;
-        doc.text(fmt(row.effectiveRate || row.rate), rX + rateEtbW - 2, y + textYOffset, { align: 'right' });
-        rX += rateEtbW;
-
-        // Unit Price (USD) if USD active
-        if (isUsdModeActive) {
-          const rateUsdW = 65;
-          doc.text(row.rateUsd ? `$${fmt(row.rateUsd)}` : '$0.00', rX + rateUsdW - 2, y + textYOffset, { align: 'right' });
-          rX += rateUsdW;
-        }
-
         // Contract MM
-        const contrMmW = isUsdModeActive ? 50 : 55;
-        doc.text(row.contractQty.toFixed(2), rX + contrMmW - 2, y + textYOffset, { align: 'right' });
-        rX += contrMmW;
+        const mmColW = 56;
+        doc.text((Number(row.contractQty) || 0).toFixed(2), rX + mmColW - 2, y + textYOffset, { align: 'right' });
+        rX += mmColW;
 
         // Preceding MM
-        const precMmW = isUsdModeActive ? 55 : 60;
-        doc.text(row.precedingQty.toFixed(2), rX + precMmW - 2, y + textYOffset, { align: 'right' });
-        rX += precMmW;
+        doc.text((Number(row.precedingQty) || 0).toFixed(2), rX + mmColW - 2, y + textYOffset, { align: 'right' });
+        rX += mmColW;
 
         // This Month MM
-        const thisMmW = isUsdModeActive ? 55 : 60;
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(37, 99, 235);
-        doc.text(row.thisInvoiceQty.toFixed(2), rX + thisMmW - 2, y + textYOffset, { align: 'right' });
+        doc.text((Number(row.thisInvoiceQty) || 0).toFixed(2), rX + mmColW - 2, y + textYOffset, { align: 'right' });
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(30, 41, 59);
-        rX += thisMmW;
+        rX += mmColW;
 
         // To-Date MM
-        const toDateMmW = isUsdModeActive ? 55 : 60;
         doc.setFont('helvetica', 'bold');
-        doc.text(row.toDateQty.toFixed(2), rX + toDateMmW - 2, y + textYOffset, { align: 'right' });
+        doc.text((Number(row.toDateQty) || 0).toFixed(2), rX + mmColW - 2, y + textYOffset, { align: 'right' });
 
         doc.setDrawColor(241, 245, 249);
         doc.line(margin + 6, y + rowH, margin + contentWidth - 6, y + rowH);
@@ -2567,19 +2543,16 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       const totThisMonthMM = displayFeeRowsComputed.reduce((s, r) => s + r.thisInvoiceQty, 0).toFixed(2);
       const totToDateMMVal = displayFeeRowsComputed.reduce((s, r) => s + r.toDateQty, 0).toFixed(2);
 
-      let t1X = margin + 8 + (isUsdModeActive ? 24 + 175 + 160 + 36 + 75 + 65 : 26 + 195 + 175 + 40 + 85);
-      const contrTotW = isUsdModeActive ? 50 : 55;
-      const precTotW = isUsdModeActive ? 55 : 60;
-      const thisTotW = isUsdModeActive ? 55 : 60;
-      const toDateTotW = isUsdModeActive ? 55 : 60;
+      let t1X = margin + 8 + 28 + 235 + 225 + 44;
+      const mmTotW = 56;
 
-      doc.text(`${totContrMM} MM`, t1X + contrTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
-      t1X += contrTotW;
-      doc.text(`${totPrecedingMM} MM`, t1X + precTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
-      t1X += precTotW;
-      doc.text(`${totThisMonthMM} MM`, t1X + thisTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
-      t1X += thisTotW;
-      doc.text(`${totToDateMMVal} MM`, t1X + toDateTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
+      doc.text(`${totContrMM} MM`, t1X + mmTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
+      t1X += mmTotW;
+      doc.text(`${totPrecedingMM} MM`, t1X + mmTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
+      t1X += mmTotW;
+      doc.text(`${totThisMonthMM} MM`, t1X + mmTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
+      t1X += mmTotW;
+      doc.text(`${totToDateMMVal} MM`, t1X + mmTotW - 2, y + (totalsBoxH * 0.65), { align: 'right' });
 
       // =========================================================================
       // PAGE 2: TABLE 2 — CONSTRUCTION SUPERVISORY STAFF FEES CALCULATION
@@ -4631,8 +4604,6 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                   <th className="py-2 px-3 min-w-[170px]">Position / Role</th>
                   <th className="py-2 px-3 min-w-[200px]">Assigned Personnel (Editable / Turnover)</th>
                   <th className="py-2 px-2 text-center w-14">Unit</th>
-                  <th className="py-2 px-2 text-right min-w-[90px]">Unit Price (ETB)</th>
-                  {isUsdModeActive && <th className="py-2 px-2 text-right min-w-[85px] text-purple-700 dark:text-purple-300">Unit Price (USD)</th>}
                   <th className="py-2 px-2 text-right min-w-[70px]">Contr. MM</th>
                   <th className="py-2 px-2 text-right min-w-[90px]">Days Worked</th>
                   <th className="py-2 px-2 text-center w-14">Divisor</th>
@@ -4645,7 +4616,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans">
                 {displayStaffRows.length === 0 ? (
                   <tr>
-                    <td colSpan={isUsdModeActive ? 13 : 12} className="py-8 text-center text-slate-400">
+                    <td colSpan={11} className="py-8 text-center text-slate-400">
                       <Users className="w-6 h-6 mx-auto mb-1 opacity-40" />
                       <p className="font-semibold text-xs">No personnel match current directory filter.</p>
                     </td>
@@ -4716,16 +4687,8 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                           </div>
                         </td>
                         <td className="py-2 px-2 text-center font-mono text-slate-500">Days</td>
-                        <td className="py-2 px-2 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
-                          {fmt(row.effectiveRate || row.rate)}
-                        </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-2 text-right font-mono font-semibold text-purple-700 dark:text-purple-300">
-                            {row.rateUsd ? `$${fmt(row.rateUsd)}` : '-'}
-                          </td>
-                        )}
                         <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
-                          {row.contractQty.toFixed(2)}
+                          {(Number(row.contractQty) || 0).toFixed(2)}
                         </td>
                         <td className="py-2 px-2 text-right">
                           <input
@@ -4777,7 +4740,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
               </tbody>
               <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-bold bg-slate-50 dark:bg-slate-800 text-xs">
                 <tr>
-                  <td colSpan={isUsdModeActive ? 6 : 5} className="py-2.5 px-3 text-slate-700 dark:text-slate-200 uppercase text-[10px]">
+                  <td colSpan={4} className="py-2.5 px-3 text-slate-700 dark:text-slate-200 uppercase text-[10px]">
                     Sub-Total 1 (Attendance & Contract Baseline):
                   </td>
                   <td className="py-2.5 px-2 text-right font-mono">

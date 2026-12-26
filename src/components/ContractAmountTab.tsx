@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
-  DollarSign,
   Save,
   RotateCcw,
   Plus,
@@ -13,8 +12,7 @@ import {
   AlertTriangle,
   Lock,
   Unlock,
-  ArrowRightLeft,
-  TrendingUp
+  ArrowRightLeft
 } from 'lucide-react';
 import { 
   Project, 
@@ -46,12 +44,10 @@ interface Props {
   exchangeRate?: number;
   onCurrencyToggle?: (newCurrency: 'ETB' | 'USD') => void;
   onSaveExchangeRate?: (newRate: number) => void;
-  onToggleUsdPayments?: () => void;
   isUsdEnabled?: boolean;
-  onToggleUsdEnabled?: (enabled: boolean) => void;
 }
 
-export const ContractAmountTab: React.FC<Props> = ({ 
+const ContractAmountTabInner: React.FC<Props> = ({ 
   project, 
   consultant: propConsultant, 
   isReadonly = false,
@@ -61,11 +57,8 @@ export const ContractAmountTab: React.FC<Props> = ({
   onNavigateToHistory,
   exchangeRate,
   onSaveExchangeRate,
-  onToggleUsdPayments,
-  isUsdEnabled: propIsUsdEnabled,
-  onToggleUsdEnabled
+  isUsdEnabled: propIsUsdEnabled
 }) => {
-  if (!project) return <div className="p-8 text-center text-slate-500 font-medium">Loading project contract data...</div>;
 
   const consultant: SupervisionConsultantInfo = propConsultant || project.supervisionConsultant || {
     firmName: project.consultant || 'Supervision Consultant',
@@ -275,42 +268,25 @@ export const ContractAmountTab: React.FC<Props> = ({
   const [addMode, setAddMode] = useState<'staff' | 'subtable'>('staff');
   const [newSubTableTitle, setNewSubTableTitle] = useState('');
 
-  // Show both ETB and USD columns/figures when USD option is selected on the contract
-  const hasUsdOption = Boolean(consultant?.enableUsdPayments || project?.enableUsdPayments);
-  
-  // State-controlled USD column filter: controls whether USD columns should be rendered in the contract cost table
-  const [internalUsdEnabled, setInternalUsdEnabled] = useState<boolean>(() => {
-    if (propIsUsdEnabled !== undefined) return propIsUsdEnabled;
-    return hasUsdOption;
-  });
+  // USD columns/totals strictly follow the Agreement & Contract Terms USD option
+  const isUsdEnabled =
+    propIsUsdEnabled !== undefined
+      ? propIsUsdEnabled
+      : consultant?.enableUsdPayments !== undefined
+        ? Boolean(consultant.enableUsdPayments)
+        : Boolean(project?.enableUsdPayments);
 
   useEffect(() => {
-    if (propIsUsdEnabled !== undefined) {
-      setInternalUsdEnabled(propIsUsdEnabled);
+    if (!isUsdEnabled) {
+      setIsSplitSettingsOpen(false);
+      if (activeTableTab === 'currency_split') {
+        setActiveTableTab('summary');
+      }
     }
-  }, [propIsUsdEnabled]);
+  }, [isUsdEnabled, activeTableTab]);
 
-  const isUsdEnabled = propIsUsdEnabled !== undefined ? propIsUsdEnabled : internalUsdEnabled;
-
-  const handleToggleUsdFilter = () => {
-    const nextVal = !isUsdEnabled;
-    setInternalUsdEnabled(nextVal);
-    if (onToggleUsdEnabled) {
-      onToggleUsdEnabled(nextVal);
-    } else if (onToggleUsdPayments) {
-      onToggleUsdPayments();
-    } else if (onUpdateProject) {
-      onUpdateProject({
-        enableUsdPayments: nextVal,
-        supervisionConsultant: {
-          ...consultant,
-          enableUsdPayments: nextVal
-        }
-      }, `${nextVal ? 'Enabled' : 'Disabled'} USD foreign currency remuneration option`);
-    }
-  };
-
-  const effRate = exchangeRate && exchangeRate > 0 ? exchangeRate : (consultant?.exchangeRate || project?.usdExchangeRate || 125.0);
+  const rawEffRate = Number(exchangeRate ?? consultant?.exchangeRate ?? project?.usdExchangeRate ?? 125.0);
+  const effRate = Number.isFinite(rawEffRate) && rawEffRate > 0 ? rawEffRate : 125.0;
   const [rateInput, setRateInput] = useState<number>(effRate);
 
   useEffect(() => {
@@ -552,64 +528,60 @@ export const ContractAmountTab: React.FC<Props> = ({
   const handleUpdateReimbursableItem = (id: string, field: keyof ContractReimbursableCondition1, value: any) => {
     let isRowInvalid = false;
     let rowValidationMsg = '';
-    let updatedList: ContractReimbursableCondition1[] = [];
-    let newTotal = 0;
 
-    setC1Data(prev => {
-      updatedList = (prev.reimbursableList || []).map(r => {
-        if (r.id === id) {
-          const parsedVal = (field === 'amountEtb' || field === 'amountUsd' || field === 'rate' || field === 'rateUsd' || field === 'contractQty' || field === 'contractAmount') 
-            ? (value === '' ? 0 : parseFloat(value)) 
-            : value;
+    const updatedList = (c1Data.reimbursableList || []).map(r => {
+      if (r.id === id) {
+        const parsedVal = (field === 'amountEtb' || field === 'amountUsd' || field === 'rate' || field === 'rateUsd' || field === 'contractQty' || field === 'contractAmount') 
+          ? (value === '' ? 0 : parseFloat(value)) 
+          : value;
 
-          if (typeof parsedVal === 'number' && (isNaN(parsedVal) || parsedVal < 0)) {
-            isRowInvalid = true;
-            rowValidationMsg = `${String(field)} must be a positive number`;
-          }
-
-          const updated: ContractReimbursableCondition1 = {
-            ...r,
-            [field]: isNaN(parsedVal) ? 0 : parsedVal
-          };
-          
-          if (field === 'item') {
-            updated.description = value;
-          } else if (field === 'description') {
-            updated.item = value;
-          }
-
-          if (field === 'rate' || field === 'contractQty') {
-            const rate = field === 'rate' ? (parseFloat(value) || 0) : (r.rate || 0);
-            const qty = field === 'contractQty' ? (parseFloat(value) || 0) : (r.contractQty || 0);
-            updated.amountEtb = Number((rate * qty).toFixed(2));
-            updated.contractAmount = updated.amountEtb;
-          }
-          if (field === 'amountEtb' || field === 'contractAmount') {
-            const amt = parseFloat(value) || 0;
-            updated.amountEtb = amt;
-            updated.contractAmount = amt;
-          }
-          if (field === 'rateUsd' || field === 'contractQty') {
-            const rateUsd = field === 'rateUsd' ? (parseFloat(value) || 0) : (r.rateUsd || 0);
-            const qty = field === 'contractQty' ? (parseFloat(value) || 0) : (r.contractQty || 0);
-            if (rateUsd > 0) {
-              updated.amountUsd = Number((rateUsd * qty).toFixed(2));
-            }
-          }
-          
-          return updated;
+        if (typeof parsedVal === 'number' && (isNaN(parsedVal) || parsedVal < 0)) {
+          isRowInvalid = true;
+          rowValidationMsg = `${String(field)} must be a positive number`;
         }
-        return r;
-      });
 
-      newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+        const updated: ContractReimbursableCondition1 = {
+          ...r,
+          [field]: typeof parsedVal === 'number' && isNaN(parsedVal) ? 0 : parsedVal
+        };
+        
+        if (field === 'item') {
+          updated.description = value;
+        } else if (field === 'description') {
+          updated.item = value;
+        }
 
-      return {
-        ...prev,
-        reimbursableList: updatedList,
-        reimbursableTotal: newTotal
-      };
+        if (field === 'rate' || field === 'contractQty') {
+          const rate = field === 'rate' ? (parseFloat(value) || 0) : (Number(r.rate) || 0);
+          const qty = field === 'contractQty' ? (parseFloat(value) || 0) : (Number(r.contractQty) || 0);
+          updated.amountEtb = Number((rate * qty).toFixed(2));
+          updated.contractAmount = updated.amountEtb;
+        }
+        if (field === 'amountEtb' || field === 'contractAmount') {
+          const amt = parseFloat(value) || 0;
+          updated.amountEtb = amt;
+          updated.contractAmount = amt;
+        }
+        if (field === 'rateUsd' || field === 'contractQty') {
+          const rateUsd = field === 'rateUsd' ? (parseFloat(value) || 0) : (Number(r.rateUsd) || 0);
+          const qty = field === 'contractQty' ? (parseFloat(value) || 0) : (Number(r.contractQty) || 0);
+          if (rateUsd > 0) {
+            updated.amountUsd = Number((rateUsd * qty).toFixed(2));
+          }
+        }
+        
+        return updated;
+      }
+      return r;
     });
+
+    const newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+
+    setC1Data(prev => ({
+      ...prev,
+      reimbursableList: updatedList,
+      reimbursableTotal: newTotal
+    }));
 
     if (isRowInvalid) {
       setReimbSyncStatus({
@@ -618,9 +590,7 @@ export const ContractAmountTab: React.FC<Props> = ({
         invalidRowId: id
       });
     } else {
-      setTimeout(() => {
-        syncReimbursableListToProject(updatedList, newTotal);
-      }, 0);
+      syncReimbursableListToProject(updatedList, newTotal);
     }
   };
 
@@ -639,37 +609,25 @@ export const ContractAmountTab: React.FC<Props> = ({
       amountEtb: 180000,
       contractAmount: 180000
     };
-    let updatedList: ContractReimbursableCondition1[] = [];
-    let newTotal = 0;
-    setC1Data(prev => {
-      updatedList = [...(prev.reimbursableList || []), newItem];
-      newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
-      return {
-        ...prev,
-        reimbursableList: updatedList,
-        reimbursableTotal: newTotal
-      };
-    });
-    setTimeout(() => {
-      syncReimbursableListToProject(updatedList, newTotal);
-    }, 0);
+    const updatedList = [...list, newItem];
+    const newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    setC1Data(prev => ({
+      ...prev,
+      reimbursableList: updatedList,
+      reimbursableTotal: newTotal
+    }));
+    syncReimbursableListToProject(updatedList, newTotal);
   };
 
   const handleDeleteReimbursableItem = (id: string) => {
-    let updatedList: ContractReimbursableCondition1[] = [];
-    let newTotal = 0;
-    setC1Data(prev => {
-      updatedList = (prev.reimbursableList || []).filter(r => r.id !== id);
-      newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
-      return {
-        ...prev,
-        reimbursableList: updatedList,
-        reimbursableTotal: newTotal
-      };
-    });
-    setTimeout(() => {
-      syncReimbursableListToProject(updatedList, newTotal);
-    }, 0);
+    const updatedList = (c1Data.reimbursableList || []).filter(r => r.id !== id);
+    const newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    setC1Data(prev => ({
+      ...prev,
+      reimbursableList: updatedList,
+      reimbursableTotal: newTotal
+    }));
+    syncReimbursableListToProject(updatedList, newTotal);
   };
 
   const handleResetToOfficialReimbursables = () => {
@@ -1132,12 +1090,11 @@ export const ContractAmountTab: React.FC<Props> = ({
     };
 
     setC1Data(updatedC1);
-    setInternalUsdEnabled(true);
 
     if (onUpdateProject) {
       const updatedConsultant: SupervisionConsultantInfo = {
         ...consultant,
-        enableUsdPayments: true,
+        enableUsdPayments: isUsdEnabled,
         advancedSplitMode: advancedSplitMode !== undefined ? advancedSplitMode : consultant.advancedSplitMode,
         exchangeRate: newExchangeRate,
         originalFeeEtb: grandEtb,
@@ -1152,7 +1109,7 @@ export const ContractAmountTab: React.FC<Props> = ({
 
       onUpdateProject({
         supervisionConsultant: updatedConsultant,
-        enableUsdPayments: true,
+        enableUsdPayments: isUsdEnabled,
         usdExchangeRate: newExchangeRate
       }, 'currency_split');
     }
@@ -1194,25 +1151,12 @@ export const ContractAmountTab: React.FC<Props> = ({
                 ? `Frozen by ${c1Data.validatedBy || 'Directorate Admin'}. Only Master Admin can revert.`
                 : isUsdEnabled
                   ? `Dual-currency formula active: Total = (USD × ${effRate.toFixed(2)}) + ETB`
-                  : 'Local currency mode: ETB-only contract totals'}
+                  : 'Local currency mode: ETB-only (configured in Agreement & Contract Terms)'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleToggleUsdFilter}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
-              isUsdEnabled
-                ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600'
-                : 'bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
-            }`}
-            title="Toggle foreign currency (USD) invoicing and dual-currency totals"
-          >
-            <DollarSign className="w-3.5 h-3.5" />
-            <span>{isUsdEnabled ? 'USD Option: ON' : 'USD Option: OFF'}</span>
-          </button>
 
           {isUsdEnabled && (
             <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
@@ -1474,7 +1418,7 @@ export const ContractAmountTab: React.FC<Props> = ({
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            Summary & Proportions
+            Summary
           </button>
 
           <button
@@ -1526,7 +1470,7 @@ export const ContractAmountTab: React.FC<Props> = ({
             <span>All Tables</span>
           </button>
 
-          {(hasUsdOption || isUsdEnabled) && (
+          {isUsdEnabled && (
             <button
               type="button"
               onClick={() => {
@@ -1559,7 +1503,7 @@ export const ContractAmountTab: React.FC<Props> = ({
       </div>
 
       {/* USD / ETB CURRENCY SPLIT SETTINGS PANEL */}
-      {(activeTableTab === 'currency_split' || isSplitSettingsOpen) && (
+      {isUsdEnabled && (activeTableTab === 'currency_split' || isSplitSettingsOpen) && (
         <ContractCurrencySplitSettingsPanel
           staffFees={c1Data.staffFees || []}
           dlpStaffFees={c1Data.dlpStaffFees || []}
@@ -1857,98 +1801,6 @@ export const ContractAmountTab: React.FC<Props> = ({
                     </>
                   )}
                 </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* USD & ETB PAYMENT PROPORTION ANALYSIS */}
-      {(activeTableTab === 'all' || activeTableTab === 'summary') && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <div>
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  USD & ETB Payment Proportion Analysis
-                </h4>
-                <p className="text-xs text-slate-500">
-                  Component-level currency weighting and invoiced vs. contracted share
-                </p>
-              </div>
-            </div>
-            {!isUsdEnabled && (
-              <span className="text-xs font-medium text-slate-500">
-                ETB-only mode (100% ETB · 0% USD)
-              </span>
-            )}
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-100/75 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                  <th className="py-2.5 px-4 text-left font-semibold">Cost Component / Execution Stage</th>
-                  <th className="py-2.5 px-3 text-right font-semibold">ETB Amount</th>
-                  {isUsdEnabled && (
-                    <>
-                      <th className="py-2.5 px-3 text-right font-semibold text-indigo-700 dark:text-indigo-300">USD Amount</th>
-                      <th className="py-2.5 px-3 text-right font-semibold">USD Eqv. (ETB)</th>
-                    </>
-                  )}
-                  <th className="py-2.5 px-3 text-right font-semibold">Combined Total (ETB)</th>
-                  <th className="py-2.5 px-3 text-right font-semibold w-20">ETB %</th>
-                  <th className="py-2.5 px-4 text-right font-semibold w-20">USD %</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                {currencyProportionAnalysis.componentRows.map((row) => {
-                  const isTotal = row.id === 'e';
-                  return (
-                    <tr
-                      key={row.id}
-                      className={
-                        isTotal
-                          ? 'bg-slate-50 dark:bg-slate-800/80 font-bold border-t border-slate-300 dark:border-slate-700'
-                          : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
-                      }
-                    >
-                      <td className="py-2.5 px-4 font-sans font-medium text-slate-900 dark:text-white">{row.label}</td>
-                      <td className="py-2.5 px-3 text-right">{fmt(row.etb)}</td>
-                      {isUsdEnabled && (
-                        <>
-                          <td className="py-2.5 px-3 text-right text-indigo-700 dark:text-indigo-300">${fmt(row.usd)}</td>
-                          <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-400">{fmt(row.usdInEtb)}</td>
-                        </>
-                      )}
-                      <td className="py-2.5 px-3 text-right font-semibold text-slate-900 dark:text-white">{fmt(row.combined)}</td>
-                      <td className="py-2.5 px-3 text-right text-emerald-700 dark:text-emerald-400">{row.etbPct.toFixed(1)}%</td>
-                      <td className="py-2.5 px-4 text-right text-indigo-700 dark:text-indigo-300">{row.usdPct.toFixed(1)}%</td>
-                    </tr>
-                  );
-                })}
-
-                {[currencyProportionAnalysis.invoicedRow, currencyProportionAnalysis.paidRow, currencyProportionAnalysis.remainingRow].map((row, idx) => (
-                  <tr
-                    key={row.id}
-                    className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 ${
-                      idx === 0 ? 'border-t-2 border-slate-300 dark:border-slate-700' : ''
-                    }`}
-                  >
-                    <td className="py-2.5 px-4 font-sans font-semibold text-slate-800 dark:text-slate-200">{row.label}</td>
-                    <td className="py-2.5 px-3 text-right">{fmt(row.etb)}</td>
-                    {isUsdEnabled && (
-                      <>
-                        <td className="py-2.5 px-3 text-right text-indigo-700 dark:text-indigo-300">${fmt(row.usd)}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-400">{fmt(row.usdInEtb)}</td>
-                      </>
-                    )}
-                    <td className="py-2.5 px-3 text-right font-semibold text-slate-900 dark:text-white">{fmt(row.combined)}</td>
-                    <td className="py-2.5 px-3 text-right text-emerald-700 dark:text-emerald-400">{row.etbPct.toFixed(1)}%</td>
-                    <td className="py-2.5 px-4 text-right text-indigo-700 dark:text-indigo-300">{row.usdPct.toFixed(1)}%</td>
-                  </tr>
-                ))}
               </tbody>
             </table>
           </div>
@@ -2712,4 +2564,11 @@ export const ContractAmountTab: React.FC<Props> = ({
       )}
     </div>
   );
+};
+
+export const ContractAmountTab: React.FC<Props> = (props) => {
+  if (!props.project) {
+    return <div className="p-8 text-center text-slate-500 font-medium">Loading project contract data...</div>;
+  }
+  return <ContractAmountTabInner {...props} />;
 };

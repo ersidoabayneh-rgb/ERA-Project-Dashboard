@@ -301,7 +301,13 @@ export default function SupervisionConsultantView({
   >(() => ((currentUser?.role || '').toLowerCase().includes('contractor') ? 'kpis' : 'contract_terms'));
 
   const [viewCurrency, setViewCurrency] = useState<'ETB' | 'USD'>('ETB');
-  const activeExchangeRate = consultant.exchangeRate || project.usdExchangeRate || 125.0;
+  const rawExchangeRate = Number(consultant.exchangeRate ?? project.usdExchangeRate ?? 125.0);
+  const activeExchangeRate = Number.isFinite(rawExchangeRate) && rawExchangeRate > 0 ? rawExchangeRate : 125.0;
+  const [rateInputTerms, setRateInputTerms] = useState<number>(activeExchangeRate);
+
+  useEffect(() => {
+    setRateInputTerms(activeExchangeRate);
+  }, [activeExchangeRate]);
 
   const [inAppNotification, setInAppNotification] = useState<{
     message: string;
@@ -522,10 +528,10 @@ export default function SupervisionConsultantView({
   );
 
   useEffect(() => {
-    if (consultant.contractAmountSchedule?.condition1) {
+    if (!isReadonly && consultant.contractAmountSchedule?.condition1) {
       syncSubTableTotalsIfChanged(consultant.contractAmountSchedule.condition1);
     }
-  }, [consultant.contractAmountSchedule?.condition1, syncSubTableTotalsIfChanged]);
+  }, [isReadonly, consultant.contractAmountSchedule?.condition1, syncSubTableTotalsIfChanged]);
 
   const scheduleStatus = useMemo(() => {
     const effectiveCompletionDate = consultant.revisedCompletionDate || consultant.originalCompletionDate || '';
@@ -554,18 +560,21 @@ export default function SupervisionConsultantView({
     return { effectiveCompletionDate, isTimeExpired, daysRemaining, daysOverdue, timeElapsedPct };
   }, [consultant.commencementDate, consultant.originalCompletionDate, consultant.revisedCompletionDate]);
 
-  const hasUsdPayments = useMemo(
-    () => project.enableUsdPayments === true || consultant.enableUsdPayments === true,
-    [project.enableUsdPayments, consultant.enableUsdPayments]
+  const resolvedUsdEnabled = useMemo(
+    () =>
+      consultant.enableUsdPayments !== undefined
+        ? Boolean(consultant.enableUsdPayments)
+        : Boolean(project.enableUsdPayments),
+    [consultant.enableUsdPayments, project.enableUsdPayments]
   );
 
-  const [isUsdColumnsVisible, setIsUsdColumnsVisible] = useState<boolean>(() =>
-    Boolean(project.enableUsdPayments || consultant.enableUsdPayments)
-  );
+  const hasUsdPayments = resolvedUsdEnabled;
+
+  const [isUsdColumnsVisible, setIsUsdColumnsVisible] = useState<boolean>(resolvedUsdEnabled);
 
   useEffect(() => {
-    setIsUsdColumnsVisible(Boolean(project.enableUsdPayments || consultant.enableUsdPayments));
-  }, [project.enableUsdPayments, consultant.enableUsdPayments]);
+    setIsUsdColumnsVisible(resolvedUsdEnabled);
+  }, [resolvedUsdEnabled]);
 
   useEffect(() => {
     if (!hasUsdPayments && viewCurrency === 'USD') {
@@ -946,22 +955,23 @@ export default function SupervisionConsultantView({
 
   // Handlers
   const handleSaveExchangeRate = (newRate: number) => {
-    if (newRate <= 0) return;
-    const msg = `Updated operational exchange rate to 1 USD = ${newRate.toFixed(2)} ETB`;
+    const safeRate = Number(newRate);
+    if (!Number.isFinite(safeRate) || safeRate <= 0) return;
+    const msg = `Updated operational exchange rate to 1 USD = ${safeRate.toFixed(2)} ETB`;
     if (onUpdateProject) {
       onUpdateProject(
         {
-          usdExchangeRate: newRate,
-          supervisionConsultant: { ...consultant, exchangeRate: newRate }
+          usdExchangeRate: safeRate,
+          supervisionConsultant: { ...consultant, exchangeRate: safeRate }
         },
         msg
       );
     } else {
-      saveConsultantData({ ...consultant, exchangeRate: newRate }, msg);
+      saveConsultantData({ ...consultant, exchangeRate: safeRate }, msg);
     }
     setInAppNotification({
       type: 'success',
-      message: `Exchange rate updated to 1 USD = ${newRate.toFixed(2)} ETB.`
+      message: `Exchange rate updated to 1 USD = ${safeRate.toFixed(2)} ETB.`
     });
   };
 
@@ -2361,6 +2371,72 @@ export default function SupervisionConsultantView({
                       {consultant.revisedCompletionDate || consultant.originalCompletionDate || 'N/A'}
                     </dd>
                   </div>
+                  <div className="sm:col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <dt className="text-[11px] font-medium text-slate-500">USD Payment Option</dt>
+                      <dd className="text-xs text-slate-700 dark:text-slate-300 mt-0.5">
+                        {isUsdColumnsVisible
+                          ? `Dual-currency active across all sub-pages: Total = (USD × ${activeExchangeRate.toFixed(2)}) + ETB`
+                          : 'ETB-only mode across Contract Data Entry, Fee Invoices, Personnel, and Summary'}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
+                        <button
+                          type="button"
+                          disabled={isReadonly || isContractLocked}
+                          onClick={() => {
+                            if (isUsdColumnsVisible) handleToggleUsdColumns(false);
+                          }}
+                          className={`px-3 py-1.5 rounded-md font-semibold transition whitespace-nowrap shrink-0 ${
+                            !isUsdColumnsVisible
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          } ${isReadonly || isContractLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                        >
+                          USD: OFF
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isReadonly || isContractLocked}
+                          onClick={() => {
+                            if (!isUsdColumnsVisible) handleToggleUsdColumns(true);
+                          }}
+                          className={`px-3 py-1.5 rounded-md font-semibold transition whitespace-nowrap shrink-0 ${
+                            isUsdColumnsVisible
+                              ? 'bg-indigo-600 text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          } ${isReadonly || isContractLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                        >
+                          USD: ON
+                        </button>
+                      </div>
+
+                      {isUsdColumnsVisible && (
+                        <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
+                          <span className="text-slate-500 font-medium whitespace-nowrap">1 USD =</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            disabled={isReadonly || isContractLocked}
+                            value={rateInputTerms}
+                            onChange={(e) => setRateInputTerms(parseFloat(e.target.value) || 0)}
+                            className="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5 text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          />
+                          <span className="text-slate-500 font-mono">ETB</span>
+                          {!isReadonly && !isContractLocked && (
+                            <button
+                              type="button"
+                              onClick={() => handleSaveExchangeRate(rateInputTerms)}
+                              className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              Apply
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                   {consultant.scopeOfServices && (
                     <div className="sm:col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                       <dt className="text-[11px] font-medium text-slate-500">Scope of Services</dt>
@@ -2490,7 +2566,6 @@ export default function SupervisionConsultantView({
             onCurrencyToggle={setViewCurrency}
             onSaveExchangeRate={handleSaveExchangeRate}
             isUsdEnabled={isUsdColumnsVisible}
-            onToggleUsdEnabled={handleToggleUsdColumns}
             onNavigateToInvoices={() => {
               setActiveTab('invoices');
               setInvoiceViewMode('table');
@@ -2641,6 +2716,7 @@ export default function SupervisionConsultantView({
               consultant={consultant}
               activeInvoice={selectedInvoiceForPdfModal}
               viewCurrency={viewCurrency}
+              exchangeRate={activeExchangeRate}
               onSaveInvoice={(computedInvoice) => {
                 const currentList = consultant.invoices || [];
                 const existingIdx = currentList.findIndex(
