@@ -29,7 +29,8 @@ import {
   ShieldCheck,
   Calculator,
   Table,
-  ArrowUpDown
+  ArrowUpDown,
+  Lock
 } from 'lucide-react';
 import {
   Project,
@@ -955,6 +956,13 @@ export default function SupervisionConsultantView({
 
   // Handlers
   const handleSaveExchangeRate = (newRate: number) => {
+    if (isReadonly || isContractLocked) {
+      setInAppNotification({
+        type: 'warning',
+        message: 'Contract amount is locked. Exchange rate cannot be modified until unlocked.'
+      });
+      return;
+    }
     const safeRate = Number(newRate);
     if (!Number.isFinite(safeRate) || safeRate <= 0) return;
     const msg = `Updated operational exchange rate to 1 USD = ${safeRate.toFixed(2)} ETB`;
@@ -977,6 +985,13 @@ export default function SupervisionConsultantView({
 
   const handleToggleUsdColumns = useCallback(
     (nextVal?: boolean) => {
+      if (isReadonly || isContractLocked) {
+        setInAppNotification({
+          type: 'warning',
+          message: 'Contract amount is locked. USD ON/OFF option cannot be changed until the contract is unlocked.'
+        });
+        return;
+      }
       const newVal = nextVal !== undefined ? nextVal : !isUsdColumnsVisible;
       setIsUsdColumnsVisible(newVal);
       if (onUpdateProject) {
@@ -1000,7 +1015,7 @@ export default function SupervisionConsultantView({
           : 'Switched contract cost display to local ETB only.'
       });
     },
-    [isUsdColumnsVisible, consultant, onUpdateProject, saveConsultantData]
+    [isReadonly, isContractLocked, isUsdColumnsVisible, consultant, onUpdateProject, saveConsultantData]
   );
 
   const handleSelectDatePreset = (
@@ -1031,6 +1046,10 @@ export default function SupervisionConsultantView({
   };
 
   const handleSaveConsultantProfile = () => {
+    if (isReadonly || isContractLocked) {
+      setModalError('Contract amount is locked. Contract profile and USD option cannot be modified until unlocked.');
+      return;
+    }
     if (Boolean(consultantForm.enableUsdPayments) && (!consultantForm.exchangeRate || consultantForm.exchangeRate <= 0)) {
       setModalError(
         'Dual-Currency (USD) is enabled, but USD Exchange Rate is missing or zero. Please enter a valid exchange rate.'
@@ -2373,14 +2392,31 @@ export default function SupervisionConsultantView({
                   </div>
                   <div className="sm:col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <dt className="text-[11px] font-medium text-slate-500">USD Payment Option</dt>
+                      <dt className="text-[11px] font-medium text-slate-500 flex items-center gap-2 flex-wrap">
+                        <span>USD Payment Option</span>
+                        {isContractLocked && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>Locked with contract amount</span>
+                          </span>
+                        )}
+                      </dt>
                       <dd className="text-xs text-slate-700 dark:text-slate-300 mt-0.5">
                         {isUsdColumnsVisible
                           ? `Dual-currency active across all sub-pages: Total = (USD × ${activeExchangeRate.toFixed(2)}) + ETB`
                           : 'ETB-only mode across Contract Data Entry, Fee Invoices, Personnel, and Summary'}
                       </dd>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div
+                      className="flex flex-wrap items-center gap-2 shrink-0"
+                      title={
+                        isContractLocked
+                          ? 'USD option and exchange rate are locked while the contract amount is locked'
+                          : isReadonly
+                            ? 'Read-only access'
+                            : undefined
+                      }
+                    >
                       <div className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
                         <button
                           type="button"
@@ -2421,7 +2457,9 @@ export default function SupervisionConsultantView({
                             disabled={isReadonly || isContractLocked}
                             value={rateInputTerms}
                             onChange={(e) => setRateInputTerms(parseFloat(e.target.value) || 0)}
-                            className="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5 text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                            className={`w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5 text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500 ${
+                              isReadonly || isContractLocked ? 'opacity-60 cursor-not-allowed' : ''
+                            }`}
                           />
                           <span className="text-slate-500 font-mono">ETB</span>
                           {!isReadonly && !isContractLocked && (
@@ -4122,6 +4160,7 @@ export default function SupervisionConsultantView({
         totalContractPriceE={totalContractPriceE}
         formError={modalError}
         onSave={handleSaveConsultantProfile}
+        isContractLocked={isContractLocked}
       />
 
       <PersonnelFormModal

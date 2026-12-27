@@ -7,6 +7,7 @@ import {
   MonthlyResourceRecord,
   User,
   SiteEquipmentRegistryItem,
+  canUnlockLocks,
 } from '../types';
 import { EquipmentRegistrySubPage } from './EquipmentRegistrySubPage';
 import {
@@ -277,6 +278,7 @@ export default function ResourceMobilizationView({
 
   const isDirectorateAdmin = isStrictDirectorateAdmin(resolvedCurrentUser);
   const isMasterAdmin = isStrictMasterAdmin(resolvedCurrentUser);
+  const canUnlockResourceMonth = canUnlockLocks(resolvedCurrentUser);
 
   const currentUserEmail =
     resolvedCurrentUser?.fullName ||
@@ -926,14 +928,14 @@ export default function ResourceMobilizationView({
 
   const handleToggleLockMonth = (targetRecord: MonthlyResourceRecord, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    if (isReadonly) return;
     const currentlyLocked = Boolean(targetRecord.isLocked);
+    if (isReadonly && !(currentlyLocked && canUnlockResourceMonth)) return;
 
     if (currentlyLocked) {
-      if (!isMasterAdmin) {
+      if (!canUnlockResourceMonth) {
         setNotice({
           type: 'error',
-          message: `Only Master Admin can unlock ${targetRecord.monthName} once approved and locked.`,
+          message: `Only Master Admin or ICT User Admin can unlock ${targetRecord.monthName} once approved and locked.`,
         });
         return;
       }
@@ -1163,7 +1165,7 @@ export default function ResourceMobilizationView({
             </button>
           )}
 
-          {!isReadonly && isActiveMonthLocked && isMasterAdmin && (
+          {isActiveMonthLocked && canUnlockResourceMonth && (
             <button
               type="button"
               onClick={(e) => handleToggleLockMonth(activeRecord, e)}
@@ -2354,7 +2356,7 @@ export default function ResourceMobilizationView({
                         </button>
                       )}
 
-                      {!isReadonly && rec.isLocked && isMasterAdmin && (
+                      {rec.isLocked && canUnlockResourceMonth && (
                         <button
                           type="button"
                           onClick={(e) => handleToggleLockMonth(rec, e)}

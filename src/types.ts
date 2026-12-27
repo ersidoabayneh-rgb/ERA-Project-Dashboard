@@ -599,8 +599,15 @@ export function isProjectArchived(status?: string | ProjectLifecycleStatus | nul
  * When a project is in "Completed and Closed" or "Terminated and Closed" lifecycle status,
  * ONLY CPM Admins and Master Admins are authorized to change it to another lifecycle.
  */
+export function isIctUserAdmin(user?: User | null): boolean {
+  if (!user) return false;
+  const roleStr = String(user.role || '').toLowerCase().trim();
+  return roleStr === 'ict_user_admin' || roleStr === 'ict user admin';
+}
+
 export function isCpmOrMasterAdmin(user?: User | null): boolean {
   if (!user) return false;
+  if (isIctUserAdmin(user)) return false;
   if (user.role === 'master_admin' || user.role === 'cpm_admin' || user.role === 'admin') return true;
   if (user.username === 'proj_1781786415663') return true;
   if (user.username && user.username.toLowerCase().includes('ersido')) return true;
@@ -615,11 +622,19 @@ export function isCpmOrMasterAdmin(user?: User | null): boolean {
  */
 export function isMasterAdminOnly(user?: User | null): boolean {
   if (!user) return false;
+  if (isIctUserAdmin(user)) return false;
   if (user.role === 'master_admin' || user.role === 'admin') return true;
   if (user.username === 'proj_1781786415663') return true;
   if (user.username && user.username.toLowerCase().includes('ersido')) return true;
   if (user.username && user.username.toLowerCase().includes('admin') && user.role !== 'directorate_admin' && user.role !== 'pmo_admin' && user.role !== 'cpm_admin') return true;
   return false;
+}
+
+/**
+ * Checks whether a user is authorized to unlock locked records (Master Admin or ICT User Admin).
+ */
+export function canUnlockLocks(user?: User | null): boolean {
+  return isMasterAdminOnly(user) || isIctUserAdmin(user);
 }
 
 /**
@@ -1726,7 +1741,7 @@ export interface User {
   email?: string;
   phone?: string;
   password?: string;
-  role: 'master_admin' | 'cpm_admin' | 'directorate_admin' | 'pmo_admin' | 'admin' | 'editor' | 'viewer' | 'approver' | 'era_approver' | 'era_editor' | 'consultant_approver' | 'consultant_editor' | 'contractor_editor' | 'director_general' | 'finance_director' | 'department_head';
+  role: 'master_admin' | 'ict_user_admin' | 'cpm_admin' | 'directorate_admin' | 'pmo_admin' | 'admin' | 'editor' | 'viewer' | 'approver' | 'era_approver' | 'era_editor' | 'consultant_approver' | 'consultant_editor' | 'contractor_editor' | 'director_general' | 'finance_director' | 'department_head';
   accessibleProjects: string[]; // Project IDs
   assignedPages?: string[]; // Tab/Page IDs this user is authorized to edit
   hasApprovalCredential?: boolean; // Whether user has approval authority before data incorporation

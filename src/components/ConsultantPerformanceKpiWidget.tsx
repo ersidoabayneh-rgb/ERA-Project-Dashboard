@@ -34,7 +34,9 @@ import {
   EvaluationCriteriaItem,
   Project,
   ConsultantMonthlyEvaluationRecord,
-  MonthlyGradingRecord
+  MonthlyGradingRecord,
+  isIctUserAdmin,
+  canUnlockLocks
 } from '../types';
 import ComprehensiveConsultantEvaluationMatrixView from './ComprehensiveConsultantEvaluationMatrixView';
 import ConsultantPerformanceRoleWrapper from './ConsultantPerformanceRoleWrapper';
@@ -103,6 +105,7 @@ export default function ConsultantPerformanceKpiWidget({
 
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
   const isMasterAdminStrict = isStrictMasterAdmin(currentUser);
+  const canUnlockEvalMonth = canUnlockLocks(currentUser);
 
   const userRole = (currentUser?.role || '').toLowerCase().trim();
 
@@ -128,6 +131,7 @@ export default function ConsultantPerformanceKpiWidget({
   }, [userRole]);
 
   const isMasterAdminRole = useMemo(() => {
+    if (isIctUserAdmin(currentUser)) return false;
     if (isCpmOrDirectorateAdmin || isPmoAdmin || isEraUser || isContractorUser) return false;
     if (isMasterAdmin === true) return true;
     return (
@@ -135,7 +139,7 @@ export default function ConsultantPerformanceKpiWidget({
       userRole === 'master admin' ||
       (userRole === 'admin' && !userRole.includes('cpm') && !userRole.includes('pmo') && !userRole.includes('directorate'))
     );
-  }, [isCpmOrDirectorateAdmin, isPmoAdmin, isEraUser, isContractorUser, isMasterAdmin, userRole]);
+  }, [currentUser, isCpmOrDirectorateAdmin, isPmoAdmin, isEraUser, isContractorUser, isMasterAdmin, userRole]);
 
   // Master Director and CPM Admin role verification
   const isMasterDirectorOrCpmAdmin = useMemo(() => {
@@ -750,8 +754,8 @@ export default function ConsultantPerformanceKpiWidget({
   };
 
   const handleUnlockMonth = () => {
-    if (!isMasterAdminStrict) {
-      alert('Only Master Admin is authorized to unlock an approved monthly Supervision Consultant evaluation.');
+    if (!canUnlockEvalMonth) {
+      alert('Only Master Admin or ICT User Admin is authorized to unlock an approved monthly Supervision Consultant evaluation.');
       return;
     }
     if (!window.confirm(`Master Admin Action: Unlock ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation?\n\nThis reopens ${selectedEvalMonthLabel} for edits until Directorate Admin approves and locks it again.`)) {
@@ -1030,15 +1034,15 @@ export default function ConsultantPerformanceKpiWidget({
                     Approve &amp; Lock {selectedEvalMonthLabel}
                   </button>
                 )}
-                {isSelectedMonthLocked && isMasterAdminStrict && (
+                {isSelectedMonthLocked && canUnlockEvalMonth && (
                   <button
                     type="button"
                     onClick={handleUnlockMonth}
                     className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center gap-1.5 shadow-xs transition cursor-pointer"
-                    title="Master Admin Only: Unlock this approved/locked Supervision Consultant evaluation"
+                    title="Master Admin / ICT User Admin: Unlock this approved/locked Supervision Consultant evaluation"
                   >
                     <Unlock className="w-3.5 h-3.5" />
-                    Unlock {selectedEvalMonthLabel} (Master Admin)
+                    Unlock {selectedEvalMonthLabel} ({isMasterAdminStrict ? 'Master Admin' : 'ICT User Admin'})
                   </button>
                 )}
                 {!isSelectedMonthLocked && !isDirectorateAdmin && (
@@ -1046,9 +1050,9 @@ export default function ConsultantPerformanceKpiWidget({
                     Directorate Admin Approval Required to Lock
                   </span>
                 )}
-                {isSelectedMonthLocked && !isMasterAdminStrict && (
+                {isSelectedMonthLocked && !canUnlockEvalMonth && (
                   <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                    Read-Only • Master Admin Unlock Only
+                    Read-Only • Master Admin / ICT User Admin Unlock Only
                   </span>
                 )}
               </div>

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarRange, DownloadCloud, FileDown, Link2, Lock, Plus, RefreshCw, RotateCcw, ShieldCheck, Unlock } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { EfyAnnualLayerPlan, Project, User } from '../types';
+import { EfyAnnualLayerPlan, Project, User, canUnlockLocks } from '../types';
 import {
   buildEfyPlansFromProgressPlan,
   buildProgressComparisonsActualMap,
@@ -197,6 +197,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
 }) => {
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
   const isMasterAdmin = isStrictMasterAdmin(currentUser);
+  const canUnlockEfyPlan = canUnlockLocks(currentUser);
   const [selectedEfyYear, setSelectedEfyYear] = useState<string>(() => resolveInitialEfyYear(project));
   const [showAddYear, setShowAddYear] = useState<boolean>(false);
   const [customYearInput, setCustomYearInput] = useState<string>('');
@@ -372,9 +373,9 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
     if (!onSaveEfyPlans) return;
     const currentlyLocked = Boolean(activePlan.isLocked);
     if (currentlyLocked) {
-      if (!isMasterAdmin) {
+      if (!canUnlockEfyPlan) {
         setNoticeMessage(
-          `Unauthorized: ${selectedEfyYear} EFY Plan is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`
+          `Unauthorized: ${selectedEfyYear} EFY Plan is approved and locked by Directorate Admin. Only Master Admin or ICT User Admin is authorized to unlock it.`
         );
         return;
       }
@@ -391,7 +392,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
   const confirmToggleLockEfyPlan = () => {
     if (!onSaveEfyPlans || !pendingLockAction) return;
     const currentlyLocked = pendingLockAction === 'unlock';
-    if (currentlyLocked && !isMasterAdmin) return;
+    if (currentlyLocked && !canUnlockEfyPlan) return;
     if (!currentlyLocked && !isDirectorateAdmin) return;
 
     const nowIso = new Date().toISOString();
@@ -980,7 +981,7 @@ export const EfyPlanTableSection: React.FC<EfyPlanTableSectionProps> = ({
             )
           )}
 
-          {onSaveEfyPlans && isEfyYearLocked && isMasterAdmin && (
+          {onSaveEfyPlans && isEfyYearLocked && canUnlockEfyPlan && (
             pendingLockAction === 'unlock' ? (
               <div className="flex items-center gap-1">
                 <button

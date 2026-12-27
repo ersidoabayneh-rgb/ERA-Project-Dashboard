@@ -39,7 +39,7 @@ import {
   Unlock
 } from 'lucide-react';
 
-import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, normalizeContractorScoringWeights, normalizeConsultantScoringWeights, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
+import { Project, User, ApprovalRequest, PrivateDraft, WorkflowAuditLogEntry, MonthlyResourceRecord, formatAccounting, ALL_EDITABLE_PAGES, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isIctUserAdmin, canUnlockLocks, isRecentlyUpdated, formatRelativeTime, ContractorScoringWeights, ConsultantScoringWeights, DEFAULT_CONTRACTOR_SCORING_WEIGHTS, DEFAULT_CONSULTANT_SCORING_WEIGHTS, normalizeContractorScoringWeights, normalizeConsultantScoringWeights, SupervisionConsultantInfo, ThemeSettings, DEFAULT_THEME_SETTINGS, PdfReportConfig, DEFAULT_PDF_REPORT_CONFIG, ETHIOPIAN_REGIONAL_STATES } from './types';
 import { createProjectHistoryEntry } from './lib/projectAuditDiff';
 import { getProjectDlpInfo } from './lib/dlpUtils';
 import { syncProjectQuantitiesAndLinear } from './utils/quantityLinearSync';
@@ -82,6 +82,7 @@ export function hasApprovalCredentials(user: User | null): boolean {
 
 export function canUpdateProjectInfo(user: User | null): boolean {
   if (!user) return true;
+  if (isIctUserAdmin(user)) return false;
   const isMaster = user.role === 'admin' || 
                    user.role === 'master_admin' || 
                    user.role === 'cpm_admin' ||
@@ -189,6 +190,7 @@ export function isKpiAuthorizedRole(user: User | null): boolean {
 
   return Boolean(
     isMasterAdmin ||
+    isIctUserAdmin(user) ||
     isCpmAdmin ||
     isDirectorateAdmin ||
     isPmoAdmin ||
@@ -255,6 +257,7 @@ export function canUserViewPage(user: User | null, pageId: string): boolean {
 
 export function canUserEditPage(user: User | null, pageId: string): boolean {
   if (!user) return false;
+  if (isIctUserAdmin(user)) return false;
   const roleStr = String(user.role || '').toLowerCase();
   const usernameStr = String(user.username || '').toLowerCase();
 
@@ -718,7 +721,7 @@ export default function App() {
   // Enforce project access restriction
   useEffect(() => {
     if (!currentUserObj || !currentProject) return;
-    const isMasterAdmin = currentUserObj.role === 'admin' || currentUserObj.role === 'master_admin' || currentUserObj.role === 'cpm_admin' || currentUserObj.username === 'proj_1781786415663';
+    const isMasterAdmin = currentUserObj.role === 'admin' || currentUserObj.role === 'master_admin' || currentUserObj.role === 'ict_user_admin' || currentUserObj.role === 'cpm_admin' || currentUserObj.username === 'proj_1781786415663';
     if (!isMasterAdmin) {
       let isAllowed = true;
       if (currentUserObj.role === 'directorate_admin') {
@@ -739,7 +742,7 @@ export default function App() {
   // Enforce page viewing scope: auto-switch to first assigned page if activeTab is unassigned
   useEffect(() => {
     if (!currentUserObj) return;
-    const isMaster = currentUserObj.role === 'admin' || currentUserObj.role === 'master_admin' || currentUserObj.role === 'cpm_admin' || currentUserObj.username === 'proj_1781786415663';
+    const isMaster = currentUserObj.role === 'admin' || currentUserObj.role === 'master_admin' || currentUserObj.role === 'ict_user_admin' || currentUserObj.role === 'cpm_admin' || currentUserObj.username === 'proj_1781786415663';
     if (!isMaster && currentUserObj.assignedPages && Array.isArray(currentUserObj.assignedPages) && currentUserObj.assignedPages.length > 0) {
       if (!currentUserObj.assignedPages.includes(activeTab)) {
         setActiveTab(currentUserObj.assignedPages[0]);
@@ -878,6 +881,14 @@ export default function App() {
   useEffect(() => {
     resetDossierEditFields(currentProject);
   }, [currentProject?.id, currentProject?.lastModifiedAt, currentProject?.consultant, currentProject?.supervisionConsultant?.firmName]);
+
+  useEffect(() => {
+    if (!currentProject || isEditingDossier) return;
+    const syncedUsd = currentProject.enableUsdPayments !== undefined
+      ? Boolean(currentProject.enableUsdPayments)
+      : Boolean(currentProject.supervisionConsultant?.enableUsdPayments);
+    setEditEnableUsdPayments(syncedUsd);
+  }, [currentProject?.id, currentProject?.enableUsdPayments, currentProject?.supervisionConsultant?.enableUsdPayments, isEditingDossier]);
 
   const initialSampleDrafts: PrivateDraft[] = [
     {
@@ -1157,6 +1168,18 @@ export default function App() {
       }
     }
 
+    if (!rawList.some((x: any) => x?.username?.toLowerCase() === 'ict_user_admin')) {
+      rawList.push({
+        username: 'ict_user_admin',
+        password: 'IctAdmin@2026!',
+        role: 'ict_user_admin',
+        fullName: 'ICT user admin',
+        hasApprovalCredential: false,
+        accessibleProjects: [],
+        status: 'Active'
+      });
+    }
+
     return deduplicateUsers(rawList);
   });
 
@@ -1168,6 +1191,7 @@ export default function App() {
   const isMasterAdmin = Boolean(
     currentUserObj?.role === 'admin' || 
     currentUserObj?.role === 'master_admin' || 
+    currentUserObj?.role === 'ict_user_admin' ||
     currentUserObj?.role === 'cpm_admin' ||
     currentUserObj?.role === 'directorate_admin' ||
     currentUserObj?.role === 'pmo_admin' ||
@@ -1595,11 +1619,15 @@ export default function App() {
     const targetUser = usersListState.find(u => u.username === targetUsername);
     if (!targetUser) return;
     
-    const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.username === 'proj_1781786415663';
+    const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.username === 'proj_1781786415663';
     const isDirAdmin = currentUserObj?.role === 'directorate_admin';
     const isPmoAdmin = currentUserObj?.role === 'pmo_admin';
 
     if (isMasterAdmin) {
+      if (targetUsername === currentUserObj?.username || targetUsername.toLowerCase() === 'ersidoabay') {
+        alert('🔒 This administrator account cannot be deleted.');
+        return;
+      }
       const conf = window.confirm(`Are you sure you want to permanently DELETE user "${targetUsername}" from the database? This action cannot be undone.`);
       if (!conf) return;
 
@@ -2587,6 +2615,7 @@ let isBatchSyncRunning = false;
     const isMaster = Boolean(
       currentUserObj?.role === 'admin' || 
       currentUserObj?.role === 'master_admin' || 
+      currentUserObj?.role === 'ict_user_admin' ||
       currentUserObj?.role === 'cpm_admin' || 
       currentUserObj?.username === 'proj_1781786415663' ||
       (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('ersido'))
@@ -2998,7 +3027,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleSelectProject = (id: string, autoOpenApprovals: boolean = false, initialTab?: string) => {
-    const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'cpm_admin' || currentUserObj?.username === 'proj_1781786415663';
+    const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.role === 'cpm_admin' || currentUserObj?.username === 'proj_1781786415663';
     if (!isMasterAdmin) {
       const proj = projects.find(pr => pr.id === id);
       if (currentUserObj?.role === 'directorate_admin') {
@@ -3060,6 +3089,10 @@ let isBatchSyncRunning = false;
                      currentUserObj?.role === 'consultant_editor' || 
                      currentUserObj?.role === 'contractor_editor';
 
+    if (isIctUserAdmin(currentUserObj)) {
+      alert('Access Denied: ICT User Admin cannot create projects.');
+      return;
+    }
     if (!isMasterAdmin && !isDirAdmin && !isPmoAdmin && !isEditor) return;
     
     const np = blankProjectTemplate();
@@ -3171,6 +3204,10 @@ let isBatchSyncRunning = false;
   };
 
   const handleDeleteProject = (id: string) => {
+    if (isIctUserAdmin(currentUserObj)) {
+      alert("Access Denied: ICT User Admin is not authorized to delete projects.");
+      return;
+    }
     const isAuthorizedAdmin = currentUserObj?.role === 'admin' || 
                               currentUserObj?.role === 'master_admin' || 
                               currentUserObj?.role === 'cpm_admin' ||
@@ -3189,6 +3226,11 @@ let isBatchSyncRunning = false;
   };
 
   const handleConfirmExecuteDeleteProject = (id: string) => {
+    if (isIctUserAdmin(currentUserObj)) {
+      setProjectToDeletePending(null);
+      alert("Access Denied: ICT User Admin is not authorized to delete projects.");
+      return;
+    }
     const projToDelete = projects.find(p => p.id === id);
     if (!projToDelete) return;
 
@@ -3365,11 +3407,225 @@ let isBatchSyncRunning = false;
       return;
     }
 
+    // 1b. ICT User Admin strict data-read-only gate:
+    //     Allows ONLY pure unlock operations (preserving all underlying data untouched).
+    let effectiveFields: Partial<Project> = fields;
+    let isIctUnlockOnlyOperation = false;
+    if (isIctUserAdmin(currentUserObj)) {
+      const unlockPatch: Partial<Project> = {};
+      let hasUnlockAction = false;
+
+      // Project Information unlock
+      if (fields.isProjectInfoLocked === false && currentProject.isProjectInfoLocked) {
+        unlockPatch.isProjectInfoLocked = false;
+        unlockPatch.projectInfoLockedBy = undefined;
+        unlockPatch.projectInfoLockedAt = undefined;
+        unlockPatch.projectInfoLockedRole = undefined;
+        hasUnlockAction = true;
+      }
+
+      // Monthly Cumulative Plans unlock
+      if (fields.isMonthlyPlansLocked === false && currentProject.isMonthlyPlansLocked) {
+        unlockPatch.isMonthlyPlansLocked = false;
+        unlockPatch.monthlyPlansApprovedByDirectorate = false;
+        unlockPatch.monthlyPlansApprovedBy = undefined;
+        unlockPatch.monthlyPlansApprovedAt = undefined;
+        unlockPatch.monthlyPlansLockedBy = undefined;
+        unlockPatch.monthlyPlansLockedAt = undefined;
+        unlockPatch.monthlyPlansUnlockedBy = fields.monthlyPlansUnlockedBy || currentUserObj.fullName || currentUserObj.username;
+        unlockPatch.monthlyPlansUnlockedAt = fields.monthlyPlansUnlockedAt || new Date().toISOString();
+        hasUnlockAction = true;
+      }
+
+      // EFY Plan Year unlock (preserve all existing numeric plan arrays)
+      if (fields.efyPlans !== undefined && currentProject.efyPlans) {
+        const nextEfy: NonNullable<Project['efyPlans']> = { ...currentProject.efyPlans };
+        let unlockedAnyYear = false;
+        for (const yrKey of Object.keys(fields.efyPlans)) {
+          const prevYr = currentProject.efyPlans[yrKey];
+          const nextYr = fields.efyPlans[yrKey];
+          if (prevYr?.isLocked && nextYr && !nextYr.isLocked) {
+            nextEfy[yrKey] = {
+              ...prevYr,
+              isLocked: false,
+              approvedByDirectorate: false,
+              approvedBy: undefined,
+              approvedAt: undefined,
+              lockedBy: undefined,
+              lockedAt: undefined,
+              unlockedBy: nextYr.unlockedBy || currentUserObj.fullName || currentUserObj.username,
+              unlockedAt: nextYr.unlockedAt || new Date().toISOString()
+            };
+            unlockedAnyYear = true;
+          }
+        }
+        if (unlockedAnyYear) {
+          unlockPatch.efyPlans = nextEfy;
+          hasUnlockAction = true;
+        }
+      }
+
+      // Logistics / Material Production Monthly Record unlock (preserve all quantities)
+      if (fields.monthlyResourceRecords !== undefined && currentProject.monthlyResourceRecords) {
+        const nextById = new Map(fields.monthlyResourceRecords.map(r => [r.id, r]));
+        let unlockedAnyRecord = false;
+        const nextRecords = currentProject.monthlyResourceRecords.map(prevRec => {
+          const reqRec = nextById.get(prevRec.id);
+          if (prevRec.isLocked && reqRec && !reqRec.isLocked) {
+            unlockedAnyRecord = true;
+            return {
+              ...prevRec,
+              status: 'Draft' as const,
+              isLocked: false,
+              approvedByDirectorate: false,
+              approvedBy: undefined,
+              approvedAt: undefined,
+              lockedBy: undefined,
+              lockedAt: undefined,
+              unlockedBy: reqRec.unlockedBy || currentUserObj.fullName || currentUserObj.username,
+              unlockedAt: reqRec.unlockedAt || new Date().toISOString()
+            };
+          }
+          return prevRec;
+        });
+        if (unlockedAnyRecord) {
+          unlockPatch.monthlyResourceRecords = nextRecords;
+          hasUnlockAction = true;
+        }
+      }
+
+      // Supervision Consultant Contract Amount unlock (preserve all fees, rates, personnel & USD settings)
+      const prevContractLocked = Boolean(
+        currentProject.isAmountLocked ||
+          currentProject.supervisionConsultant?.isContractLocked ||
+          currentProject.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+      );
+      const requestsContractUnlock =
+        fields.isAmountLocked === false ||
+        fields.supervisionConsultant?.isContractLocked === false ||
+        fields.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked === false;
+      if (prevContractLocked && requestsContractUnlock) {
+        unlockPatch.isAmountLocked = false;
+        if (currentProject.supervisionConsultant) {
+          const prevC1 = currentProject.supervisionConsultant.contractAmountSchedule?.condition1;
+          unlockPatch.supervisionConsultant = {
+            ...currentProject.supervisionConsultant,
+            isContractLocked: false,
+            ...(prevC1
+              ? {
+                  contractAmountSchedule: {
+                    ...currentProject.supervisionConsultant.contractAmountSchedule,
+                    condition1: {
+                      ...prevC1,
+                      isLocked: false,
+                      validatedAt: undefined,
+                      validatedBy: undefined
+                    }
+                  }
+                }
+              : {})
+          };
+        }
+        hasUnlockAction = true;
+      }
+
+      // Contractor KPI Monthly Evaluation unlock (preserve items & scores)
+      if (fields.kpiMonthlyRecords !== undefined && currentProject.kpiMonthlyRecords) {
+        const nextKpi = { ...currentProject.kpiMonthlyRecords };
+        let unlockedAnyKpi = false;
+        for (const mKey of Object.keys(fields.kpiMonthlyRecords)) {
+          const prevRec = currentProject.kpiMonthlyRecords[mKey];
+          const reqRec = fields.kpiMonthlyRecords[mKey];
+          if (prevRec && (prevRec.isLocked || prevRec.approvedByDirectorate) && reqRec && !reqRec.isLocked && reqRec.unlockedOverride) {
+            nextKpi[mKey] = {
+              ...prevRec,
+              isLocked: false,
+              approvedByDirectorate: false,
+              unlockedOverride: true,
+              unlockedBy: reqRec.unlockedBy || currentUserObj.fullName || currentUserObj.username,
+              unlockedAt: reqRec.unlockedAt || new Date().toISOString()
+            };
+            unlockedAnyKpi = true;
+          }
+        }
+        if (unlockedAnyKpi) {
+          unlockPatch.kpiMonthlyRecords = nextKpi;
+          hasUnlockAction = true;
+        }
+      }
+
+      // Consultant Monthly Evaluation unlock (preserve scores & detailed evaluations)
+      if (fields.supervisionConsultant?.monthlyEvaluations && currentProject.supervisionConsultant?.monthlyEvaluations) {
+        const prevEvals = currentProject.supervisionConsultant.monthlyEvaluations;
+        const reqEvals = fields.supervisionConsultant.monthlyEvaluations;
+        const nextEvals = { ...prevEvals };
+        let unlockedAnyEval = false;
+        for (const mKey of Object.keys(reqEvals)) {
+          const prevRec = prevEvals[mKey];
+          const reqRec = reqEvals[mKey];
+          if (prevRec && (prevRec.isLocked || prevRec.approvedByDirectorate) && reqRec && !reqRec.isLocked && reqRec.unlockedOverride) {
+            nextEvals[mKey] = {
+              ...prevRec,
+              isLocked: false,
+              approvedByDirectorate: false,
+              unlockedOverride: true,
+              unlockedBy: reqRec.unlockedBy || currentUserObj.fullName || currentUserObj.username,
+              unlockedAt: reqRec.unlockedAt || new Date().toISOString()
+            };
+            unlockedAnyEval = true;
+          }
+        }
+        if (unlockedAnyEval) {
+          unlockPatch.supervisionConsultant = {
+            ...(unlockPatch.supervisionConsultant || currentProject.supervisionConsultant),
+            monthlyEvaluations: nextEvals
+          };
+          hasUnlockAction = true;
+        }
+      }
+      if (fields.monthlyGradingRecords && currentProject.monthlyGradingRecords) {
+        const reqById = new Map(fields.monthlyGradingRecords.map(r => [r.id, r]));
+        const reqByMonth = new Map(fields.monthlyGradingRecords.map(r => [r.month, r]));
+        let unlockedAnyGrading = false;
+        const nextGrading = currentProject.monthlyGradingRecords.map(prevRec => {
+          const reqRec = reqById.get(prevRec.id) || reqByMonth.get(prevRec.month);
+          if (prevRec && (prevRec.isLocked || prevRec.approvedByDirectorate) && reqRec && !reqRec.isLocked && reqRec.unlockedOverride) {
+            unlockedAnyGrading = true;
+            return {
+              ...prevRec,
+              status: 'Provisional' as const,
+              isLocked: false,
+              approvedByDirectorate: false,
+              unlockedOverride: true,
+              unlockedBy: reqRec.unlockedBy || currentUserObj.fullName || currentUserObj.username,
+              unlockedAt: reqRec.unlockedAt || new Date().toISOString()
+            };
+          }
+          return prevRec;
+        });
+        if (unlockedAnyGrading) {
+          unlockPatch.monthlyGradingRecords = nextGrading;
+          hasUnlockAction = true;
+        }
+      }
+
+      if (!hasUnlockAction) {
+        alert(
+          '🔒 ICT USER ADMIN (READ-ONLY FOR DATA)\n\n' +
+          'ICT User Admin has full user administration and unlock authority, but cannot edit project or page data.'
+        );
+        return;
+      }
+
+      effectiveFields = unlockPatch;
+      isIctUnlockOnlyOperation = true;
+    }
+
     // 2. Check if user is assigned editing permission for this page by the Admin
     const isProjectInfoSection = sectionName.includes('Project Information') || sectionName.includes('Contract Specifications') || isAiChatUpdate;
-    const isDailySyncUpdate = fields.dailyActivities !== undefined || fields.dailySiteLogs !== undefined;
+    const isDailySyncUpdate = effectiveFields.dailyActivities !== undefined || effectiveFields.dailySiteLogs !== undefined;
     const permissionTargetPage = isDailySyncUpdate ? 'dailyActivities' : activeTab;
-    if (!isProjectInfoSection && !canUserEditPage(currentUserObj, permissionTargetPage)) {
+    if (!isIctUnlockOnlyOperation && !isProjectInfoSection && !canUserEditPage(currentUserObj, permissionTargetPage)) {
       alert(
         `🔒 PAGE EDITING ACCESS RESTRICTED\n\n` +
         `Your System Administrator has not assigned you editing permission for page "${permissionTargetPage}".\n` +
@@ -3378,19 +3634,21 @@ let isBatchSyncRunning = false;
       return;
     }
 
-    // 2b. Monthly Cumulative S-Curve Plans Lock Governance (Approve & Lock: Directorate Admin ONLY; Unlock: Master Admin ONLY)
+    fields = effectiveFields;
+
+    // 2b. Monthly Cumulative S-Curve Plans Lock Governance (Approve & Lock: Directorate Admin ONLY; Unlock: Master Admin or ICT User Admin)
     if (fields.isMonthlyPlansLocked !== undefined && fields.isMonthlyPlansLocked !== Boolean(currentProject.isMonthlyPlansLocked)) {
       if (fields.isMonthlyPlansLocked && !isStrictDirectorateAdmin(currentUserObj)) {
         alert('Unauthorized: Approving and locking Monthly Cumulative Plans is restricted exclusively to Directorate Admin.');
         return;
       }
-      if (!fields.isMonthlyPlansLocked && !isStrictMasterAdmin(currentUserObj)) {
-        alert('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+      if (!fields.isMonthlyPlansLocked && !canUnlockLocks(currentUserObj)) {
+        alert('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin or ICT User Admin is authorized to unlock them.');
         return;
       }
     }
     if (currentProject.isMonthlyPlansLocked && fields.monthly !== undefined && fields.isMonthlyPlansLocked !== false) {
-      alert('🔒 MONTHLY CUMULATIVE PLANS LOCKED\n\nMonthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+      alert('🔒 MONTHLY CUMULATIVE PLANS LOCKED\n\nMonthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin or ICT User Admin is authorized to unlock them.');
       return;
     }
 
@@ -3411,8 +3669,8 @@ let isBatchSyncRunning = false;
           alert(`Unauthorized: Approving and locking ${yrKey} EFY Plan is restricted exclusively to Directorate Admin.`);
           return;
         }
-        if (wasLocked && !willLock && !isStrictMasterAdmin(currentUserObj)) {
-          alert(`Unauthorized: ${yrKey} EFY Plan is approved and locked by Directorate Admin. Only Master Admin is authorized to unlock it.`);
+        if (wasLocked && !willLock && !canUnlockLocks(currentUserObj)) {
+          alert(`Unauthorized: ${yrKey} EFY Plan is approved and locked by Directorate Admin. Only Master Admin or ICT User Admin is authorized to unlock it.`);
           return;
         }
         // Preserve already-locked EFY year schedule untouched if another action touched efyPlans
@@ -3448,8 +3706,8 @@ let isBatchSyncRunning = false;
           alert(`Unauthorized: Approving and locking ${nextRec.monthName || nextRec.month} Logistics data is restricted exclusively to Directorate Admin.`);
           return;
         }
-        if (wasLocked && !willLock && !isStrictMasterAdmin(currentUserObj)) {
-          alert(`Unauthorized: ${nextRec.monthName || nextRec.month} Logistics data is approved and locked by Directorate Admin. Only Master Admin is authorized to revert the lock to edit format.`);
+        if (wasLocked && !willLock && !canUnlockLocks(currentUserObj)) {
+          alert(`Unauthorized: ${nextRec.monthName || nextRec.month} Logistics data is approved and locked by Directorate Admin. Only Master Admin or ICT User Admin is authorized to revert the lock to edit format.`);
           return;
         }
 
@@ -3529,6 +3787,74 @@ let isBatchSyncRunning = false;
         ...(fields.supervisionConsultant || {}),
         firmName: resolvedFirm
       } as SupervisionConsultantInfo;
+    }
+
+    // 0b. Automatic bidirectional link & lock governance: Currency Remuneration (USD ON/OFF)
+    //     Keeps Project Information, Financial Data, and Supervision Consultant synchronized.
+    const prevResolvedUsd = currentProject.enableUsdPayments !== undefined
+      ? Boolean(currentProject.enableUsdPayments)
+      : Boolean(currentProject.supervisionConsultant?.enableUsdPayments);
+    const hasRootUsdField = fields.enableUsdPayments !== undefined;
+    const hasScUsdField = fields.supervisionConsultant?.enableUsdPayments !== undefined;
+
+    if (hasRootUsdField || hasScUsdField) {
+      const requestedUsd = hasRootUsdField
+        ? Boolean(fields.enableUsdPayments)
+        : Boolean(fields.supervisionConsultant?.enableUsdPayments);
+      const isContractAmountLocked = Boolean(
+        currentProject.isAmountLocked ||
+          currentProject.supervisionConsultant?.isContractLocked ||
+          currentProject.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+      );
+      const isProjectInfoLockedNow = Boolean(currentProject.isProjectInfoLocked);
+      const isMasterEditingProjectInfo = isProjectInfoSection && isMasterAdminOnly(currentUserObj);
+      const isCurrencyChangeBlocked =
+        requestedUsd !== prevResolvedUsd &&
+        (isContractAmountLocked || (isProjectInfoLockedNow && !isMasterEditingProjectInfo));
+
+      if (isCurrencyChangeBlocked) {
+        const lowerSection = sectionName.toLowerCase();
+        const isExplicitCurrencySwitch =
+          lowerSection.includes('currency mode') ||
+          lowerSection.includes('usd foreign currency');
+        if (isExplicitCurrencySwitch) {
+          alert(
+            isProjectInfoLockedNow
+              ? '🔒 CURRENCY REMUNERATION LOCKED\n\nProject Information is validated and locked. Currency ON/OFF cannot be changed on the Financial Data page until Project Information is unlocked by Master Admin.'
+              : '🔒 CURRENCY REMUNERATION LOCKED\n\nContract amount is locked. Currency ON/OFF cannot be changed until the contract is unlocked.'
+          );
+          return;
+        }
+        updatedProject.enableUsdPayments = prevResolvedUsd;
+        if (updatedProject.supervisionConsultant) {
+          updatedProject.supervisionConsultant = {
+            ...updatedProject.supervisionConsultant,
+            enableUsdPayments: prevResolvedUsd
+          } as SupervisionConsultantInfo;
+        }
+      } else {
+        updatedProject.enableUsdPayments = requestedUsd;
+        if (updatedProject.supervisionConsultant) {
+          updatedProject.supervisionConsultant = {
+            ...updatedProject.supervisionConsultant,
+            enableUsdPayments: requestedUsd
+          } as SupervisionConsultantInfo;
+        }
+      }
+    }
+
+    // 0c. Preserve USD exchange rate when Project Information or contract amount is locked
+    if (
+      fields.usdExchangeRate !== undefined &&
+      fields.usdExchangeRate !== currentProject.usdExchangeRate &&
+      (Boolean(currentProject.isProjectInfoLocked && !(isProjectInfoSection && isMasterAdminOnly(currentUserObj))) ||
+        Boolean(
+          currentProject.isAmountLocked ||
+            currentProject.supervisionConsultant?.isContractLocked ||
+            currentProject.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+        ))
+    ) {
+      updatedProject.usdExchangeRate = currentProject.usdExchangeRate;
     }
 
     // 1. S-Curve & Overall Physical Progress automatic bidirectional integration
@@ -4033,6 +4359,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleAddDirectorate = (name: string) => {
+    if (isIctUserAdmin(currentUserObj)) return;
     const trimmed = name.trim();
     if (!trimmed) return;
     if (programDirectorates.includes(trimmed)) return;
@@ -4043,6 +4370,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleDeleteDirectorate = (name: string) => {
+    if (isIctUserAdmin(currentUserObj)) return;
     const next = programDirectorates.filter(d => d !== name);
     setProgramDirectorates(next);
     safeSetItem('era_directorates_v1', JSON.stringify(next));
@@ -4050,6 +4378,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleAddPmo = (name: string) => {
+    if (isIctUserAdmin(currentUserObj)) return;
     const trimmed = name.trim();
     if (!trimmed) return;
     if (pmos.includes(trimmed)) return;
@@ -4060,6 +4389,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleDeletePmo = (name: string) => {
+    if (isIctUserAdmin(currentUserObj)) return;
     const next = pmos.filter(p => p !== name);
     setPmos(next);
     safeSetItem('era_pmos_v1', JSON.stringify(next));
@@ -4067,6 +4397,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleEditPmo = (oldName: string, newName: string) => {
+    if (isIctUserAdmin(currentUserObj)) return;
     const trimmedNew = newName.trim();
     if (!trimmedNew || trimmedNew === oldName) return;
     if (pmos.includes(trimmedNew)) {
@@ -4096,6 +4427,7 @@ let isBatchSyncRunning = false;
   };
 
   const handleEditDirectorate = (oldName: string, newName: string) => {
+    if (isIctUserAdmin(currentUserObj)) return;
     const trimmedNew = newName.trim();
     if (!trimmedNew || trimmedNew === oldName) return;
     if (programDirectorates.includes(trimmedNew)) {
@@ -4147,13 +4479,24 @@ let isBatchSyncRunning = false;
 
     const trimmedConsultant = editConsultant.trim();
     const trimmedName = editProjectName.trim();
+    const isContractAmountLocked = Boolean(
+      currentProject.isAmountLocked ||
+        currentProject.supervisionConsultant?.isContractLocked ||
+        currentProject.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+    );
+    const resolvedEnableUsd = isContractAmountLocked
+      ? (currentProject.enableUsdPayments !== undefined
+          ? Boolean(currentProject.enableUsdPayments)
+          : Boolean(currentProject.supervisionConsultant?.enableUsdPayments))
+      : Boolean(editEnableUsdPayments);
     const fields: Partial<Project> = {
       name: trimmedName || currentProject.name,
       client: editClient,
       consultant: trimmedConsultant,
       supervisionConsultant: {
         ...(currentProject.supervisionConsultant || {}),
-        firmName: trimmedConsultant
+        firmName: trimmedConsultant,
+        enableUsdPayments: resolvedEnableUsd
       } as SupervisionConsultantInfo,
       contractor: editContractor,
       signDate: editSignDate,
@@ -4166,7 +4509,7 @@ let isBatchSyncRunning = false;
       origAmount: editOrigAmount / 1_000_000,
       provisionalSum: editProvisionalSum,
       variation: editVariation,
-      enableUsdPayments: editEnableUsdPayments,
+      enableUsdPayments: resolvedEnableUsd,
       lengthKm: editLengthKm,
       classification: editClassification,
       contractType: editContractType,
@@ -4209,8 +4552,8 @@ let isBatchSyncRunning = false;
 
   const handleUnlockProjectInfo = () => {
     if (!currentProject || !currentUserObj) return;
-    if (!isMasterAdminOnly(currentUserObj)) {
-      alert('🔒 ACCESS RESTRICTED: Project information validation lock can only be reverted or unlocked by Master Admin.');
+    if (!canUnlockLocks(currentUserObj)) {
+      alert('🔒 ACCESS RESTRICTED: Project information validation lock can only be reverted or unlocked by Master Admin or ICT User Admin.');
       return;
     }
     handleProjectUpdate({
@@ -4218,7 +4561,7 @@ let isBatchSyncRunning = false;
       projectInfoLockedBy: undefined,
       projectInfoLockedAt: undefined,
       projectInfoLockedRole: undefined
-    }, 'Project Information unlocked and reverted by Master Admin');
+    }, `Project Information unlocked and reverted by ${isIctUserAdmin(currentUserObj) ? 'ICT User Admin' : 'Master Admin'}`);
   };
 
   const getApprovedClaimsCostSum = (proj: Project) => {
@@ -4231,7 +4574,7 @@ let isBatchSyncRunning = false;
 
 
   const handleClearHistory = () => {
-    if (!currentProject) return;
+    if (!currentProject || isIctUserAdmin(currentUserObj)) return;
     handleProjectUpdate({ history: [] }, 'Cleared Auditor History');
   };
 
@@ -4493,6 +4836,7 @@ let isBatchSyncRunning = false;
                 const isMaster = Boolean(
                   currentUserObj?.role === 'admin' || 
                   currentUserObj?.role === 'master_admin' || 
+                  currentUserObj?.role === 'ict_user_admin' ||
                   currentUserObj?.role === 'cpm_admin' || 
                   currentUserObj?.username === 'proj_1781786415663' ||
                   (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('ersido'))
@@ -4819,6 +5163,7 @@ let isBatchSyncRunning = false;
                       const isMaster = Boolean(
                         currentUserObj?.role === 'admin' || 
                         currentUserObj?.role === 'master_admin' || 
+                        currentUserObj?.role === 'ict_user_admin' ||
                         currentUserObj?.role === 'cpm_admin' || 
                         currentUserObj?.username === 'proj_1781786415663' ||
                         (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('ersido'))
@@ -5268,9 +5613,10 @@ let isBatchSyncRunning = false;
               </div>
 
               {isDossierExpanded && (() => {
-                const isInfoLockedForUser = Boolean(currentProject.isProjectInfoLocked && !isMasterAdminOnly(currentUserObj));
+                const isIctAdmin = isIctUserAdmin(currentUserObj);
+                const isInfoLockedForUser = Boolean(isIctAdmin || (currentProject.isProjectInfoLocked && !isMasterAdminOnly(currentUserObj)));
                 const canLock = (currentUserObj.role === 'directorate_admin' || isMasterAdminOnly(currentUserObj));
-                const isMaster = isMasterAdminOnly(currentUserObj);
+                const isMaster = canUnlockLocks(currentUserObj);
 
                 return (
                 <div className="border-t border-slate-100 dark:border-slate-800/80 pt-4 space-y-4">
@@ -5349,7 +5695,7 @@ let isBatchSyncRunning = false;
                         </button>
                       )}
 
-                      {!isEditingDossier ? (
+                      {!isIctAdmin && (!isEditingDossier ? (
                         <button
                           type="button"
                           onClick={() => setIsEditingDossier(true)}
@@ -5388,7 +5734,7 @@ let isBatchSyncRunning = false;
                             )}
                           </button>
                         </div>
-                      )}
+                      ))}
                     </div>
                   </div>
 
@@ -6316,25 +6662,51 @@ let isBatchSyncRunning = false;
                             </span>
                           </div>
 
-                          <div className={`flex items-center justify-between p-2 rounded-lg border ${dossierDirty.enableUsdPayments ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-400/90' : 'bg-blue-50/50 dark:bg-blue-950/30 border-blue-200/60 dark:border-blue-900/40'}`}>
-                            <div className="flex flex-col">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[10px] font-bold text-slate-750 dark:text-zinc-150">Foreign Currency (USD) Remuneration</span>
-                                {renderPendingBadge(dossierDirty.enableUsdPayments, true)}
+                          {(() => {
+                            const isContractAmountLocked = Boolean(
+                              currentProject.isAmountLocked ||
+                                currentProject.supervisionConsultant?.isContractLocked ||
+                                currentProject.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+                            );
+                            const isUsdToggleDisabled = isInfoLockedForUser || isContractAmountLocked;
+                            return (
+                              <div className={`flex items-center justify-between p-2 rounded-lg border ${dossierDirty.enableUsdPayments ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-400/90' : 'bg-blue-50/50 dark:bg-blue-950/30 border-blue-200/60 dark:border-blue-900/40'}`}>
+                                <div className="flex flex-col">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] font-bold text-slate-750 dark:text-zinc-150">Foreign Currency (USD) Remuneration</span>
+                                    {renderPendingBadge(dossierDirty.enableUsdPayments, true)}
+                                    {isContractAmountLocked && (
+                                      <span className="inline-flex items-center gap-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-400">
+                                        <Lock className="w-2.5 h-2.5 shrink-0" />
+                                        <span>Locked with contract amount</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[9px] text-slate-400">
+                                    {isContractAmountLocked
+                                      ? 'Unlock the Supervision Consultant contract amount to change USD settings'
+                                      : 'Enable USD certified columns and foreign invoices'}
+                                  </span>
+                                </div>
+                                <label
+                                  className={`relative inline-flex items-center ${isUsdToggleDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                                  title={isContractAmountLocked ? 'Locked with contract amount' : undefined}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={editEnableUsdPayments}
+                                    disabled={isUsdToggleDisabled}
+                                    onChange={(e) => {
+                                      if (isUsdToggleDisabled) return;
+                                      setEditEnableUsdPayments(e.target.checked);
+                                    }}
+                                    className="sr-only peer"
+                                  />
+                                  <div className="w-8 h-4 bg-slate-200 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 peer-disabled:opacity-60"></div>
+                                </label>
                               </div>
-                              <span className="text-[9px] text-slate-400">Enable USD certified columns and foreign invoices</span>
-                            </div>
-                            <label className="relative inline-flex items-center cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={editEnableUsdPayments}
-                                disabled={isInfoLockedForUser}
-                                onChange={(e) => setEditEnableUsdPayments(e.target.checked)}
-                                className="sr-only peer"
-                              />
-                              <div className="w-8 h-4 bg-slate-200 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-blue-600 disabled:opacity-50"></div>
-                            </label>
-                          </div>
+                            );
+                          })()}
                         </div>
 
                         {/* Section 4 Edit: Physical Parameters */}
@@ -6625,7 +6997,9 @@ let isBatchSyncRunning = false;
                         <span>
                           <strong>Page Scope:</strong>{' '}
                           <span className="text-rose-600 dark:text-rose-400 font-extrabold">
-                            Read-Only Mode (Admin has not assigned page editing permission)
+                            {isIctUserAdmin(currentUserObj)
+                              ? 'ICT User Admin — Read-Only for Data (Unlock & User Management Enabled)'
+                              : 'Read-Only Mode (Admin has not assigned page editing permission)'}
                           </span>
                         </span>
                       </div>
@@ -7103,6 +7477,7 @@ let isBatchSyncRunning = false;
       {showAdmin && (
         currentUserObj?.role === 'admin' || 
         currentUserObj?.role === 'master_admin' || 
+        currentUserObj?.role === 'ict_user_admin' ||
         currentUserObj?.role === 'directorate_admin' || 
         currentUserObj?.role === 'pmo_admin' || 
         currentUserObj?.username === 'proj_1781786415663'
@@ -7130,6 +7505,8 @@ let isBatchSyncRunning = false;
                     ? `🏢 Directorate Admin: ${currentUserObj.assignedDirectorate || 'Assigned Directorate'}`
                     : currentUserObj?.role === 'pmo_admin'
                     ? `📁 PMO Admin: ${currentUserObj.assignedPmo || 'Assigned PMO'} (${currentUserObj.assignedDirectorate || 'Directorate'})`
+                    : currentUserObj?.role === 'ict_user_admin'
+                    ? '🛡️ ICT User Admin (Unlock, Users & Project Access)'
                     : '🛡️ Master System Administration'}
                 </span>
               </div>
@@ -7249,15 +7626,16 @@ let isBatchSyncRunning = false;
                   <option value="editor">Standard Editor</option>
                   <option value="viewer">Viewer only</option>
                   <option value="approver">Standard Approver</option>
-                  {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.username === 'proj_1781786415663') && (
+                  {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.username === 'proj_1781786415663') && (
                     <>
                       <option value="admin">Admin</option>
                       <option value="master_admin">Master Admin</option>
+                      <option value="ict_user_admin">ICT User Admin (Unlock & User Access Only)</option>
                       <option value="cpm_admin">CPM Admin (All Projects)</option>
                       <option value="directorate_admin">Directorate Admin</option>
                     </>
                   )}
-                  {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.role === 'directorate_admin' || currentUserObj?.username === 'proj_1781786415663') && (
+                  {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.role === 'directorate_admin' || currentUserObj?.username === 'proj_1781786415663') && (
                     <option value="pmo_admin">PMO Admin</option>
                   )}
                 </select>
@@ -7267,7 +7645,7 @@ let isBatchSyncRunning = false;
                 </select>
               </div>
 
-              {newUserRole !== 'master_admin' && newUserRole !== 'admin' && newUserRole !== 'cpm_admin' && (
+              {newUserRole !== 'master_admin' && newUserRole !== 'ict_user_admin' && newUserRole !== 'admin' && newUserRole !== 'cpm_admin' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
                   <div className="flex flex-col gap-1">
                     <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">
@@ -7359,7 +7737,7 @@ let isBatchSyncRunning = false;
               )}
 
               {(() => {
-                const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.username === 'proj_1781786415663';
+                const isMasterAdmin = currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.username === 'proj_1781786415663';
                 const isDirAdmin = currentUserObj?.role === 'directorate_admin';
                 const isPmoAdmin = currentUserObj?.role === 'pmo_admin';
 
@@ -7638,7 +8016,7 @@ let isBatchSyncRunning = false;
                                       if (isPmoAdmin) {
                                         return (proj.pmo || '') === currentUserObj?.assignedPmo;
                                       }
-                                      if (uDraft.role === 'admin' || uDraft.role === 'master_admin') return true;
+                                      if (uDraft.role === 'admin' || uDraft.role === 'master_admin' || uDraft.role === 'ict_user_admin') return true;
                                       if (uDraft.assignedDirectorate && uDraft.assignedPmo) {
                                          return (proj.programDirectorate || 'Southern') === uDraft.assignedDirectorate && (proj.pmo || '') === uDraft.assignedPmo;
                                       } else if (uDraft.assignedDirectorate) {
@@ -7648,7 +8026,7 @@ let isBatchSyncRunning = false;
                                       }
                                       return true;
                                     }).map((proj) => {
-                                      const isMaster = uDraft.role === 'admin' || uDraft.role === 'master_admin';
+                                      const isMaster = uDraft.role === 'admin' || uDraft.role === 'master_admin' || uDraft.role === 'ict_user_admin';
                                       const isDirAdminUser = uDraft.role === 'directorate_admin' && (proj.programDirectorate || 'Southern') === uDraft.assignedDirectorate;
                                       const isPmoAdminUser = uDraft.role === 'pmo_admin' && (proj.pmo || '') === uDraft.assignedPmo;
 
@@ -7743,15 +8121,19 @@ let isBatchSyncRunning = false;
                                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
                                     {ALL_EDITABLE_PAGES.map((pageOpt) => {
                                       const isMaster = uDraft.role === 'admin' || uDraft.role === 'master_admin';
+                                      const isIctReadOnly = uDraft.role === 'ict_user_admin';
+                                      const isScopeLocked = isMaster || isIctReadOnly;
                                       const currentAssigned = uDraft.assignedPages || [];
-                                      const isAssigned = isMaster || (currentAssigned.length === 0 ? true : currentAssigned.includes(pageOpt.id));
+                                      const isAssigned = isIctReadOnly ? false : (isMaster || (currentAssigned.length === 0 ? true : currentAssigned.includes(pageOpt.id)));
                                       const isExplicitlyAssigned = currentAssigned.includes(pageOpt.id);
-                                      const isChanged = !isMaster && (isExplicitlyAssigned !== ((u.assignedPages || []).includes(pageOpt.id)));
+                                      const isChanged = !isScopeLocked && (isExplicitlyAssigned !== ((u.assignedPages || []).includes(pageOpt.id)));
 
                                       return (
                                         <label
                                           key={pageOpt.id}
-                                          className={`flex items-start gap-2 p-2.5 rounded-xl cursor-pointer border transition ${
+                                          className={`flex items-start gap-2 p-2.5 rounded-xl border transition ${
+                                            isScopeLocked ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
+                                          } ${
                                             isAssigned
                                               ? 'bg-blue-50/40 dark:bg-blue-950/20 border-blue-200/80 dark:border-blue-900/40 text-slate-800 dark:text-zinc-100'
                                               : 'bg-slate-50/50 dark:bg-slate-900/20 border-slate-200/60 dark:border-slate-800 text-slate-400 dark:text-slate-500'
@@ -7760,9 +8142,9 @@ let isBatchSyncRunning = false;
                                           <input
                                             type="checkbox"
                                             checked={isAssigned}
-                                            disabled={isMaster}
+                                            disabled={isScopeLocked}
                                             onChange={() => {
-                                              if (isMaster) return;
+                                              if (isScopeLocked) return;
                                               let updatedList = [...(uDraft.assignedPages || ALL_EDITABLE_PAGES.map(p => p.id))];
                                               if (updatedList.includes(pageOpt.id)) {
                                                 updatedList = updatedList.filter(id => id !== pageOpt.id);
@@ -7818,6 +8200,8 @@ let isBatchSyncRunning = false;
                                   case 'admin':
                                   case 'master_admin':
                                     return { title: '👑 Master Admin', badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800', desc: 'Full system administration authority across all contracts, directorates, users, and security settings.' };
+                                  case 'ict_user_admin':
+                                    return { title: '🛡️ ICT User Admin', badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800', desc: 'Full user access administration and unlock authority across all locked records. Strictly read-only for all project and page data.' };
                                   case 'directorate_admin':
                                     return { title: '🏢 Directorate Admin', badgeClass: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-200 dark:border-teal-800', desc: 'Admin authority scoped to assigned Program Directorate contracts and user accounts.' };
                                   case 'pmo_admin':
@@ -7836,7 +8220,7 @@ let isBatchSyncRunning = false;
                               const lenOk = curPw.length >= 8;
                               const capOk = /[A-Z]/.test(curPw);
                               const numOk = /[0-9]/.test(curPw);
-                              const isAdminExempt = uDraft.role === 'admin' || uDraft.role === 'master_admin';
+                              const isAdminExempt = uDraft.role === 'admin' || uDraft.role === 'master_admin' || uDraft.role === 'ict_user_admin';
 
                               return (
                                 <div className="space-y-4 animate-fade-in">
@@ -8026,15 +8410,16 @@ let isBatchSyncRunning = false;
                                           <option value="editor">Standard Editor</option>
                                           <option value="viewer">Viewer</option>
                                           <option value="approver">Standard Approver</option>
-                                          {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.username === 'proj_1781786415663') && (
+                                          {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.username === 'proj_1781786415663') && (
                                             <>
                                               <option value="admin">Admin</option>
                                               <option value="master_admin">Master Admin</option>
+                                              <option value="ict_user_admin">ICT User Admin (Unlock & User Access Only)</option>
                                               <option value="cpm_admin">CPM Admin (All Projects)</option>
                                               <option value="directorate_admin">Directorate Admin</option>
                                             </>
                                           )}
-                                          {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.role === 'directorate_admin' || currentUserObj?.username === 'proj_1781786415663') && (
+                                          {(currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.role === 'directorate_admin' || currentUserObj?.username === 'proj_1781786415663') && (
                                             <option value="pmo_admin">PMO Admin</option>
                                           )}
                                         </select>
@@ -8076,7 +8461,7 @@ let isBatchSyncRunning = false;
                                   </div>
 
                                   {/* Card 4: Hierarchy & Organizational Credentials */}
-                                  {uDraft.role !== 'master_admin' && uDraft.role !== 'admin' && (
+                                  {uDraft.role !== 'master_admin' && uDraft.role !== 'ict_user_admin' && uDraft.role !== 'admin' && (
                                     <div className="bg-white dark:bg-slate-850 border border-slate-150 dark:border-slate-750 p-4 rounded-2xl space-y-3 shadow-xs">
                                       <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
                                         <span className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
@@ -8299,7 +8684,7 @@ let isBatchSyncRunning = false;
                                   onClick={() => handleRemoveOrDeleteUser(u.username)}
                                   className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-black rounded-lg text-2xs uppercase transition shadow-xs flex items-center gap-1 cursor-pointer"
                                 >
-                                  {currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.username === 'proj_1781786415663' 
+                                  {currentUserObj?.role === 'admin' || currentUserObj?.role === 'master_admin' || currentUserObj?.role === 'ict_user_admin' || currentUserObj?.username === 'proj_1781786415663' 
                                     ? '🗑️ Permanently Delete User' 
                                     : currentUserObj?.role === 'directorate_admin' 
                                       ? '🚫 Remove from Directorate' 
@@ -8325,7 +8710,9 @@ let isBatchSyncRunning = false;
               })()}
             </div>
 
-            {/* PMOs and Program Directorates management */}
+            {/* PMOs and Program Directorates management (hidden for ICT User Admin) */}
+            {!isIctUserAdmin(currentUserObj) && (
+            <>
             <div className="border-t border-slate-150 dark:border-slate-700/60 pt-4 space-y-4">
               <div className="flex justify-between items-center">
                 <h4 className="text-xs font-extrabold text-slate-800 dark:text-zinc-100 uppercase tracking-wider flex items-center gap-1.5">
@@ -8736,6 +9123,8 @@ let isBatchSyncRunning = false;
                 </div>
               </div>
             </div>
+            </>
+            )}
             </div>
 
             {/* Sticky Action Footer */}
@@ -9548,6 +9937,7 @@ let isBatchSyncRunning = false;
                             <>
                               <option value="directorate_admin">Directorate Admin</option>
                               <option value="pmo_admin">PMO Admin</option>
+                              <option value="ict_user_admin">🛡️ ICT User Admin (Unlock & User Access Only)</option>
                               <option value="admin">⭐ Master Admin</option>
                             </>
                           )}

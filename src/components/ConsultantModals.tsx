@@ -9,7 +9,8 @@ import {
   Users,
   X,
   AlertTriangle,
-  Clock
+  Clock,
+  Lock
 } from 'lucide-react';
 import {
   ConsultantPersonnel,
@@ -149,7 +150,8 @@ export function EditConsultantModal({
   setEditModalSection,
   totalContractPriceE,
   formError,
-  onSave
+  onSave,
+  isContractLocked = false
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -160,6 +162,7 @@ export function EditConsultantModal({
   totalContractPriceE: { etb: number; usd: number; combinedEtb?: number };
   formError: string | null;
   onSave: () => void;
+  isContractLocked?: boolean;
 }) {
   if (!isOpen) return null;
   const consultantFirms = getRegisteredConsultantFirms();
@@ -489,14 +492,31 @@ export function EditConsultantModal({
                       Sync Total Price E ({formatAccounting(totalContractPriceE.combinedEtb ?? totalContractPriceE.etb, 'ETB')})
                     </button>
                   )}
-                  <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <label
+                    className={`inline-flex items-center gap-2 text-xs font-medium ${
+                      isContractLocked
+                        ? 'cursor-not-allowed text-slate-400 dark:text-slate-500'
+                        : 'cursor-pointer text-slate-700 dark:text-slate-300'
+                    }`}
+                    title={isContractLocked ? 'Locked with contract amount' : undefined}
+                  >
                     <input
                       type="checkbox"
+                      disabled={isContractLocked}
                       checked={!!consultantForm.enableUsdPayments}
-                      onChange={(e) => setConsultantForm({ ...consultantForm, enableUsdPayments: e.target.checked })}
-                      className="w-4 h-4 rounded"
+                      onChange={(e) => {
+                        if (isContractLocked) return;
+                        setConsultantForm({ ...consultantForm, enableUsdPayments: e.target.checked });
+                      }}
+                      className="w-4 h-4 rounded disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                     <span>Enable USD Remuneration</span>
+                    {isContractLocked && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Locked</span>
+                      </span>
+                    )}
                   </label>
                 </div>
               </div>
@@ -533,11 +553,12 @@ export function EditConsultantModal({
                         type="number"
                         min={0}
                         step="any"
+                        disabled={isContractLocked}
                         value={consultantForm.originalFeeUsd || 0}
                         onChange={(e) =>
                           setConsultantForm({ ...consultantForm, originalFeeUsd: parseFloat(e.target.value) || 0 })
                         }
-                        className={`${INPUT_CLS} font-mono`}
+                        className={`${INPUT_CLS} font-mono ${isContractLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
                       />
                     </div>
                     <div>
@@ -546,11 +567,12 @@ export function EditConsultantModal({
                         type="number"
                         min={0}
                         step="any"
+                        disabled={isContractLocked}
                         value={consultantForm.revisedFeeUsd || 0}
                         onChange={(e) =>
                           setConsultantForm({ ...consultantForm, revisedFeeUsd: parseFloat(e.target.value) || 0 })
                         }
-                        className={`${INPUT_CLS} font-mono`}
+                        className={`${INPUT_CLS} font-mono ${isContractLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
                       />
                     </div>
                   </>

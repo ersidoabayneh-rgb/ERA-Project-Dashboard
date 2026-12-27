@@ -57,7 +57,7 @@ import {
   Line,
   LabelList
 } from 'recharts';
-import { Project, LinearData, formatAccounting, User, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly } from '../types';
+import { Project, LinearData, formatAccounting, User, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isIctUserAdmin } from '../types';
 import CircularGauge from './CircularGauge';
 import BillSummaryPriceAdjChart from './BillSummaryPriceAdjChart';
 import DlpDefectModal from './DlpDefectModal';
@@ -1464,7 +1464,7 @@ export default function DashboardView({
 
           {/* Delete project option for CPM Admins and Master Admins only */}
           {(() => {
-            const isAuthorizedAdmin = currentUserObj && (
+            const isAuthorizedAdmin = currentUserObj && !isIctUserAdmin(currentUserObj) && (
               currentUserObj.role === 'admin' || 
               currentUserObj.role === 'master_admin' || 
               currentUserObj.role === 'cpm_admin' || 

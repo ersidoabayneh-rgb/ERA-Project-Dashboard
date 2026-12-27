@@ -346,11 +346,18 @@ export default function SeriesEditorView({ project, onUpdateSeries, onProjectUpd
     rate: number = exchangeRate,
     annualRate?: number
   ) => {
+    const isRateLocked = Boolean(
+      project.isProjectInfoLocked ||
+        project.isAmountLocked ||
+        project.supervisionConsultant?.isContractLocked ||
+        project.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+    );
+    const effectiveRate = isRateLocked ? exchangeRate : rate;
     const rateToUse = annualRate !== undefined ? annualRate : project.annualInterestRate;
     if (onProjectUpdate) {
-      onProjectUpdate({ payment: payList, annual: annList, ipcTracker: tracker, usdExchangeRate: rate, annualInterestRate: rateToUse }, 'Financial schedules Updated');
+      onProjectUpdate({ payment: payList, annual: annList, ipcTracker: tracker, usdExchangeRate: effectiveRate, annualInterestRate: rateToUse }, 'Financial schedules Updated');
     } else if (onUpdateFinance) {
-      onUpdateFinance(payList, annList, tracker, rate);
+      onUpdateFinance(payList, annList, tracker, effectiveRate);
     }
   };
 

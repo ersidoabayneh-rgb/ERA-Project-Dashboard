@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle, Info, HelpCircle, Plus, Trash2, Edit, Save, X, Sliders, FolderPlus, Lock, Unlock, Target, Calendar, Clock, Bell, Award, ShieldCheck, TrendingUp, RefreshCw, BarChart2, Zap, Check, Activity, Scale, HardHat, DollarSign, Users, FileText, Truck } from 'lucide-react';
-import { Project, KpiAllocatedItem, User, KpiMonthlyRecord } from '../types';
+import { Project, KpiAllocatedItem, User, KpiMonthlyRecord, isIctUserAdmin, canUnlockLocks } from '../types';
 import { buildKpiHierarchy, getIntegratedKpiAllocated, getStandardRiskEvaluationWeights } from '../data/defaultProject';
 import { isKpiAuthorizedRole } from '../App';
 import { calculateProgressKpiScores, ProgressKpiCalculationResult } from '../lib/kpiProgressCalculator';
@@ -163,9 +163,11 @@ export default function KpiEditorView({
 
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUserObj);
   const isMasterAdmin = isStrictMasterAdmin(currentUserObj);
+  const canUnlockKpiMonth = canUnlockLocks(currentUserObj);
+  const isIctAdmin = isIctUserAdmin(currentUserObj);
   const isMonthLocked = isKpiMonthLocked(currentRecord, selectedMonthInfo.isPast10Days);
   const isViewer = Boolean(currentUserObj?.role?.includes('viewer'));
-  const canEditKpis = isAuthorized && !isViewer && !isMonthLocked;
+  const canEditKpis = isAuthorized && !isViewer && !isIctAdmin && !isMonthLocked;
 
   const mergeLiveAutoKpis = React.useCallback((savedItems: KpiAllocatedItem[], targetProject: Project): KpiAllocatedItem[] => {
     const liveList = getIntegratedKpiAllocated(targetProject);
@@ -399,7 +401,7 @@ export default function KpiEditorView({
 
   const roleStr = String(currentUserObj?.role || '').toLowerCase();
   const usernameStr = String(currentUserObj?.username || '').toLowerCase();
-  const isAdmin = Boolean(
+  const isAdmin = !isIctAdmin && Boolean(
     currentUserObj?.role === 'master_admin' || 
     currentUserObj?.role === 'admin' || 
     currentUserObj?.role === 'cpm_admin' || 
@@ -1013,8 +1015,8 @@ export default function KpiEditorView({
   };
 
   const handleUnlockMonth = (monthKey: string) => {
-    if (!isMasterAdmin) {
-      alert("Only Master Admin is authorized to unlock an approved monthly KPI evaluation.");
+    if (!canUnlockKpiMonth) {
+      alert("Only Master Admin or ICT User Admin is authorized to unlock an approved monthly KPI evaluation.");
       return;
     }
     if (!window.confirm(`Master Admin Action: Unlock ${monthKey} KPI evaluation record?\n\nThis will reopen ${monthKey} for edits until Directorate Admin approves and locks it again.`)) {
@@ -1158,12 +1160,12 @@ export default function KpiEditorView({
               </button>
             )}
 
-            {isMonthLocked && isMasterAdmin && (
+            {isMonthLocked && canUnlockKpiMonth && (
               <button
                 type="button"
                 onClick={() => handleUnlockMonth(selectedMonth)}
                 className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer select-none"
-                title="Master Admin Only: Unlock this approved/locked KPI evaluation record"
+                title="Master Admin / ICT User Admin: Unlock this approved/locked KPI evaluation record"
               >
                 <Unlock className="w-3.5 h-3.5" />
                 <span>Unlock {selectedMonth}</span>
@@ -1332,17 +1334,17 @@ export default function KpiEditorView({
               <span>Audit Standard: <strong>ERA 10-Area Contractor Scorecard</strong></span>
             </div>
             <div className="flex items-center gap-2">
-              {isMasterAdmin ? (
+              {canUnlockKpiMonth ? (
                 <button
                   type="button"
                   onClick={() => handleUnlockMonth(selectedMonth)}
                   className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
                 >
-                  <Unlock className="w-3.5 h-3.5" /> Unlock {selectedMonth} Record (Master Admin)
+                  <Unlock className="w-3.5 h-3.5" /> Unlock {selectedMonth} Record ({isMasterAdmin ? 'Master Admin' : 'ICT User Admin'})
                 </button>
               ) : (
                 <span className="bg-slate-200 dark:bg-slate-700/80 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded text-[10px] font-mono font-bold">
-                  Read-Only • Unlock Restricted to Master Admin
+                  Read-Only • Unlock Restricted to Master Admin / ICT User Admin
                 </span>
               )}
             </div>

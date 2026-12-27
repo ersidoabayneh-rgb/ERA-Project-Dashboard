@@ -34,7 +34,7 @@ import {
   ArrowDown,
   ExternalLink
 } from 'lucide-react';
-import { Project, User, ApprovalRequest, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isRecentlyUpdated, formatRelativeTime, ETHIOPIAN_REGIONAL_STATES, ThemeSettings } from '../types';
+import { Project, User, ApprovalRequest, ProjectLifecycleStatus, isProjectClosed, isMasterAdminOnly, isIctUserAdmin, isRecentlyUpdated, formatRelativeTime, ETHIOPIAN_REGIONAL_STATES, ThemeSettings } from '../types';
 import { canUserApproveRequest, hasApprovalCredentials } from '../App';
 import eraLogo from '../assets/logo.png';
 import GroupReportGenerator from './GroupReportGenerator';
@@ -100,7 +100,8 @@ export default function ProjectsPage({
   themeSettings,
   onUpdateThemeSettings
 }: ProjectsPageProps) {
-  const isMasterAdmin = Boolean(
+  const isIctAdmin = isIctUserAdmin(currentUserObj);
+  const isMasterAdmin = !isIctAdmin && Boolean(
     currentUserObj?.role === 'admin' || 
     currentUserObj?.role === 'master_admin' || 
     currentUserObj?.role === 'cpm_admin' ||
@@ -108,8 +109,8 @@ export default function ProjectsPage({
     (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('ersido')) ||
     (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('admin') && currentUserObj?.role !== 'directorate_admin' && currentUserObj?.role !== 'pmo_admin')
   );
-  const isDirAdmin = currentUserObj?.role === 'directorate_admin' && !isMasterAdmin;
-  const isPmoAdmin = currentUserObj?.role === 'pmo_admin' && !isMasterAdmin;
+  const isDirAdmin = currentUserObj?.role === 'directorate_admin' && !isMasterAdmin && !isIctAdmin;
+  const isPmoAdmin = currentUserObj?.role === 'pmo_admin' && !isMasterAdmin && !isIctAdmin;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDirectorate, setSelectedDirectorate] = useState('All');
@@ -432,6 +433,7 @@ export default function ProjectsPage({
 
   const canAccessUserAdmin = Boolean(
     isMasterAdmin || 
+    isIctAdmin ||
     isDirAdmin || 
     isPmoAdmin || 
     currentUserObj?.username === 'proj_1781786415663' ||
@@ -451,7 +453,7 @@ export default function ProjectsPage({
 
   const pendingUserSignupsCount = allUsers ? allUsers.filter(u => {
     if (!u.isPendingApproval) return false;
-    if (isMasterAdmin) return true;
+    if (isMasterAdmin || isIctAdmin) return true;
     if (isDirAdmin) {
       return !u.assignedDirectorate || u.assignedDirectorate === currentUserObj.assignedDirectorate;
     }
@@ -520,7 +522,7 @@ export default function ProjectsPage({
   
   // Filter projects based on permissions - all users share the single database to work together
   const isAccessible = (p: Project) => {
-    if (isMasterAdmin) return true;
+    if (isMasterAdmin || isIctAdmin) return true;
     if (isDirAdmin) {
       return (p.programDirectorate || 'Southern') === currentUserObj.assignedDirectorate;
     }
@@ -532,11 +534,11 @@ export default function ProjectsPage({
     return allowed.includes(p.id);
   };
   
-  const hasNoProjects = !isMasterAdmin && !isDirAdmin && !isPmoAdmin && (currentUserObj.accessibleProjects || []).length === 0;
+  const hasNoProjects = !isMasterAdmin && !isIctAdmin && !isDirAdmin && !isPmoAdmin && (currentUserObj.accessibleProjects || []).length === 0;
 
   const accessibleProjects = useMemo(() => {
     return projects.filter(isAccessible);
-  }, [projects, isMasterAdmin, currentUserObj]);
+  }, [projects, isMasterAdmin, isIctAdmin, currentUserObj]);
 
   const activeContractsCount = useMemo(() => {
     return accessibleProjects.filter(p => !isProjectExcludedFromReports(p)).length;

@@ -17,7 +17,8 @@ import {
   Scale,
   RotateCcw,
   Edit3,
-  Link as LinkIcon
+  Link as LinkIcon,
+  Lock
 } from 'lucide-react';
 import { Project, IpcItem, formatAccounting } from '../types';
 import { calculateIpcMaturation, calculateProjectIpcSummary } from '../lib/ipcCalculations';
@@ -141,7 +142,16 @@ export default function MonthlyPaymentIpcSummaryTable({
     onUpdateIpcTracker(updated, exchangeRate, annualInterestRate);
   };
 
+  const isProjectInfoLocked = Boolean(project.isProjectInfoLocked);
+  const isContractAmountLocked = Boolean(
+    project.isAmountLocked ||
+      project.supervisionConsultant?.isContractLocked ||
+      project.supervisionConsultant?.contractAmountSchedule?.condition1?.isLocked
+  );
+  const isCurrencyLocked = isProjectInfoLocked || isContractAmountLocked;
+
   const handleExchangeRateChange = (newRate: number) => {
+    if (isCurrencyLocked) return;
     onUpdateIpcTracker(ipcTracker, newRate, annualInterestRate);
   };
 
@@ -182,10 +192,10 @@ export default function MonthlyPaymentIpcSummaryTable({
 
   const formatMoney = (v: number, currency: string = '') => formatAccounting(v, currency);
 
-  // Aggregated summary statistics
+  // Aggregated summary statistics — linked directly to Project Information currency remuneration
   const isUsdEnabled = project.enableUsdPayments !== undefined
     ? Boolean(project.enableUsdPayments)
-    : Boolean(project.supervisionConsultant?.enableUsdPayments || (project.ipcTracker && project.ipcTracker.some(i => (i.certifiedUsd || 0) > 0 || (i.grossBillUsd || 0) > 0)));
+    : Boolean(project.supervisionConsultant?.enableUsdPayments);
 
   const totalGrossEtb = ipcTracker.reduce((sum, item) => sum + (item.grossBillEtb || 0), 0);
   const totalPriceAdjustmentEtb = ipcTracker.reduce((sum, item) => sum + (item.priceAdjustmentEtb || 0), 0);
@@ -244,40 +254,90 @@ export default function MonthlyPaymentIpcSummaryTable({
 
         {/* Action Controls & Parameters */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Currency Mode Quick Switch */}
-          <button
-            type="button"
-            onClick={() => {
-              const newEnabled = !isUsdEnabled;
-              if (onProjectUpdate) {
-                onProjectUpdate({ enableUsdPayments: newEnabled }, `Switched Currency Mode to ${newEnabled ? 'Dual (ETB + USD)' : 'ETB Only'}`);
+          {/* Currency Mode Quick Switch — linked with Project Information */}
+          <div className="flex flex-col items-start gap-0.5">
+            <button
+              type="button"
+              disabled={isCurrencyLocked}
+              onClick={() => {
+                if (isCurrencyLocked) return;
+                const newEnabled = !isUsdEnabled;
+                if (onProjectUpdate) {
+                  const updates: Partial<Project> = { enableUsdPayments: newEnabled };
+                  if (project.supervisionConsultant) {
+                    updates.supervisionConsultant = {
+                      ...project.supervisionConsultant,
+                      enableUsdPayments: newEnabled
+                    };
+                  }
+                  onProjectUpdate(
+                    updates,
+                    `Switched Currency Mode to ${newEnabled ? 'Dual (ETB + USD)' : 'ETB Only'}`
+                  );
+                }
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold transition border ${
+                isUsdEnabled
+                  ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+              } ${
+                isCurrencyLocked
+                  ? 'opacity-60 cursor-not-allowed'
+                  : isUsdEnabled
+                    ? 'hover:bg-blue-100 dark:hover:bg-blue-900/40 cursor-pointer'
+                    : 'hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer'
+              }`}
+              title={
+                isProjectInfoLocked
+                  ? 'Locked on Project Information page. Unlock Project Information to change currency mode.'
+                  : isContractAmountLocked
+                    ? 'Locked with contract amount. Unlock contract amount to change currency mode.'
+                    : 'Linked with Project Information currency remuneration setting'
               }
-            }}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold transition border cursor-pointer ${
-              isUsdEnabled 
-                ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/40' 
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
-            }`}
-            title="Configure Foreign Currency (USD) tracking for this project"
-          >
-            <Coins className="w-3.5 h-3.5" />
-            <span>{isUsdEnabled ? 'Currency: Dual (ETB + USD)' : 'Currency: ETB Only'}</span>
-            <span className="text-[9px] uppercase font-mono px-1 py-0.2 rounded bg-white/80 dark:bg-slate-900/80 border border-current font-extrabold">
-              {isUsdEnabled ? 'USD Active' : 'USD Off'}
-            </span>
-          </button>
+            >
+              {isCurrencyLocked ? <Lock className="w-3.5 h-3.5 shrink-0" /> : <Coins className="w-3.5 h-3.5 shrink-0" />}
+              <span>{isUsdEnabled ? 'Currency: Dual (ETB + USD)' : 'Currency: ETB Only'}</span>
+              <span className="text-[9px] uppercase font-mono px-1 py-0.2 rounded bg-white/80 dark:bg-slate-900/80 border border-current font-extrabold">
+                {isUsdEnabled ? 'USD Active' : 'USD Off'}
+              </span>
+            </button>
+            {isCurrencyLocked && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 dark:text-amber-400 pl-1">
+                <Lock className="w-2.5 h-2.5 shrink-0" />
+                <span>
+                  {isProjectInfoLocked
+                    ? 'Locked on Project Information'
+                    : 'Locked with contract amount'}
+                </span>
+              </span>
+            )}
+          </div>
 
           {/* USD Rate Input (Conditional) */}
           {isUsdEnabled && (
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-xl text-xs">
+            <div
+              className={`flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-xl text-xs ${
+                isCurrencyLocked ? 'opacity-60' : ''
+              }`}
+              title={
+                isProjectInfoLocked
+                  ? 'Locked on Project Information page'
+                  : isContractAmountLocked
+                    ? 'Locked with contract amount'
+                    : undefined
+              }
+            >
               <Coins className="w-3.5 h-3.5 text-amber-500" />
               <span className="font-semibold text-slate-600 dark:text-slate-300">USD Rate:</span>
               <input
                 type="number"
                 step="0.01"
+                disabled={isCurrencyLocked}
                 value={exchangeRate}
                 onChange={(e) => handleExchangeRateChange(parseFloat(e.target.value) || 0)}
-                className="w-14 font-mono font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1 py-0.5 text-right outline-none text-slate-800 dark:text-zinc-100"
+                className={`w-14 font-mono font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1 py-0.5 text-right outline-none text-slate-800 dark:text-zinc-100 ${
+                  isCurrencyLocked ? 'cursor-not-allowed' : ''
+                }`}
               />
               <span className="text-[10px] font-mono font-bold text-slate-400">ETB</span>
             </div>

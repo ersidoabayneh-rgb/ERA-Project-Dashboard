@@ -218,7 +218,7 @@ export function calculateProjectIpcSummary(
   const defaultAnnualRate = project.annualInterestRate !== undefined ? project.annualInterestRate : 16.50;
   const isUsdEnabled = project.enableUsdPayments !== undefined
     ? Boolean(project.enableUsdPayments)
-    : Boolean(project.supervisionConsultant?.enableUsdPayments || (project.ipcTracker && project.ipcTracker.some(i => (i.certifiedUsd || 0) > 0 || (i.grossBillUsd || 0) > 0)));
+    : Boolean(project.supervisionConsultant?.enableUsdPayments);
 
   let totalIpcCount = ipcTracker.length;
   let paidIpcCount = 0;

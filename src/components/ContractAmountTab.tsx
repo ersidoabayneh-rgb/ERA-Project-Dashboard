@@ -21,7 +21,8 @@ import {
   ContractStaffRateCondition1, 
   ContractReimbursableCondition1,
   ConsultantPersonnel,
-  User
+  User,
+  isIctUserAdmin
 } from '../types';
 import { 
   DEFAULT_CONDITION_1_DATA, 
@@ -172,6 +173,10 @@ const ContractAmountTabInner: React.FC<Props> = ({
     );
   }, [currentUser]);
 
+  const canUnlockContract = useMemo(() => {
+    return isMasterAdmin || isIctUserAdmin(currentUser);
+  }, [isMasterAdmin, currentUser]);
+
   const canLockContract = useMemo(() => {
     if (!currentUser) return false;
     const role = (currentUser.role || '').toLowerCase().trim();
@@ -189,8 +194,8 @@ const ContractAmountTabInner: React.FC<Props> = ({
 
   const handleToggleLockContract = () => {
     if (isLocked) {
-      if (!isMasterAdmin) {
-        setSaveValidationWarning('Contract Data Locked Policy: Once validated and locked by Directorate or Master Admin, modifications are frozen. Only Master Admin can unlock.');
+      if (!canUnlockContract) {
+        setSaveValidationWarning('Contract Data Locked Policy: Once validated and locked by Directorate or Master Admin, modifications are frozen. Only Master Admin or ICT User Admin can unlock.');
         return;
       }
       const updatedC1: ContractCondition1Data = {
@@ -947,6 +952,10 @@ const ContractAmountTabInner: React.FC<Props> = ({
   // SAVE & LINK WITH INVOICE TABLES
   // -------------------------------------------------------------
   const handleSaveAndSyncContract = () => {
+    if (effectiveReadonly) {
+      setSaveValidationWarning('Contract data is locked. Unlock validation before saving changes.');
+      return;
+    }
     if (!onUpdateProject) return;
 
     if (isUsdEnabled && (!effRate || effRate <= 0 || isNaN(effRate))) {
@@ -1039,6 +1048,10 @@ const ContractAmountTabInner: React.FC<Props> = ({
     newExchangeRate: number,
     advancedSplitMode?: boolean
   ) => {
+    if (effectiveReadonly) {
+      setSaveValidationWarning('Contract data is locked. Currency split settings cannot be modified.');
+      return;
+    }
     const newReimbTotalEtb = updatedReimbursables.reduce((s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
     const newStaffFeesEtb = updatedStaff.reduce((s, r) => s + (Number(r.totalEtb) || 0), 0);
     const newStaffFeesUsd = updatedStaff.reduce((s, r) => s + (Number(r.totalUsd) || 0), 0);
@@ -1195,13 +1208,13 @@ const ContractAmountTabInner: React.FC<Props> = ({
             </div>
           )}
 
-          {canLockContract && (
+          {(canLockContract || (isLocked && canUnlockContract)) && (
             <button
               type="button"
               onClick={handleToggleLockContract}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 border cursor-pointer whitespace-nowrap ${
                 isLocked
-                  ? (isMasterAdmin
+                  ? (canUnlockContract
                     ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600'
                     : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border-slate-300 dark:border-slate-700 cursor-not-allowed')
                   : 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600'
@@ -1210,7 +1223,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
               {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               <span>
                 {isLocked
-                  ? (isMasterAdmin ? 'Unlock Validation' : 'Locked')
+                  ? (canUnlockContract ? 'Unlock Validation' : 'Locked')
                   : 'Validate & Lock'}
               </span>
             </button>

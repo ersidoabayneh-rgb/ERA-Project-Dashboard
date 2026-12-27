@@ -4,7 +4,7 @@ import {
   CalendarRange, Plus, Trash2, Activity, ArrowUpToLine, AlertCircle, AlertTriangle, X,
   ClipboardList, MessageSquare, CheckCircle2, Lock, Unlock, ShieldCheck, Link2
 } from 'lucide-react';
-import { Project, MonthlyProgress, EfyAnnualLayerPlan, User } from '../types';
+import { Project, MonthlyProgress, EfyAnnualLayerPlan, User, canUnlockLocks } from '../types';
 import { 
   resolveCurrentMonthKey, 
   isSameMonth, 
@@ -139,6 +139,7 @@ export default function MonthlyScurveView({
 }: MonthlyScurveViewProps) {
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
   const isMasterAdmin = isStrictMasterAdmin(currentUser);
+  const canUnlockMonthlyPlans = canUnlockLocks(currentUser);
   const isMonthlyPlansLocked = Boolean(project.isMonthlyPlansLocked);
   const isEffectiveReadonly = Boolean(isReadonly || isMonthlyPlansLocked);
 
@@ -300,8 +301,8 @@ export default function MonthlyScurveView({
     if (!onProjectUpdate) return;
     const currentlyLocked = Boolean(project.isMonthlyPlansLocked);
     if (currentlyLocked) {
-      if (!isMasterAdmin) {
-        setTableError('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin is authorized to unlock them.');
+      if (!canUnlockMonthlyPlans) {
+        setTableError('Unauthorized: Monthly Cumulative Plans are approved and locked by Directorate Admin. Only Master Admin or ICT User Admin is authorized to unlock them.');
         return;
       }
       setConfirmDialog({
@@ -644,15 +645,15 @@ export default function MonthlyScurveView({
             </button>
           )}
 
-          {onProjectUpdate && isMonthlyPlansLocked && isMasterAdmin && (
+          {onProjectUpdate && isMonthlyPlansLocked && canUnlockMonthlyPlans && (
             <button
               type="button"
               onClick={handleToggleLockMonthlyPlans}
               className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-              title="Master Admin Only: Unlock Monthly Cumulative Plans for modifications"
+              title="Master Admin / ICT User Admin: Unlock Monthly Cumulative Plans for modifications"
             >
               <Unlock className="w-3.5 h-3.5" />
-              <span>Unlock Plans (Master Admin)</span>
+              <span>{isMasterAdmin ? 'Unlock Plans (Master Admin)' : 'Unlock Plans'}</span>
             </button>
           )}
         </div>

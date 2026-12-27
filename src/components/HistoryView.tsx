@@ -9,7 +9,7 @@ import {
   HardHat, Briefcase, Layers, Lock
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { Project, HistoryItem, MonthlyGradingRecord, HistoricalSupervisionConsultant, formatAccounting, isProjectClosed } from '../types';
+import { Project, HistoryItem, MonthlyGradingRecord, HistoricalSupervisionConsultant, formatAccounting, isProjectClosed, isIctUserAdmin } from '../types';
 import { 
   buildKpiHierarchy, 
   getIntegratedKpiAllocated, 
@@ -2575,6 +2575,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
           </h2>
         </div>
 
+        {!isIctUserAdmin(currentUserObj) && (
         <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto no-print">
           <button
             onClick={handleManualSnapshot}
@@ -2591,6 +2592,7 @@ export default function HistoryView({ project, onTakeSnapshot, onClearHistory, o
             Clear History
           </button>
         </div>
+        )}
       </div>
 
       {/* Executive Portal Header & Alerts Card */}
