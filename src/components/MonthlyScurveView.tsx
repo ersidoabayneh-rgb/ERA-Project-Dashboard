@@ -4,7 +4,7 @@ import {
   CalendarRange, Plus, Trash2, Activity, ArrowUpToLine, AlertCircle, AlertTriangle, X,
   ClipboardList, MessageSquare, CheckCircle2, Lock, Unlock, ShieldCheck, Link2
 } from 'lucide-react';
-import { Project, MonthlyProgress, EfyAnnualLayerPlan, User, canUnlockLocks } from '../types';
+import { Project, MonthlyProgress, EfyAnnualLayerPlan, User, canUnlockLocks, isIctUserAdmin } from '../types';
 import { 
   resolveCurrentMonthKey, 
   isSameMonth, 
@@ -275,10 +275,11 @@ export default function MonthlyScurveView({
   const executeToggleLockMonthlyPlans = (currentlyLocked: boolean) => {
     if (!onProjectUpdate) return;
     const nowIso = new Date().toISOString();
+    const unlockerRoleLabel = isIctUserAdmin(currentUser) ? 'ICT User Admin' : 'Master Admin';
     const actorName =
       currentUser?.fullName ||
       currentUser?.username ||
-      (currentlyLocked ? 'Master Admin' : 'Directorate Admin');
+      (currentlyLocked ? unlockerRoleLabel : 'Directorate Admin');
 
     onProjectUpdate(
       {
@@ -293,7 +294,7 @@ export default function MonthlyScurveView({
       },
       !currentlyLocked
         ? `Directorate Admin (${actorName}) approved & locked Monthly Cumulative Plans`
-        : `Master Admin (${actorName}) unlocked Monthly Cumulative Plans`
+        : `${unlockerRoleLabel} (${actorName}) unlocked Monthly Cumulative Plans`
     );
   };
 

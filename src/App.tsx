@@ -737,7 +737,7 @@ export default function App() {
         setCurrentPage('projects');
       }
     }
-  }, [currentUserObj?.username, currentUserObj?.role, currentUserObj?.assignedDirectorate, currentUserObj?.assignedPmo, currentProject?.id, currentProject?.programDirectorate, currentProject?.pmo]);
+  }, [currentUserObj?.username, currentUserObj?.role, currentUserObj?.assignedDirectorate, currentUserObj?.assignedPmo, currentUserObj?.accessibleProjects?.join(','), currentProject?.id, currentProject?.programDirectorate, currentProject?.pmo]);
 
   // Enforce page viewing scope: auto-switch to first assigned page if activeTab is unassigned
   useEffect(() => {
@@ -3820,7 +3820,7 @@ let isBatchSyncRunning = false;
         if (isExplicitCurrencySwitch) {
           alert(
             isProjectInfoLockedNow
-              ? '🔒 CURRENCY REMUNERATION LOCKED\n\nProject Information is validated and locked. Currency ON/OFF cannot be changed on the Financial Data page until Project Information is unlocked by Master Admin.'
+              ? '🔒 CURRENCY REMUNERATION LOCKED\n\nProject Information is validated and locked. Currency ON/OFF cannot be changed on the Financial Data page until Project Information is unlocked by Master Admin or ICT User Admin.'
               : '🔒 CURRENCY REMUNERATION LOCKED\n\nContract amount is locked. Currency ON/OFF cannot be changed until the contract is unlocked.'
           );
           return;

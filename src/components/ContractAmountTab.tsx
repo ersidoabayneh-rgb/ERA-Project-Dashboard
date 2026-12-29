@@ -205,6 +205,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
         validatedBy: undefined
       };
       setC1Data(updatedC1);
+      const unlockerLabel = isIctUserAdmin(currentUser) ? 'ICT User Admin' : 'Master Admin';
       if (onUpdateProject && consultant) {
         onUpdateProject({
           isAmountLocked: false,
@@ -216,9 +217,9 @@ const ContractAmountTabInner: React.FC<Props> = ({
               condition1: updatedC1
             }
           }
-        }, 'Unlocked and reverted Supervision Consultant contract data validation by Master Admin');
+        }, `Unlocked and reverted Supervision Consultant contract data validation by ${unlockerLabel}`);
       }
-      setSaveSuccessMessage('Contract validation unlocked by Master Admin.');
+      setSaveSuccessMessage(`Contract validation unlocked by ${unlockerLabel}.`);
       setTimeout(() => setSaveSuccessMessage(null), 4000);
       return;
     }

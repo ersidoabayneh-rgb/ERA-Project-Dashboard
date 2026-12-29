@@ -758,11 +758,12 @@ export default function ConsultantPerformanceKpiWidget({
       alert('Only Master Admin or ICT User Admin is authorized to unlock an approved monthly Supervision Consultant evaluation.');
       return;
     }
-    if (!window.confirm(`Master Admin Action: Unlock ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation?\n\nThis reopens ${selectedEvalMonthLabel} for edits until Directorate Admin approves and locks it again.`)) {
+    const actorRoleLabel = isIctUserAdmin(currentUser) ? 'ICT User Admin' : 'Master Admin';
+    if (!window.confirm(`${actorRoleLabel} Action: Unlock ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation?\n\nThis reopens ${selectedEvalMonthLabel} for edits until Directorate Admin approves and locks it again.`)) {
       return;
     }
     const nowIso = new Date().toISOString();
-    const masterLabel = `${currentUser?.fullName || currentUser?.username || 'Master Admin'} (Master Admin)`;
+    const masterLabel = `${currentUser?.fullName || currentUser?.username || actorRoleLabel} (${actorRoleLabel})`;
     const existing = activeMonthEval;
     const nextRec: ConsultantMonthlyEvaluationRecord = {
       monthKey: selectedEvalMonthYYYYMM,
@@ -806,9 +807,9 @@ export default function ConsultantPerformanceKpiWidget({
         unlockedAt: nowIso,
         unlockedBy: masterLabel
       },
-      `Master Admin unlocked ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation`
+      `${actorRoleLabel} unlocked ${selectedEvalMonthLabel} Supervision Consultant Performance Evaluation`
     );
-    showGovernanceToast(`${selectedEvalMonthLabel} Supervision Consultant Evaluation unlocked by Master Admin.`);
+    showGovernanceToast(`${selectedEvalMonthLabel} Supervision Consultant Evaluation unlocked by ${actorRoleLabel}.`);
   };
 
   const handleSaveMonthlyEvaluationFromMatrix = (payload: {

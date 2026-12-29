@@ -8,6 +8,7 @@ import {
   User,
   SiteEquipmentRegistryItem,
   canUnlockLocks,
+  isIctUserAdmin,
 } from '../types';
 import { EquipmentRegistrySubPage } from './EquipmentRegistrySubPage';
 import {
@@ -918,11 +919,12 @@ export default function ResourceMobilizationView({
       };
     });
 
+    const unlockerRoleLabel = isIctUserAdmin(resolvedCurrentUser) ? 'ICT User Admin' : 'Master Admin';
     persistRecords(
       updated,
       !currentlyLocked
         ? `Directorate Admin (${actorName}) approved & locked ${targetRecord.monthName} Logistics data`
-        : `Master Admin (${actorName}) reverted lock to edit format for ${targetRecord.monthName} Logistics data`
+        : `${unlockerRoleLabel} (${actorName}) reverted lock to edit format for ${targetRecord.monthName} Logistics data`
     );
   };
 

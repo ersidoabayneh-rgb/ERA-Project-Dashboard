@@ -4,7 +4,8 @@ import {
   User,
   ProgressPlan,
   ProgressPlanHistoryItem,
-  PlanSet
+  PlanSet,
+  isIctUserAdmin
 } from '../types';
 import { isStrictDirectorateAdmin, isStrictMasterAdmin } from '../lib/monthlyEvaluationLocks';
 import { getProgressHealth } from '../lib/healthUtils';
@@ -230,7 +231,7 @@ export const ProgressPlanView: React.FC<ProgressPlanViewProps> = ({
   const isMasterAdmin = isStrictMasterAdmin(currentUser);
   const isDirectorateAdmin = isStrictDirectorateAdmin(currentUser);
 
-  const canDeleteHistory = Boolean(
+  const canDeleteHistory = !isIctUserAdmin(currentUser) && Boolean(
     isMasterAdmin ||
       isDirectorateAdmin ||
       currentUser?.role === 'cpm_admin' ||

@@ -372,18 +372,22 @@ export default function SeriesEditorView({ project, onUpdateSeries, onProjectUpd
 
     const origContractETB = (project.origAmount || 0) * 1_000_000 || tc;
 
+    const isUsdEnabled = project.enableUsdPayments !== undefined
+      ? Boolean(project.enableUsdPayments)
+      : Boolean(project.supervisionConsultant?.enableUsdPayments);
+
     const sumIpcs = tracker.reduce((sum, item) => {
-      const totalAmountEtb = (item.certifiedEtb || 0) + (rate * (item.certifiedUsd || 0));
+      const totalAmountEtb = (item.certifiedEtb || 0) + (isUsdEnabled ? (rate * (item.certifiedUsd || 0)) : 0);
       return sum + totalAmountEtb;
     }, 0);
 
     const cumBillSummary = tracker.reduce((sum, item) => {
-      const totalGrossEtb = (item.grossBillEtb || 0) + (rate * (item.grossBillUsd || 0));
+      const totalGrossEtb = (item.grossBillEtb || 0) + (isUsdEnabled ? (rate * (item.grossBillUsd || 0)) : 0);
       return sum + totalGrossEtb;
     }, 0);
 
     const cumPriceAdj = tracker.reduce((sum, item) => {
-      const totalPaEtb = (item.priceAdjustmentEtb || 0) + (rate * (item.priceAdjustmentUsd || 0));
+      const totalPaEtb = (item.priceAdjustmentEtb || 0) + (isUsdEnabled ? (rate * (item.priceAdjustmentUsd || 0)) : 0);
       return sum + totalPaEtb;
     }, 0);
 

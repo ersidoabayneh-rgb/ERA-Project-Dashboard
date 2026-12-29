@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { drawStandardDocumentHeader } from '../lib/pdfReportEngine';
-import { Project, IssueLogItem, IssueTransferRecord, IssueHistoryRecord, ResolutionStepRecord, DeptTimeRecord, IssueColumnChangeDetail, User, HistoryItem, formatAccounting } from '../types';
+import { Project, IssueLogItem, IssueTransferRecord, IssueHistoryRecord, ResolutionStepRecord, DeptTimeRecord, IssueColumnChangeDetail, User, HistoryItem, formatAccounting, isIctUserAdmin } from '../types';
 
 interface IssueLogViewProps {
   project: Project;
@@ -558,7 +558,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
   const issuesList = getProjectIssuesList(project);
 
   const currentUsername = currentUserObj?.username || 'ErsidoAbayneh';
-  const isMasterAdmin = Boolean(
+  const isMasterAdmin = !isIctUserAdmin(currentUserObj) && Boolean(
     isAdmin ||
     currentUserObj?.role === 'admin' ||
     currentUserObj?.role === 'master_admin' ||
@@ -567,8 +567,7 @@ export default function IssueLogView({ project, onProjectUpdate, isAdmin, curren
     currentUserObj?.username === 'ErsidoAbayneh' ||
     currentUserObj?.username === 'proj_1781786415663' ||
     (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('ersido')) ||
-    (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('admin')) ||
-    true
+    (currentUserObj?.username && currentUserObj.username.toLowerCase().includes('admin'))
   );
   const effectiveIsAdmin = isMasterAdmin;
 
