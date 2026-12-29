@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { HardHat, Lock, User, UserPlus, LogIn, Eye, EyeOff, Mail, Phone, Building2, Briefcase, CheckCircle2, Bell, Clock, AlertCircle, Laptop, MapPin, Landmark } from 'lucide-react';
 import { User as UserType } from '../types';
 import eraLogo from '../assets/logo.png';
-import { safeSaveSingleUser, safeFetchUsers } from '../lib/apiSync';
+import { safeSaveSingleUser, safeFetchUserByUsername } from '../lib/apiSync';
 import { safeDispatchCustomEvent } from '../lib/storage';
 import { ensureUserSignInRecords } from '../lib/deviceSession';
 
@@ -65,14 +65,7 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
   const [pendingApprovalNotice, setPendingApprovalNotice] = useState<UserType | null>(null);
   const [pingSuccess, setPingSuccess] = useState(false);
 
-  // Sync users from authoritative cloud on mount so multi-device/location registrations are immediately available
-  useEffect(() => {
-    safeFetchUsers().then(cloudUsers => {
-      if (cloudUsers && Array.isArray(cloudUsers) && cloudUsers.length > 0) {
-        saveUsers(cloudUsers);
-      }
-    }).catch(() => {});
-  }, []);
+  // Users are fetched on-demand via targeted single-document lookup at login to scale cleanly to 10,000+ users
 
   // Listen for real-time Master Admin approval cross-tab / cross-window
   useEffect(() => {
@@ -110,17 +103,7 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
       requestLocation: getLocationSummary()
     };
 
-    // 1. Update user collection locally
-    const currentUsers = getUsers();
-    const updatedList = currentUsers.map(u => 
-      u.username.toLowerCase() === targetUser.username.toLowerCase() ? updatedUser : u
-    );
-    if (!updatedList.some(u => u.username.toLowerCase() === targetUser.username.toLowerCase())) {
-      updatedList.push(updatedUser);
-    }
-    saveUsers(updatedList);
-    
-    // 2. Persist to Firestore across all locations & devices
+    // 1. Persist only this single user document to Firestore (avoids rewriting all 10k+ users)
     safeSaveSingleUser(updatedUser).catch(() => {});
 
     // 3. Dispatch custom events for immediate in-window Master Admin listener
@@ -167,18 +150,14 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
       u => u.username.toLowerCase() === username.trim().toLowerCase() && u.password === password
     );
 
-    // If not found locally, query authoritative Firestore in real-time in case user registered from another device/location
+    // If not found locally, perform a single targeted Firestore doc read (1 read vs scanning all users)
     if (!found) {
       try {
-        const cloudUsers = await safeFetchUsers();
-        if (cloudUsers && Array.isArray(cloudUsers)) {
-          saveUsers(cloudUsers);
-          users = cloudUsers;
-          found = cloudUsers.find(
-            u => u.username.toLowerCase() === username.trim().toLowerCase() && u.password === password
-          );
+        const cloudUser = await safeFetchUserByUsername(username.trim());
+        if (cloudUser && cloudUser.password === password) {
+          found = cloudUser;
         }
-      } catch (e) {}
+      } catch {}
     }
 
     // Built-in Executive Governance Credentials matching
@@ -222,7 +201,7 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
       if (found) {
         const currentUsers = getUsers();
         if (!currentUsers.some(u => u.username.toLowerCase() === found!.username.toLowerCase())) {
-          saveUsers([...currentUsers, found]);
+          safeSaveSingleUser(found).catch(() => {});
         }
       }
     }
@@ -240,7 +219,6 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
         return;
       }
       const userWithDevice = ensureUserSignInRecords(found);
-      safeSaveSingleUser(userWithDevice).catch(() => {});
       onLoginSuccess(userWithDevice.username, userWithDevice);
     } else {
       setError('Invalid username or password.');
@@ -314,8 +292,7 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
       requestLocation: getLocationSummary()
     };
 
-    const updatedUsers = [...users, newUser];
-    saveUsers(updatedUsers);
+    // Persist only the newly registered user doc to avoid rewriting all users across 10k+ accounts
     safeSaveSingleUser(newUser).catch(() => {});
     
     // Broadcast immediate notification event for Master Admin

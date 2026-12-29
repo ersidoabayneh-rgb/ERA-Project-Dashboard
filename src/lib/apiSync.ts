@@ -1,6 +1,6 @@
 import { Project, User as AppUser, ApprovalRequest, ContractorScoringWeights, ConsultantScoringWeights } from '../types';
 import { db } from './firebase';
-import { doc, setDoc, deleteDoc, getDocs, getDoc, collection } from 'firebase/firestore';
+import { doc, setDoc, deleteDoc, getDocs, getDoc, collection, writeBatch, query, limit } from 'firebase/firestore';
 import { defaultProjectTemplate, defaultZeroRowMetrics } from '../data/defaultProject';
 import { safeDispatchCustomEvent, safeSetItem, reclaimFirestoreWebStorageKeys } from './storage';
 import { syncProjectReportExclusionFlag } from './reportExclusionUtils';
@@ -36,9 +36,47 @@ export interface SyncLogEntry {
 }
 
 const SYNC_LOGS_STORAGE_KEY = 'era_sync_logs_v28';
+const MAX_SYNC_LOGS = 50;
+let syncLogsMemoryCache: SyncLogEntry[] | null = null;
+let syncLogsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let syncLogsEventTimer: ReturnType<typeof setTimeout> | null = null;
+
+function ensureSyncLogsLoaded(): SyncLogEntry[] {
+  if (syncLogsMemoryCache !== null) return syncLogsMemoryCache;
+  try {
+    const stored = typeof window !== 'undefined' ? localStorage.getItem(SYNC_LOGS_STORAGE_KEY) : null;
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) {
+        syncLogsMemoryCache = parsed.slice(0, MAX_SYNC_LOGS);
+        return syncLogsMemoryCache;
+      }
+    }
+  } catch {}
+  syncLogsMemoryCache = [];
+  return syncLogsMemoryCache;
+}
+
+function scheduleSyncLogsFlush(): void {
+  if (typeof window === 'undefined') return;
+  if (!syncLogsFlushTimer) {
+    syncLogsFlushTimer = setTimeout(() => {
+      syncLogsFlushTimer = null;
+      try {
+        localStorage.setItem(SYNC_LOGS_STORAGE_KEY, JSON.stringify(ensureSyncLogsLoaded()));
+      } catch {}
+    }, 1500);
+  }
+  if (!syncLogsEventTimer) {
+    syncLogsEventTimer = setTimeout(() => {
+      syncLogsEventTimer = null;
+      safeDispatchCustomEvent('sync_log_recorded');
+    }, 600);
+  }
+}
 
 /**
- * Appends a sync event to the local audit trail and dispatches a notification event.
+ * Appends a sync event to an in-memory ring buffer and flushes to localStorage on a debounce.
  */
 export function recordSyncLog(entry: {
   recordType: SyncLogEntry['recordType'];
@@ -60,31 +98,19 @@ export function recordSyncLog(entry: {
       details: entry.details,
     };
 
-    let currentLogs: SyncLogEntry[] = [];
-    try {
-      const stored = localStorage.getItem(SYNC_LOGS_STORAGE_KEY);
-      if (stored) currentLogs = JSON.parse(stored);
-    } catch {}
-
-    // Prepend newest logs, capped at 50 entries to stay quota-friendly
-    currentLogs = [newLog, ...currentLogs].slice(0, 50);
-    localStorage.setItem(SYNC_LOGS_STORAGE_KEY, JSON.stringify(currentLogs));
-
-    safeDispatchCustomEvent('sync_log_recorded', newLog);
-  } catch (e) {
+    const currentLogs = ensureSyncLogsLoaded();
+    syncLogsMemoryCache = [newLog, ...currentLogs].slice(0, MAX_SYNC_LOGS);
+    scheduleSyncLogsFlush();
+  } catch {
     // Silently ignore storage failures
   }
 }
 
 /**
- * Returns locally stored sync event logs.
+ * Returns locally stored sync event logs from the in-memory ring buffer.
  */
 export function getLocalSyncLogs(): SyncLogEntry[] {
-  try {
-    const stored = localStorage.getItem(SYNC_LOGS_STORAGE_KEY);
-    if (stored) return JSON.parse(stored);
-  } catch {}
-  return [];
+  return [...ensureSyncLogsLoaded()];
 }
 
 async function fastFetchJson<T = any>(url: string, options?: RequestInit, timeoutMs = 500): Promise<T | null> {
@@ -114,8 +140,9 @@ export async function safeFetchSyncLogs(): Promise<SyncLogEntry[]> {
       const map = new Map<string, SyncLogEntry>();
       logs.forEach(l => map.set(l.id, l));
       json.logs.forEach((l: SyncLogEntry) => map.set(l.id, l));
-      logs = Array.from(map.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 100);
-      localStorage.setItem(SYNC_LOGS_STORAGE_KEY, JSON.stringify(logs));
+      logs = Array.from(map.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, MAX_SYNC_LOGS);
+      syncLogsMemoryCache = logs;
+      scheduleSyncLogsFlush();
     }
   } catch {}
 
@@ -127,6 +154,11 @@ export async function safeFetchSyncLogs(): Promise<SyncLogEntry[]> {
  */
 export function clearSyncLogs(): void {
   try {
+    syncLogsMemoryCache = [];
+    if (syncLogsFlushTimer) {
+      clearTimeout(syncLogsFlushTimer);
+      syncLogsFlushTimer = null;
+    }
     localStorage.removeItem(SYNC_LOGS_STORAGE_KEY);
     safeDispatchCustomEvent('sync_log_recorded');
   } catch {}
@@ -305,7 +337,7 @@ export async function safeFetchDeletedProjectIds(): Promise<string[]> {
 
   if (!isSyncSuspended()) {
     try {
-      const querySnapshot = await getDocs(collection(db, 'deleted_projects')).catch((err) => {
+      const querySnapshot = await getDocs(query(collection(db, 'deleted_projects'), limit(500))).catch((err) => {
         handleFsError(err);
         return null;
       });
@@ -366,29 +398,38 @@ export async function safeSyncProject(proj: Project, isBackgroundQueueSync = fal
       delete cleanNormalized.__firestoreImagesTruncated;
       cleanNormalized.updatedAt = new Date().toISOString();
 
-      // Guard against Firestore's 1 MiB (1,048,576 byte) per-document hard limit
+      // Guard against Firestore's 1 MiB (1,048,576 byte) per-document hard limit (single-pass byte sizing)
+      const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
       const getByteSize = (obj: any) => {
         const raw = JSON.stringify(obj);
-        return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(raw).length : raw.length * 2;
+        return encoder ? encoder.encode(raw).length : raw.length * 2;
       };
       const FIRESTORE_SAFE_BYTES = 920_000;
-      if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES && Array.isArray(cleanNormalized.history) && cleanNormalized.history.length > 25) {
+      let currentBytes = getByteSize(cleanNormalized);
+      if (currentBytes > FIRESTORE_SAFE_BYTES && Array.isArray(cleanNormalized.history) && cleanNormalized.history.length > 25) {
         cleanNormalized.history = cleanNormalized.history.slice(0, 25);
+        currentBytes = getByteSize(cleanNormalized);
       }
-      if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES && Array.isArray(cleanNormalized.images) && cleanNormalized.images.length > 0) {
+      if (currentBytes > FIRESTORE_SAFE_BYTES && Array.isArray(cleanNormalized.images) && cleanNormalized.images.length > 0) {
         const keptImages: any[] = [];
-        for (const img of cleanNormalized.images) {
-          keptImages.push(img);
-          cleanNormalized.images = keptImages;
-          if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES) {
-            keptImages.pop();
-            cleanNormalized.images = keptImages;
+        let baseWithoutImages = currentBytes;
+        const originalImages = cleanNormalized.images;
+        cleanNormalized.images = [];
+        baseWithoutImages = getByteSize(cleanNormalized);
+        let runningBytes = baseWithoutImages;
+        for (const img of originalImages) {
+          const imgBytes = getByteSize(img) + 1;
+          if (runningBytes + imgBytes > FIRESTORE_SAFE_BYTES) {
             cleanNormalized.__firestoreImagesTruncated = true;
             break;
           }
+          keptImages.push(img);
+          runningBytes += imgBytes;
         }
+        cleanNormalized.images = keptImages;
+        currentBytes = getByteSize(cleanNormalized);
       }
-      if (getByteSize(cleanNormalized) > FIRESTORE_SAFE_BYTES) {
+      if (currentBytes > FIRESTORE_SAFE_BYTES) {
         let trimmedAttachments = false;
         const stripAttachmentDataUrls = (items: any[]) =>
           items.map((item: any) =>
@@ -643,7 +684,7 @@ export async function safeFetchProjects(): Promise<Project[] | null> {
 
   if (!isSyncSuspended()) {
     try {
-      const querySnapshot = await getDocs(collection(db, 'projects')).catch((err) => {
+      const querySnapshot = await getDocs(query(collection(db, 'projects'), limit(500))).catch((err) => {
         handleFsError(err);
         return null;
       });
@@ -748,32 +789,60 @@ export async function safeDeleteUser(username: string): Promise<void> {
 }
 
 /**
- * Synchronizes all registered users with backend REST API and Firebase Firestore.
+ * Fetches a single user account directly by username (1 Firestore read instead of scanning the whole collection).
+ */
+export async function safeFetchUserByUsername(username: string): Promise<AppUser | null> {
+  const key = (username || '').trim().toLowerCase();
+  if (!key || isSyncSuspended()) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', key)).catch((err) => {
+      handleFsError(err);
+      return null;
+    });
+    if (snap && snap.exists()) {
+      const data = snap.data() as AppUser;
+      if (data && data.username) return data;
+    }
+  } catch (e) {
+    handleFsError(e);
+  }
+  return null;
+}
+
+/**
+ * Synchronizes users with Firestore in chunked writeBatches (max 400 per commit) and optional backend REST API.
  */
 export async function safeSyncUsers(users: AppUser[]): Promise<void> {
-  // Sync to Firestore if authenticated user or client present
+  const validUsers = (users || []).filter(u => u && u.username);
+  if (validUsers.length === 0) return;
+
   if (!isSyncSuspended()) {
     try {
-      for (const u of users) {
+      const nowIso = new Date().toISOString();
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < validUsers.length; i += CHUNK_SIZE) {
         if (isSyncSuspended()) break;
-        if (u && u.username) {
+        const chunk = validUsers.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const u of chunk) {
           const userDocRef = doc(db, 'users', u.username.toLowerCase());
-          await setDoc(userDocRef, { ...u, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => handleFsError(err));
+          batch.set(userDocRef, { ...u, updatedAt: nowIso }, { merge: true });
         }
+        await batch.commit().catch(err => handleFsError(err));
       }
       if (!isSyncSuspended()) {
         recordSyncLog({
           recordType: 'user',
-          recordId: `${users.length} users`,
+          recordId: `${validUsers.length} users`,
           status: 'firestore_synced',
-          details: `Synchronized ${users.length} user accounts to Cloud Firestore`
+          details: `Batch-synchronized ${validUsers.length} user accounts to Cloud Firestore`
         });
       }
     } catch (e) {
       handleFsError(e);
       recordSyncLog({
         recordType: 'user',
-        recordId: `${users.length} users`,
+        recordId: `${validUsers.length} users`,
         status: 'server_error',
         errorMessage: e instanceof Error ? e.message : String(e)
       });
@@ -784,15 +853,15 @@ export async function safeSyncUsers(users: AppUser[]): Promise<void> {
     fastFetchJson('/api/users/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(users)
+      body: JSON.stringify(validUsers)
     }, 400).then(res => {
       if (res) {
         console.log('Users successfully synchronized with backend REST API');
         recordSyncLog({
           recordType: 'user',
-          recordId: `${users.length} users`,
+          recordId: `${validUsers.length} users`,
           status: 'synced',
-          details: `Synchronized ${users.length} users with backend database`
+          details: `Synchronized ${validUsers.length} users with backend database`
         });
       }
     }).catch(() => {});
@@ -800,7 +869,7 @@ export async function safeSyncUsers(users: AppUser[]): Promise<void> {
 }
 
 /**
- * Fetches synchronized users list from backend REST API or Firestore fallback.
+ * Fetches synchronized users list (bounded) from backend REST API or Firestore fallback.
  */
 export async function safeFetchUsers(): Promise<AppUser[] | null> {
   let fetched: AppUser[] | null = null;
@@ -816,7 +885,7 @@ export async function safeFetchUsers(): Promise<AppUser[] | null> {
 
   if (!isSyncSuspended()) {
     try {
-      const querySnapshot = await getDocs(collection(db, 'users')).catch((err) => {
+      const querySnapshot = await getDocs(query(collection(db, 'users'), limit(1000))).catch((err) => {
         handleFsError(err);
         return null;
       });
@@ -850,23 +919,31 @@ export async function safeFetchUsers(): Promise<AppUser[] | null> {
 }
 
 /**
- * Synchronizes all variance approvals with backend REST API and Firestore.
+ * Synchronizes variance approvals with Firestore in chunked writeBatches (max 400 per commit) and optional backend REST API.
  */
 export async function safeSyncApprovals(approvals: ApprovalRequest[]): Promise<void> {
+  const validApprovals = (approvals || []).filter(a => a && a.id);
+  if (validApprovals.length === 0) return;
+
   if (!isSyncSuspended()) {
     try {
-      for (const a of approvals) {
+      const nowIso = new Date().toISOString();
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < validApprovals.length; i += CHUNK_SIZE) {
         if (isSyncSuspended()) break;
-        if (a && a.id) {
-          await setDoc(doc(db, 'approvals', a.id), { ...a, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => handleFsError(err));
+        const chunk = validApprovals.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const a of chunk) {
+          batch.set(doc(db, 'approvals', a.id), { ...a, updatedAt: nowIso }, { merge: true });
         }
+        await batch.commit().catch(err => handleFsError(err));
       }
       if (!isSyncSuspended()) {
         recordSyncLog({
           recordType: 'approval',
-          recordId: `${approvals.length} requests`,
+          recordId: `${validApprovals.length} requests`,
           status: 'firestore_synced',
-          details: `Synchronized ${approvals.length} approval records to Cloud Firestore`
+          details: `Batch-synchronized ${validApprovals.length} approval records to Cloud Firestore`
         });
       }
     } catch (e) {
@@ -883,15 +960,15 @@ export async function safeSyncApprovals(approvals: ApprovalRequest[]): Promise<v
     fastFetchJson('/api/approvals/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(approvals)
+      body: JSON.stringify(validApprovals)
     }, 400).then(res => {
       if (res) {
         console.log('Approvals successfully synchronized with backend REST API');
         recordSyncLog({
           recordType: 'approval',
-          recordId: `${approvals.length} requests`,
+          recordId: `${validApprovals.length} requests`,
           status: 'synced',
-          details: `Synchronized ${approvals.length} approvals with backend database`
+          details: `Synchronized ${validApprovals.length} approvals with backend database`
         });
       }
     }).catch(() => {});
@@ -899,7 +976,7 @@ export async function safeSyncApprovals(approvals: ApprovalRequest[]): Promise<v
 }
 
 /**
- * Fetches synchronized approvals list from backend REST API or Firestore.
+ * Fetches synchronized approvals list (bounded) from backend REST API or Firestore.
  */
 export async function safeFetchApprovals(): Promise<ApprovalRequest[] | null> {
   let fetched: ApprovalRequest[] | null = null;
@@ -915,7 +992,7 @@ export async function safeFetchApprovals(): Promise<ApprovalRequest[] | null> {
 
   if (!isSyncSuspended()) {
     try {
-      const querySnapshot = await getDocs(collection(db, 'approvals')).catch((err) => {
+      const querySnapshot = await getDocs(query(collection(db, 'approvals'), limit(500))).catch((err) => {
         handleFsError(err);
         return null;
       });

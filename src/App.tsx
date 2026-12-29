@@ -414,6 +414,7 @@ import {
   safeSaveSingleUser, 
   safeDeleteUser, 
   safeFetchUsers, 
+  safeFetchUserByUsername,
   safeSyncApprovals, 
   safeFetchApprovals, 
   safeSyncConfig, 
@@ -429,7 +430,7 @@ import {
 } from './lib/apiSync';
 import { safeSetItem, safeSetSmallItem, idbGetItem } from './lib/storage';
 import { updateMonthlyWithProgress, getLiveActualValue, resolveCurrentMonthKey, ensureLiveRowForActual } from './lib/monthlySync';
-import { collection, onSnapshot, doc } from 'firebase/firestore';
+import { collection, onSnapshot, doc, query, limit } from 'firebase/firestore';
 import { db } from './lib/firebase';
 
 function AnimatedCounter({ value, prefix = "" }: { value: number; prefix?: string }) {
@@ -1203,6 +1204,38 @@ export default function App() {
   const [pendingUserPopups, setPendingUserPopups] = useState<User[]>([]);
   const dismissedUsernamesRef = useRef<Set<string>>(new Set());
   const globalWsRef = useRef<WebSocket | null>(null);
+  const mergeAndApplyUsersRef = useRef<(cloudUsers: User[]) => void>(() => {});
+  const projectsRef = useRef<Project[]>(projects);
+  const activeProjectIdRef = useRef<string | null>(currentProjectId);
+  const storageDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+
+  useEffect(() => {
+    activeProjectIdRef.current = currentProjectId;
+  }, [currentProjectId]);
+
+  const scheduleDebouncedSetItem = (key: string, getValue: () => string, delayMs = 1500) => {
+    const timers = storageDebounceTimersRef.current;
+    const prevTimer = timers.get(key);
+    if (prevTimer) clearTimeout(prevTimer);
+    const nextTimer = setTimeout(() => {
+      timers.delete(key);
+      try {
+        safeSetItem(key, getValue());
+      } catch {}
+    }, delayMs);
+    timers.set(key, nextTimer);
+  };
+
+  useEffect(() => {
+    return () => {
+      storageDebounceTimersRef.current.forEach(t => clearTimeout(t));
+      storageDebounceTimersRef.current.clear();
+    };
+  }, []);
 
   // Scoring Weights state for Master Admin scoring model configuration
   const [contractorWeights, setContractorWeights] = useState<ContractorScoringWeights>(() => {
@@ -1235,16 +1268,53 @@ export default function App() {
 
   const saveUsers = (u: User[]) => {
     const deduped = deduplicateUsers(u);
-    setUsersListState(deduped);
-    safeSetItem('era_users_v28', JSON.stringify(deduped));
-    safeSyncUsers(deduped).catch(err => {
-      console.warn('Failed to sync users to cloud:', err);
+    const prevMap = new Map<string, User>();
+    usersListState.forEach(x => { if (x?.username) prevMap.set(x.username.toLowerCase(), x); });
+    const nextMap = new Map<string, User>();
+    const changedUsers: User[] = [];
+    deduped.forEach(x => {
+      if (!x?.username) return;
+      const lower = x.username.toLowerCase();
+      nextMap.set(lower, x);
+      const prev = prevMap.get(lower);
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(x)) {
+        changedUsers.push(x);
+      }
     });
+    const removedUsernames: string[] = [];
+    prevMap.forEach((_, lower) => {
+      if (!nextMap.has(lower)) removedUsernames.push(lower);
+    });
+
+    setUsersListState(deduped);
+    scheduleDebouncedSetItem('era_users_v28', () => JSON.stringify(deduped), 500);
+
+    if (changedUsers.length === 1 && removedUsernames.length === 0) {
+      safeSaveSingleUser(changedUsers[0]).catch(() => {});
+    } else if (changedUsers.length > 0) {
+      safeSyncUsers(changedUsers).catch(err => {
+        console.warn('Failed to sync changed users to cloud:', err);
+      });
+    }
+    if (removedUsernames.length > 0) {
+      removedUsernames.forEach(uname => {
+        safeDeleteUser(uname).catch(() => {});
+      });
+    }
 
     if (globalWsRef.current && globalWsRef.current.readyState === WebSocket.OPEN) {
       try {
-        globalWsRef.current.send(JSON.stringify({ type: 'users_update', data: deduped }));
-      } catch (e) {}
+        if (changedUsers.length === 1) {
+          globalWsRef.current.send(JSON.stringify({ type: 'user_upsert', data: changedUsers[0] }));
+        } else if (changedUsers.length > 1 && changedUsers.length <= 20) {
+          changedUsers.forEach(cu => {
+            globalWsRef.current?.send(JSON.stringify({ type: 'user_upsert', data: cu }));
+          });
+        }
+        removedUsernames.forEach(uname => {
+          globalWsRef.current?.send(JSON.stringify({ type: 'user_delete', data: { username: uname } }));
+        });
+      } catch {}
     }
   };
 
@@ -1668,7 +1738,8 @@ export default function App() {
          setSelectedAdminUser(null);
       }
       
-      safeSyncUsers(updatedUsers).catch(() => {});
+      const updatedDirUser: User = { ...targetUser, assignedDirectorate: '', assignedPmo: '' };
+      safeSaveSingleUser(updatedDirUser).catch(() => {});
       alert(`User "${targetUsername}" has been removed from your Directorate.`);
     } else if (isPmoAdmin) {
       if (targetUser.assignedPmo !== currentUserObj?.assignedPmo) {
@@ -1693,7 +1764,8 @@ export default function App() {
          setSelectedAdminUser(null);
       }
       
-      safeSyncUsers(updatedUsers).catch(() => {});
+      const updatedPmoUser: User = { ...targetUser, assignedPmo: '' };
+      safeSaveSingleUser(updatedPmoUser).catch(() => {});
       alert(`User "${targetUsername}" has been removed from your PMO.`);
     } else {
       alert('You do not have permission to remove users.');
@@ -1944,8 +2016,13 @@ let isBatchSyncRunning = false;
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
+    let syncLogDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     const handleSyncLogRecorded = () => {
-      setSyncLogs(getLocalSyncLogs());
+      if (syncLogDebounceTimer) return;
+      syncLogDebounceTimer = setTimeout(() => {
+        syncLogDebounceTimer = null;
+        setSyncLogs(getLocalSyncLogs());
+      }, 1000);
     };
     window.addEventListener('sync_log_recorded', handleSyncLogRecorded);
 
@@ -2036,6 +2113,8 @@ let isBatchSyncRunning = false;
       });
     };
 
+    mergeAndApplyUsersRef.current = mergeAndApplyUsers;
+
     // Handle real-time Open-Ended WebSocket connection
     let isDisposed = false;
     let wsSocket: WebSocket | null = null;
@@ -2047,9 +2126,19 @@ let isBatchSyncRunning = false;
       if (!payload || payload.type === 'pong') return;
       if (payload.type === 'users_update' && Array.isArray(payload.data)) {
         mergeAndApplyUsers(payload.data);
+      } else if (payload.type === 'user_upsert' && payload.data && payload.data.username) {
+        mergeAndApplyUsers([payload.data as User]);
+      } else if (payload.type === 'user_delete' && payload.data?.username) {
+        const deletedKey = String(payload.data.username).toLowerCase();
+        setUsersListState(prev => {
+          const next = prev.filter(u => u.username.toLowerCase() !== deletedKey);
+          if (next.length === prev.length) return prev;
+          scheduleDebouncedSetItem('era_users_v28', () => JSON.stringify(next), 1500);
+          return next;
+        });
       } else if (payload.type === 'approvals_update' && Array.isArray(payload.data)) {
         setPendingApprovals(payload.data);
-        safeSetItem('era_appr_v28', JSON.stringify(payload.data));
+        scheduleDebouncedSetItem('era_appr_v28', () => JSON.stringify(payload.data), 1500);
       } else if (payload.type === 'project_update' && payload.data) {
         const incoming = syncProjectPayment(payload.data);
         setProjects(prev => {
@@ -2060,13 +2149,13 @@ let isBatchSyncRunning = false;
             updated = [...prev];
             updated[idx] = incoming;
           }
-          safeSetItem('era_proj_v28', JSON.stringify(updated));
+          scheduleDebouncedSetItem('era_proj_v28', () => JSON.stringify(updated), 1500);
           return updated;
         });
       } else if (payload.type === 'project_delete' && payload.data?.id) {
         setProjects(prev => {
           const updated = prev.filter(p => p.id !== payload.data.id);
-          safeSetItem('era_proj_v28', JSON.stringify(updated));
+          scheduleDebouncedSetItem('era_proj_v28', () => JSON.stringify(updated), 1500);
           return updated;
         });
       } else if (payload.type === 'config_update' && payload.data) {
@@ -2075,7 +2164,15 @@ let isBatchSyncRunning = false;
       }
     };
 
+    const MAX_WS_RECONNECT_ATTEMPTS = 6;
     let wsFailedAttempts = 0;
+    const scheduleWsReconnect = () => {
+      if (isDisposed || wsFailedAttempts >= MAX_WS_RECONNECT_ATTEMPTS) return;
+      const delay = Math.min(30000, 1000 * Math.pow(2, wsFailedAttempts)) + Math.floor(Math.random() * 1500);
+      if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
+      wsReconnectTimeout = setTimeout(() => { void initWebSocket(); }, delay);
+    };
+
     const initWebSocket = async () => {
       if (isDisposed || typeof window === 'undefined' || typeof window.WebSocket !== 'function') return;
       const host = window.location.hostname || '';
@@ -2087,7 +2184,7 @@ let isBatchSyncRunning = false;
       ) {
         return;
       }
-      if (wsFailedAttempts >= 1) return;
+      if (wsFailedAttempts >= MAX_WS_RECONNECT_ATTEMPTS) return;
       if (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING)) return;
 
       try {
@@ -2110,6 +2207,11 @@ let isBatchSyncRunning = false;
             return;
           }
           wsFailedAttempts = 0;
+          if (activeProjectIdRef.current) {
+            try {
+              nextSocket.send(JSON.stringify({ type: 'subscribe_project', projectId: activeProjectIdRef.current }));
+            } catch {}
+          }
           if (wsPingInterval) clearInterval(wsPingInterval);
           wsPingInterval = setInterval(() => {
             if (nextSocket.readyState === WebSocket.OPEN) {
@@ -2137,13 +2239,11 @@ let isBatchSyncRunning = false;
           if (wsSocket === nextSocket) wsSocket = null;
           if (globalWsRef.current === nextSocket) globalWsRef.current = null;
           if (isDisposed) return;
-          if (wsFailedAttempts === 0) {
-            if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
-            wsReconnectTimeout = setTimeout(() => { void initWebSocket(); }, 5000);
-          }
+          scheduleWsReconnect();
         };
       } catch {
         wsFailedAttempts++;
+        scheduleWsReconnect();
       }
     };
 
@@ -2223,110 +2323,113 @@ let isBatchSyncRunning = false;
       wsInitTimeout = setTimeout(() => { void initWebSocket(); }, 150);
 
       if (!isSyncSuspended()) {
-        // 1. Listen for real-time deletions across all users and devices
-        unsubscribeDeletedProjectsListener = onSnapshot(collection(db, 'deleted_projects'), (snapshot) => {
-          if (snapshot && !snapshot.empty) {
-            const remoteDeletedIds: string[] = [];
-            snapshot.forEach(docSnap => {
-              const data = docSnap.data();
+        // 1. Listen incrementally for real-time project deletions (bounded)
+        unsubscribeDeletedProjectsListener = onSnapshot(query(collection(db, 'deleted_projects'), limit(500)), (snapshot) => {
+          if (!snapshot) return;
+          const remoteDeletedIds: string[] = [];
+          snapshot.docChanges().forEach(change => {
+            if (change.type === 'added' || change.type === 'modified') {
+              const data = change.doc.data();
               if (data && data.id) remoteDeletedIds.push(data.id);
-              else if (docSnap.id) remoteDeletedIds.push(docSnap.id);
-            });
-            if (remoteDeletedIds.length > 0) {
-              applyGlobalProjectDeletions(remoteDeletedIds);
+              else if (change.doc.id) remoteDeletedIds.push(change.doc.id);
             }
+          });
+          if (remoteDeletedIds.length > 0) {
+            applyGlobalProjectDeletions(remoteDeletedIds);
           }
         }, handleListenerError);
 
-        // 2. Listen for registered users
-        unsubscribeUsersListener = onSnapshot(collection(db, 'users'), (snapshot) => {
-          if (snapshot && !snapshot.empty) {
-            const liveUsers: User[] = [];
-            snapshot.forEach(docSnap => {
-              const data = docSnap.data() as User;
-              if (data && data.username) liveUsers.push(data);
-            });
-            if (liveUsers.length > 0) mergeAndApplyUsers(liveUsers);
-          }
-        }, handleListenerError);
+        // 2. Users listener is scoped to role inside a dedicated useEffect below so non-admins only listen to their own doc.
 
-        // 3. Listen for live projects changes
-        unsubscribeProjectsListener = onSnapshot(collection(db, 'projects'), (snapshot) => {
-          if (snapshot) {
-            let deletedIds: string[] = [];
-            try {
-              const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
-              deletedIds = JSON.parse(delStr);
-            } catch {}
-            const delSet = new Set(deletedIds);
+        // 3. Listen incrementally for live projects changes (bounded)
+        unsubscribeProjectsListener = onSnapshot(query(collection(db, 'projects'), limit(500)), (snapshot) => {
+          if (!snapshot) return;
+          const changes = snapshot.docChanges();
+          if (changes.length === 0) return;
 
-            const liveProjects: Project[] = [];
-            snapshot.forEach(docSnap => {
-              const data = docSnap.data() as Project;
+          let deletedIds: string[] = [];
+          try {
+            const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
+            deletedIds = JSON.parse(delStr);
+          } catch {}
+          const delSet = new Set(deletedIds);
+
+          const upserts: Project[] = [];
+          const removedDocIds: string[] = [];
+          changes.forEach(change => {
+            if (change.type === 'removed') {
+              removedDocIds.push(change.doc.id);
+            } else {
+              const data = change.doc.data() as Project;
               if (data && data.id && !delSet.has(data.id)) {
-                liveProjects.push(syncProjectPayment(data));
+                upserts.push(syncProjectPayment(data));
+              }
+            }
+          });
+
+          if (removedDocIds.length > 0) {
+            applyGlobalProjectDeletions(removedDocIds);
+          }
+          if (upserts.length === 0) return;
+
+          setProjects(prev => {
+            const merged = [...prev.filter(p => !delSet.has(p.id))];
+            upserts.forEach(inc => {
+              const idx = merged.findIndex(p => p.id === inc.id);
+              if (idx === -1) {
+                merged.push(inc);
+              } else {
+                const existing = merged[idx];
+                const existingTime = existing.lastModifiedAt ? new Date(existing.lastModifiedAt).getTime() : 0;
+                const incTime = inc.lastModifiedAt ? new Date(inc.lastModifiedAt).getTime() : 0;
+                const existingImgs = Array.isArray(existing.images) ? existing.images.filter(Boolean) : [];
+                const incImgs = Array.isArray(inc.images) ? inc.images.filter(Boolean) : [];
+                const preserveExistingImages =
+                  ((inc as any).__firestoreImagesTruncated || incTime === existingTime) &&
+                  existingImgs.length > incImgs.length;
+                if (incTime >= existingTime) {
+                  merged[idx] = preserveExistingImages ? { ...inc, images: existingImgs } : inc;
+                }
               }
             });
-
-            // Check if any deleted projects were removed in snapshot changes
-            const removedDocIds = snapshot.docChanges()
-              .filter(change => change.type === 'removed')
-              .map(change => change.doc.id);
-            if (removedDocIds.length > 0) {
-              applyGlobalProjectDeletions(removedDocIds);
-            }
-
-            setProjects(prev => {
-              const merged = [...prev.filter(p => !delSet.has(p.id))];
-              liveProjects.forEach(inc => {
-                const idx = merged.findIndex(p => p.id === inc.id);
-                if (idx === -1) {
-                  merged.push(inc);
-                } else {
-                  const existing = merged[idx];
-                  const existingTime = existing.lastModifiedAt ? new Date(existing.lastModifiedAt).getTime() : 0;
-                  const incTime = inc.lastModifiedAt ? new Date(inc.lastModifiedAt).getTime() : 0;
-                  const existingImgs = Array.isArray(existing.images) ? existing.images.filter(Boolean) : [];
-                  const incImgs = Array.isArray(inc.images) ? inc.images.filter(Boolean) : [];
-                  const preserveExistingImages =
-                    ((inc as any).__firestoreImagesTruncated || incTime === existingTime) &&
-                    existingImgs.length > incImgs.length;
-                  if (incTime >= existingTime) {
-                    merged[idx] = preserveExistingImages ? { ...inc, images: existingImgs } : inc;
-                  }
-                }
-              });
-              const filtered = merged.filter(p => !delSet.has(p.id));
-              setTimeout(() => {
-                safeSetItem('era_proj_v28', JSON.stringify(filtered));
-              }, 0);
-              return filtered;
-            });
-          }
+            const filtered = merged.filter(p => !delSet.has(p.id));
+            scheduleDebouncedSetItem('era_proj_v28', () => JSON.stringify(filtered), 1500);
+            return filtered;
+          });
         }, handleListenerError);
 
-        // 4. Listen for approvals
-        unsubscribeApprovalsListener = onSnapshot(collection(db, 'approvals'), (snapshot) => {
-          if (snapshot && !snapshot.empty) {
-            const liveApprovals: ApprovalRequest[] = [];
-            snapshot.forEach(docSnap => {
-              const data = docSnap.data() as ApprovalRequest;
-              if (data && data.id) liveApprovals.push(data);
+        // 4. Listen incrementally for approvals (bounded)
+        unsubscribeApprovalsListener = onSnapshot(query(collection(db, 'approvals'), limit(500)), (snapshot) => {
+          if (!snapshot) return;
+          const changes = snapshot.docChanges();
+          if (changes.length === 0) return;
+
+          let deletedIds: string[] = [];
+          try {
+            const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
+            deletedIds = JSON.parse(delStr);
+          } catch {}
+          const delSet = new Set(deletedIds);
+
+          setPendingApprovals(prev => {
+            const map = new Map<string, ApprovalRequest>();
+            prev.forEach(a => {
+              if (a && a.id && !delSet.has(a.projectId)) map.set(a.id, a);
             });
-            if (liveApprovals.length > 0) {
-              let deletedIds: string[] = [];
-              try {
-                const delStr = localStorage.getItem('era_deleted_project_ids') || '[]';
-                deletedIds = JSON.parse(delStr);
-              } catch {}
-              const delSet = new Set(deletedIds);
-              const filteredApprovals = liveApprovals.filter(a => !delSet.has(a.projectId));
-              setPendingApprovals(filteredApprovals);
-              setTimeout(() => {
-                safeSetItem('era_appr_v28', JSON.stringify(filteredApprovals));
-              }, 0);
-            }
-          }
+            changes.forEach(change => {
+              if (change.type === 'removed') {
+                map.delete(change.doc.id);
+              } else {
+                const data = change.doc.data() as ApprovalRequest;
+                if (data && data.id && !delSet.has(data.projectId)) {
+                  map.set(data.id, data);
+                }
+              }
+            });
+            const next = Array.from(map.values());
+            scheduleDebouncedSetItem('era_appr_v28', () => JSON.stringify(next), 1500);
+            return next;
+          });
         }, handleListenerError);
 
         // 5. Listen for taxonomy configuration
@@ -2546,13 +2649,12 @@ let isBatchSyncRunning = false;
     window.addEventListener('new_user_registered', handleNewUserRegisteredEvent);
     window.addEventListener('user_requested_signin_approval', handleNewUserRegisteredEvent);
 
-    // Run initial sync on mount
+    // Run initial sync on mount (do NOT push usersListState on boot to prevent 10k-user write storms)
     pollAllBackendData();
 
-    // Sync initial local users to backend so new installations share default users
-    safeSyncUsers(usersListState).catch(() => {});
-
+    const intervalMs = 15000 + Math.floor(Math.random() * 3000);
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       checkQueue();
       const suspended = isSyncSuspended();
       setSyncSuspended(suspended);
@@ -2560,12 +2662,13 @@ let isBatchSyncRunning = false;
         triggerOfflineQueueSync();
         pollAllBackendData();
       }
-    }, 8000); // Check every 8s
+    }, intervalMs);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('sync_log_recorded', handleSyncLogRecorded);
+      if (syncLogDebounceTimer) clearTimeout(syncLogDebounceTimer);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('project_globally_deleted', handleProjectGloballyDeleted);
       window.removeEventListener('new_user_registered', handleNewUserRegisteredEvent);
@@ -2609,6 +2712,87 @@ let isBatchSyncRunning = false;
       clearInterval(interval);
     };
   }, []);
+
+  // Role-scoped users listener: admins subscribe incrementally (bounded); regular users listen ONLY to their own document (1 read)
+  useEffect(() => {
+    const username = currentUserObj?.username?.trim();
+    if (!username || isSyncSuspended()) return undefined;
+    const role = currentUserObj?.role;
+    const isAdminListenerRole = Boolean(
+      role === 'admin' ||
+      role === 'master_admin' ||
+      role === 'cpm_admin' ||
+      role === 'ict_user_admin' ||
+      role === 'directorate_admin' ||
+      role === 'pmo_admin' ||
+      username === 'proj_1781786415663' ||
+      username.toLowerCase().includes('ersido')
+    );
+
+    const onListenerError = (err: any) => {
+      handleFsError(err);
+    };
+
+    if (isAdminListenerRole) {
+      const unsubscribe = onSnapshot(query(collection(db, 'users'), limit(1000)), (snapshot) => {
+        if (!snapshot) return;
+        const changes = snapshot.docChanges();
+        if (changes.length === 0) return;
+        const upserts: User[] = [];
+        const removedKeys: string[] = [];
+        changes.forEach(change => {
+          if (change.type === 'removed') {
+            removedKeys.push(change.doc.id.toLowerCase());
+          } else {
+            const data = change.doc.data() as User;
+            if (data && data.username) upserts.push(data);
+          }
+        });
+        if (removedKeys.length > 0) {
+          const removedSet = new Set(removedKeys);
+          setUsersListState(prev => {
+            const next = prev.filter(u => !removedSet.has(u.username.toLowerCase()));
+            if (next.length === prev.length) return prev;
+            scheduleDebouncedSetItem('era_users_v28', () => JSON.stringify(next), 1500);
+            return next;
+          });
+        }
+        if (upserts.length > 0) {
+          mergeAndApplyUsersRef.current(upserts);
+        }
+      }, onListenerError);
+      return () => { try { unsubscribe(); } catch {} };
+    } else {
+      const unsubscribe = onSnapshot(doc(db, 'users', username.toLowerCase()), (docSnap) => {
+        if (docSnap && docSnap.exists()) {
+          const data = docSnap.data() as User;
+          if (data && data.username) {
+            mergeAndApplyUsersRef.current([data]);
+          }
+        }
+      }, onListenerError);
+      return () => { try { unsubscribe(); } catch {} };
+    }
+  }, [currentUserObj?.username, currentUserObj?.role]);
+
+  // Subscribe/unsubscribe WebSocket project rooms when switching projects so broadcasts fan out only to viewers of that project
+  useEffect(() => {
+    const ws = globalWsRef.current;
+    if (!currentProjectId) return undefined;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'subscribe_project', projectId: currentProjectId }));
+      } catch {}
+    }
+    return () => {
+      const activeWs = globalWsRef.current;
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        try {
+          activeWs.send(JSON.stringify({ type: 'unsubscribe_project', projectId: currentProjectId }));
+        } catch {}
+      }
+    };
+  }, [currentProjectId]);
 
   // Effect to automatically synchronize and prompt admins with any previous or new pending users
   useEffect(() => {
@@ -2872,10 +3056,30 @@ let isBatchSyncRunning = false;
       } catch {}
 
       try {
+        let shouldFetchAllUsers = false;
+        try {
+          const storedUserRaw = localStorage.getItem('era_current_user_obj');
+          if (storedUserRaw) {
+            const parsedUser = JSON.parse(storedUserRaw);
+            const r = parsedUser?.role;
+            const uname = String(parsedUser?.username || '');
+            shouldFetchAllUsers = Boolean(
+              r === 'admin' ||
+              r === 'master_admin' ||
+              r === 'cpm_admin' ||
+              r === 'ict_user_admin' ||
+              r === 'directorate_admin' ||
+              r === 'pmo_admin' ||
+              uname === 'proj_1781786415663' ||
+              uname.toLowerCase().includes('ersido')
+            );
+          }
+        } catch {}
+
         const [deletedIds, cloudData, cloudUsers, cloudApprovals, cloudConfig] = await Promise.all([
           safeFetchDeletedProjectIds(),
           safeFetchProjects(),
-          safeFetchUsers(),
+          shouldFetchAllUsers ? safeFetchUsers() : Promise.resolve(null),
           safeFetchApprovals(),
           safeFetchConfig()
         ]);
@@ -2988,18 +3192,26 @@ let isBatchSyncRunning = false;
     setOnlinePeers(defaultPeers);
   }, []);
 
-  // Automated 24-hour Daily Backup Trigger for progressPlanHistory records
+  // Automated 24-hour Daily Backup Trigger (admin-only & ref-based so it doesn't fire on every project update)
   useEffect(() => {
-    if (projects && projects.length > 0) {
-      runAutomatedDailyBackupCheck(projects);
-      // Run periodic check every 30 minutes to guarantee execution every 24 hours
-      const backupInterval = setInterval(() => {
-        runAutomatedDailyBackupCheck(projects);
-      }, 30 * 60 * 1000);
-      return () => clearInterval(backupInterval);
-    }
-    return undefined;
-  }, [projects]);
+    const isBackupAdmin = Boolean(
+      currentUserObj?.role === 'master_admin' ||
+      currentUserObj?.role === 'admin' ||
+      currentUserObj?.username === 'proj_1781786415663'
+    );
+    if (!isBackupAdmin) return undefined;
+    const runCheck = () => {
+      if (projectsRef.current && projectsRef.current.length > 0) {
+        runAutomatedDailyBackupCheck(projectsRef.current);
+      }
+    };
+    const initialTimer = setTimeout(runCheck, 5000);
+    const backupInterval = setInterval(runCheck, 30 * 60 * 1000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(backupInterval);
+    };
+  }, [currentUserObj?.role, currentUserObj?.username]);
 
 
 
@@ -3262,21 +3474,24 @@ let isBatchSyncRunning = false;
       return filtered;
     });
 
-    // Clean up any user assignments for this project
-    setUsersListState(prev => {
-      const updatedUsers = prev.map(u => {
-        if (u.accessibleProjects && u.accessibleProjects.includes(id)) {
-          return {
-            ...u,
-            accessibleProjects: u.accessibleProjects.filter((pid: string) => pid !== id)
-          };
-        }
-        return u;
-      });
-      safeSetItem('era_users_v28', JSON.stringify(updatedUsers));
-      safeSyncUsers(updatedUsers).catch(() => {});
-      return updatedUsers;
+    // Clean up any user assignments for this project (sync only affected users)
+    const affectedUsers: User[] = [];
+    const cleanedUsers = usersListState.map(u => {
+      if (u.accessibleProjects && u.accessibleProjects.includes(id)) {
+        const nextUser = {
+          ...u,
+          accessibleProjects: u.accessibleProjects.filter((pid: string) => pid !== id)
+        };
+        affectedUsers.push(nextUser);
+        return nextUser;
+      }
+      return u;
     });
+    if (affectedUsers.length > 0) {
+      setUsersListState(cleanedUsers);
+      scheduleDebouncedSetItem('era_users_v28', () => JSON.stringify(cleanedUsers), 500);
+      safeSyncUsers(affectedUsers).catch(() => {});
+    }
 
     safeDeleteProject(id, projToDelete.name, currentUserObj?.fullName || currentUserObj?.username).catch(err => {
       console.warn('Cloud delete project warning:', err);
@@ -4261,7 +4476,7 @@ let isBatchSyncRunning = false;
     setProjects(updatedProjects);
     setCurrentProject(syncedUpdatedProject);
     setEditConsultant(syncedUpdatedProject.consultant || syncedUpdatedProject.supervisionConsultant?.firmName || '');
-    safeSetItem('era_proj_v28', JSON.stringify(updatedProjects));
+    scheduleDebouncedSetItem('era_proj_v28', () => JSON.stringify(updatedProjects), 800);
 
     // Register the actual project action with timestamp in the audit log
     const latestHist = updatedProject.history?.[0];

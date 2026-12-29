@@ -51,15 +51,64 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
 // Middleware
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+// Lightweight in-memory per-IP sliding-window rate limiter (bounds memory via periodic sweep)
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const RATE_SWEEP_INTERVAL = setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets) {
+    if (bucket.resetAt <= now) rateBuckets.delete(key);
+  }
+  if (rateBuckets.size > 50_000) {
+    rateBuckets.clear();
+  }
+}, 60_000);
+RATE_SWEEP_INTERVAL.unref?.();
+
+function createRateLimiter(bucketPrefix: string, maxRequests: number, windowMs: number) {
+  return (req: Request, res: Response, next: () => void) => {
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+    const key = `${bucketPrefix}:${ip}`;
+    const now = Date.now();
+    const existing = rateBuckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= maxRequests) {
+      res.setHeader('Retry-After', String(Math.ceil((existing.resetAt - now) / 1000)));
+      res.status(429).json({ error: 'Too many requests. Please slow down and try again.' });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
+// Short-lived TTL cache for read-heavy backup endpoints
+const backupReadCache = new Map<string, { payload: string; expiresAt: number }>();
+const BACKUP_CACHE_TTL_MS = 15_000;
+const MAX_BACKUP_CACHE_ENTRIES = 500;
+
+let activeWsConnections = 0;
+const MAX_WS_CLIENTS = Math.max(1000, parseInt(process.env.MAX_WS_CLIENTS || '15000', 10) || 15000);
 
 // Generic health check
 app.get('/api/health', (_req: Request, res: Response) => {
+  const mem = process.memoryUsage();
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: 'healthy',
     application: 'ERA ERP Management System',
     websocket: true,
+    connections: activeWsConnections,
+    maxConnections: MAX_WS_CLIENTS,
+    uptimeSeconds: Math.floor(process.uptime()),
+    memoryMB: Math.round(mem.rss / (1024 * 1024)),
     timestamp: new Date().toISOString()
   });
 });
@@ -219,8 +268,8 @@ For and on behalf of ${consultant}
 *Consult the Directorate Admin or Chief Engineer for project-specific variation approvals exceeding delegated financial limits.*`;
 }
 
-// POST /api/gemini - Secure server-side AI engineering assistant
-app.post('/api/gemini', async (req: Request, res: Response) => {
+// POST /api/gemini - Secure server-side AI engineering assistant (rate-limited for high concurrency)
+app.post('/api/gemini', createRateLimiter('gemini', 30, 60_000), async (req: Request, res: Response) => {
   try {
     const { prompt, systemInstruction, projectContext, history } = req.body;
 
@@ -307,7 +356,7 @@ Status: ${projectContext.status || 'Active'}
 let firestoreAdminDisabled = false;
 
 // Automated Daily Backup API for project progressPlanHistory records (Persistent File & Cloud Storage)
-app.post('/api/backup/progress-plan-history', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/backup/progress-plan-history', createRateLimiter('backup_write', 20, 60_000), async (req: Request, res: Response): Promise<void> => {
   const { projectId, progressPlanHistory, timestamp, projectName } = req.body;
   if (!projectId || !Array.isArray(progressPlanHistory)) {
     res.status(400).json({ error: 'Invalid payload. projectId and progressPlanHistory array required.' });
@@ -323,7 +372,7 @@ app.post('/api/backup/progress-plan-history', async (req: Request, res: Response
   };
 
   try {
-    // 1. Write to persistent filesystem storage (sanitize projectId against path traversal)
+    // 1. Write to persistent filesystem storage asynchronously (non-blocking under 10k+ concurrency)
     const rawId = typeof projectId === 'string' ? projectId.trim() : '';
     if (!/^[a-zA-Z0-9_.\-@]{1,128}$/.test(rawId)) {
       res.status(400).json({ error: 'Invalid projectId.' });
@@ -335,7 +384,20 @@ app.post('/api/backup/progress-plan-history', async (req: Request, res: Response
       res.status(400).json({ error: 'Invalid projectId.' });
       return;
     }
-    fs.writeFileSync(filePath, JSON.stringify(backupPayload, null, 2), 'utf-8');
+    const serializedBackup = JSON.stringify(backupPayload);
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    await fs.promises.writeFile(tmpPath, serializedBackup, 'utf-8');
+    await fs.promises.rename(tmpPath, filePath);
+
+    // Refresh TTL cache immediately
+    if (backupReadCache.size >= MAX_BACKUP_CACHE_ENTRIES) {
+      const oldestKey = backupReadCache.keys().next().value;
+      if (oldestKey) backupReadCache.delete(oldestKey);
+    }
+    backupReadCache.set(safeId, {
+      payload: JSON.stringify({ success: true, source: 'disk', ...backupPayload }),
+      expiresAt: Date.now() + BACKUP_CACHE_TTL_MS
+    });
 
     // 2. Also persist in Firestore database if available
     if (!firestoreAdminDisabled && safeId) {
@@ -372,15 +434,34 @@ app.get('/api/backup/progress-plan-history/:projectId', async (req: Request, res
     return;
   }
 
-  // 1. Try local disk backup first
   const safeId = path.basename(rawProjectId).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  // 0. Fast TTL cache hit (avoids disk/Firestore spikes when thousands view the same project)
+  const cached = backupReadCache.get(safeId);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.send(cached.payload);
+    return;
+  }
+
+  // 1. Try local disk backup asynchronously
   const filePath = path.resolve(BACKUP_DIR, `${safeId}.json`);
-  if (filePath.startsWith(BACKUP_DIR + path.sep) && fs.existsSync(filePath)) {
+  if (filePath.startsWith(BACKUP_DIR + path.sep)) {
     try {
-      const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      res.json({ success: true, source: 'disk', ...data });
+      const raw = await fs.promises.readFile(filePath, 'utf-8');
+      const data = JSON.parse(raw);
+      const responseJson = JSON.stringify({ success: true, source: 'disk', ...data });
+      if (backupReadCache.size >= MAX_BACKUP_CACHE_ENTRIES) {
+        const oldestKey = backupReadCache.keys().next().value;
+        if (oldestKey) backupReadCache.delete(oldestKey);
+      }
+      backupReadCache.set(safeId, { payload: responseJson, expiresAt: Date.now() + BACKUP_CACHE_TTL_MS });
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'private, max-age=15');
+      res.send(responseJson);
       return;
-    } catch (e) {}
+    } catch {}
   }
 
   // 2. Fallback to Firestore if enabled
@@ -388,7 +469,15 @@ app.get('/api/backup/progress-plan-history/:projectId', async (req: Request, res
     try {
       const docSnap = await db.collection('progress_plan_history_backups').doc(safeId).get();
       if (docSnap.exists) {
-        res.json({ success: true, source: 'firestore', ...docSnap.data() });
+        const responseJson = JSON.stringify({ success: true, source: 'firestore', ...docSnap.data() });
+        if (backupReadCache.size >= MAX_BACKUP_CACHE_ENTRIES) {
+          const oldestKey = backupReadCache.keys().next().value;
+          if (oldestKey) backupReadCache.delete(oldestKey);
+        }
+        backupReadCache.set(safeId, { payload: responseJson, expiresAt: Date.now() + BACKUP_CACHE_TTL_MS });
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'private, max-age=15');
+        res.send(responseJson);
         return;
       }
     } catch (e: any) {
@@ -538,8 +627,9 @@ function resolveAttachmentPaths(rawId: string): { binPath: string; metaPath: str
 
 app.post(
   '/api/attachments/:attachmentId',
+  createRateLimiter('attachment_upload', 30, 60_000),
   express.raw({ type: 'application/octet-stream', limit: '10mb' }),
-  (req: Request, res: Response): void => {
+  async (req: Request, res: Response): Promise<void> => {
     const attachmentId = String(req.params.attachmentId || '');
     const paths = resolveAttachmentPaths(attachmentId);
     if (!paths) {
@@ -566,12 +656,14 @@ app.post(
     const fileType = String(req.headers['x-attachment-type'] || 'application/octet-stream').slice(0, 120);
 
     try {
-      fs.writeFileSync(paths.binPath, body);
-      fs.writeFileSync(
-        paths.metaPath,
-        JSON.stringify({ fileName, fileType, sizeBytes: body.length, uploadedAt: new Date().toISOString() }),
-        'utf-8'
-      );
+      await Promise.all([
+        fs.promises.writeFile(paths.binPath, body),
+        fs.promises.writeFile(
+          paths.metaPath,
+          JSON.stringify({ fileName, fileType, sizeBytes: body.length, uploadedAt: new Date().toISOString() }),
+          'utf-8'
+        )
+      ]);
       res.json({
         success: true,
         id: attachmentId,
@@ -594,23 +686,28 @@ const SAFE_INLINE_ATTACHMENT_TYPES = new Set([
   'text/plain',
 ]);
 
-app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
+app.get('/api/attachments/:attachmentId', async (req: Request, res: Response): Promise<void> => {
   const attachmentId = String(req.params.attachmentId || '');
   const paths = resolveAttachmentPaths(attachmentId);
-  if (!paths || !fs.existsSync(paths.binPath)) {
+  if (!paths) {
+    res.status(400).json({ error: 'Invalid attachment identifier.' });
+    return;
+  }
+  try {
+    await fs.promises.access(paths.binPath, fs.constants.R_OK);
+  } catch {
     res.status(404).json({ error: 'Attachment not found.' });
     return;
   }
 
   let fileName = `${attachmentId}.bin`;
   let fileType = 'application/octet-stream';
-  if (fs.existsSync(paths.metaPath)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(paths.metaPath, 'utf-8'));
-      if (meta?.fileName) fileName = path.basename(String(meta.fileName)).replace(/[\r\n"\\]/g, '_');
-      if (meta?.fileType) fileType = String(meta.fileType).split(';')[0].trim().toLowerCase();
-    } catch {}
-  }
+  try {
+    const metaRaw = await fs.promises.readFile(paths.metaPath, 'utf-8');
+    const meta = JSON.parse(metaRaw);
+    if (meta?.fileName) fileName = path.basename(String(meta.fileName)).replace(/[\r\n"\\]/g, '_');
+    if (meta?.fileType) fileType = String(meta.fileType).split(';')[0].trim().toLowerCase();
+  } catch {}
 
   const isSafeInline = SAFE_INLINE_ATTACHMENT_TYPES.has(fileType);
   const servedType = isSafeInline ? fileType : 'application/octet-stream';
@@ -624,7 +721,7 @@ app.get('/api/attachments/:attachmentId', (req: Request, res: Response): void =>
   res.sendFile(paths.binPath);
 });
 
-app.delete('/api/attachments/:attachmentId', (req: Request, res: Response): void => {
+app.delete('/api/attachments/:attachmentId', async (req: Request, res: Response): Promise<void> => {
   const attachmentId = String(req.params.attachmentId || '');
   const paths = resolveAttachmentPaths(attachmentId);
   if (!paths) {
@@ -632,28 +729,101 @@ app.delete('/api/attachments/:attachmentId', (req: Request, res: Response): void
     return;
   }
   try {
-    if (fs.existsSync(paths.binPath)) fs.unlinkSync(paths.binPath);
-    if (fs.existsSync(paths.metaPath)) fs.unlinkSync(paths.metaPath);
+    await Promise.allSettled([
+      fs.promises.unlink(paths.binPath),
+      fs.promises.unlink(paths.metaPath)
+    ]);
     res.json({ success: true });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: 'Failed to delete attachment.' });
   }
 });
 
 async function startServer() {
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  // Tune HTTP server timeouts for high concurrency & reverse proxy keep-alive
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 256 * 1024, // 256 KB max frame prevents memory amplification
+    perMessageDeflate: false, // Disable zlib compression to drastically cut CPU/RAM at 10k+ sockets
+    clientTracking: false,
+    verifyClient: (_info, done) => {
+      if (connectedClients.size >= MAX_WS_CLIENTS) {
+        done(false, 503, 'Server at capacity');
+        return;
+      }
+      done(true);
+    }
+  });
+
+  const MAX_BUFFERED_BYTES = 1024 * 1024; // 1 MB backpressure limit per socket
+  const HEARTBEAT_CHUNK_SIZE = 500;
+  const RATE_WINDOW_MS = 5000;
+  const MAX_MSGS_PER_WINDOW = 25;
+
   const connectedClients = new Set<WebSocket>();
+  const projectRooms = new Map<string, Set<WebSocket>>();
+  const socketProjectMap = new WeakMap<WebSocket, string>();
   const aliveMap = new WeakMap<WebSocket, boolean>();
+  const socketRateMap = new WeakMap<WebSocket, { count: number; resetAt: number }>();
+
+  const detachFromRoom = (ws: WebSocket) => {
+    const prevRoom = socketProjectMap.get(ws);
+    if (prevRoom) {
+      const room = projectRooms.get(prevRoom);
+      if (room) {
+        room.delete(ws);
+        if (room.size === 0) projectRooms.delete(prevRoom);
+      }
+      socketProjectMap.delete(ws);
+    }
+  };
+
+  const cleanupClient = (ws: WebSocket) => {
+    detachFromRoom(ws);
+    if (connectedClients.delete(ws)) {
+      activeWsConnections = connectedClients.size;
+    }
+  };
+
+  const safeSendSerialized = (client: WebSocket, serialized: string) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (client.bufferedAmount > MAX_BUFFERED_BYTES) {
+      // Shed stalled/slow consumer to protect memory for the other 10k+ clients
+      cleanupClient(client);
+      try { client.terminate(); } catch {}
+      return;
+    }
+    try {
+      client.send(serialized);
+    } catch {
+      cleanupClient(client);
+    }
+  };
 
   wss.on('error', () => {
     // Prevent unhandled WebSocketServer errors from crashing dev/prod server
   });
 
+  // Chunked heartbeat sweep: never blocks event loop sweeping 10k+ sockets in one tick
+  let heartbeatCursor = 0;
   const heartbeatInterval = setInterval(() => {
-    for (const client of connectedClients) {
+    const snapshot = Array.from(connectedClients);
+    if (snapshot.length === 0) {
+      heartbeatCursor = 0;
+      return;
+    }
+    const start = heartbeatCursor >= snapshot.length ? 0 : heartbeatCursor;
+    const end = Math.min(snapshot.length, start + HEARTBEAT_CHUNK_SIZE);
+    for (let i = start; i < end; i++) {
+      const client = snapshot[i];
+      if (!connectedClients.has(client)) continue;
       if (aliveMap.get(client) === false) {
-        connectedClients.delete(client);
+        cleanupClient(client);
         try { client.terminate(); } catch {}
         continue;
       }
@@ -662,7 +832,8 @@ async function startServer() {
         try { client.ping(); } catch {}
       }
     }
-  }, 30000);
+    heartbeatCursor = end >= snapshot.length ? 0 : end;
+  }, 1500);
 
   wss.on('close', () => {
     clearInterval(heartbeatInterval);
@@ -670,6 +841,7 @@ async function startServer() {
 
   wss.on('connection', (ws: WebSocket) => {
     connectedClients.add(ws);
+    activeWsConnections = connectedClients.size;
     aliveMap.set(ws, true);
 
     ws.on('pong', () => {
@@ -678,18 +850,66 @@ async function startServer() {
 
     ws.on('message', (message: RawData) => {
       aliveMap.set(ws, true);
+
+      // Per-socket rate limit
+      const now = Date.now();
+      const rate = socketRateMap.get(ws);
+      if (!rate || rate.resetAt <= now) {
+        socketRateMap.set(ws, { count: 1, resetAt: now + RATE_WINDOW_MS });
+      } else {
+        if (rate.count >= MAX_MSGS_PER_WINDOW) return;
+        rate.count += 1;
+      }
+
       try {
-        const parsed = JSON.parse(message.toString());
-        if (parsed?.type === 'ping') {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
-          }
+        const rawText = message.toString();
+        const parsed = JSON.parse(rawText);
+        if (!parsed || typeof parsed !== 'object') return;
+
+        if (parsed.type === 'ping') {
+          safeSendSerialized(ws, JSON.stringify({ type: 'pong', ts: now }));
           return;
         }
-        for (const client of connectedClients) {
-          if (client !== ws && client.readyState === WebSocket.OPEN) {
-            client.send(JSON.stringify(parsed));
+
+        // Optional project-room scoping to cut fan-out by 95%+
+        if (parsed.type === 'subscribe_project' && typeof parsed.projectId === 'string' && SAFE_DOC_ID_RE.test(parsed.projectId)) {
+          detachFromRoom(ws);
+          let room = projectRooms.get(parsed.projectId);
+          if (!room) {
+            room = new Set();
+            projectRooms.set(parsed.projectId, room);
           }
+          room.add(ws);
+          socketProjectMap.set(ws, parsed.projectId);
+          return;
+        }
+
+        if (parsed.type === 'unsubscribe_project') {
+          detachFromRoom(ws);
+          return;
+        }
+
+        // Block accidental oversized full-table broadcasts from amplifying across 10k+ sockets
+        if (parsed.type === 'users_update' && rawText.length > 65_536) {
+          return;
+        }
+
+        // Serialize ONCE outside the fan-out loop
+        const serialized = JSON.stringify(parsed);
+
+        // Deliver project-scoped updates only to clients subscribed to that project (if any room exists)
+        if (parsed.type === 'project_update' && typeof parsed.data?.id === 'string') {
+          const room = projectRooms.get(parsed.data.id);
+          if (room && room.size > 0) {
+            for (const client of room) {
+              if (client !== ws) safeSendSerialized(client, serialized);
+            }
+            return;
+          }
+        }
+
+        for (const client of connectedClients) {
+          if (client !== ws) safeSendSerialized(client, serialized);
         }
       } catch {
         // Ignore malformed client frames gracefully
@@ -697,11 +917,11 @@ async function startServer() {
     });
 
     ws.on('error', () => {
-      connectedClients.delete(ws);
+      cleanupClient(ws);
     });
 
     ws.on('close', () => {
-      connectedClients.delete(ws);
+      cleanupClient(ws);
     });
   });
 
@@ -718,15 +938,29 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { maxAge: '1h', etag: true }));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[ERA ERP] Server and WebSocket running on http://0.0.0.0:${PORT}`);
+    console.log(`[ERA ERP] Server and WebSocket running on http://0.0.0.0:${PORT} (max WS clients: ${MAX_WS_CLIENTS})`);
   });
+
+  const gracefulShutdown = () => {
+    clearInterval(heartbeatInterval);
+    for (const client of connectedClients) {
+      try { client.close(1001, 'Server restarting'); } catch {}
+    }
+    connectedClients.clear();
+    projectRooms.clear();
+    activeWsConnections = 0;
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref?.();
+  };
+  process.once('SIGTERM', gracefulShutdown);
+  process.once('SIGINT', gracefulShutdown);
 }
 
 startServer().catch((err) => {

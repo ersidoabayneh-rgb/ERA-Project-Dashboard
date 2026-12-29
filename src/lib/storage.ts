@@ -417,18 +417,36 @@ function isQuotaError(error: unknown): boolean {
   return msg.includes('QuotaExceededError') || msg.includes('exceeded the quota');
 }
 
+let sharedFrontendSyncChannel: BroadcastChannel | null = null;
+const pendingMutationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function getSharedFrontendSyncChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof window.BroadcastChannel !== 'function') return null;
+  if (!sharedFrontendSyncChannel) {
+    try {
+      sharedFrontendSyncChannel = new BroadcastChannel('era_frontend_sync');
+    } catch {
+      return null;
+    }
+  }
+  return sharedFrontendSyncChannel;
+}
+
 function notifyLocalMutation(key: string): void {
   if (typeof window === 'undefined') return;
-  setTimeout(() => {
+  const existing = pendingMutationTimers.get(key);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    pendingMutationTimers.delete(key);
     safeDispatchCustomEvent('local_project_mutated', { key });
-    if (typeof window.BroadcastChannel === 'function') {
+    const bc = getSharedFrontendSyncChannel();
+    if (bc) {
       try {
-        const bc = new BroadcastChannel('era_frontend_sync');
         bc.postMessage({ type: 'storage_update', key });
-        bc.close();
       } catch {}
     }
-  }, 0);
+  }, 250);
+  pendingMutationTimers.set(key, timer);
 }
 
 export function safeSetSmallItem(key: string, value: string): void {
