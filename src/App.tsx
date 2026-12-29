@@ -428,7 +428,7 @@ import {
   getLocalSyncLogs,
   clearSyncLogs
 } from './lib/apiSync';
-import { safeSetItem, safeSetSmallItem, idbGetItem } from './lib/storage';
+import { safeSetItem, safeSetSmallItem, idbGetItem, TAB_INSTANCE_ID } from './lib/storage';
 import { updateMonthlyWithProgress, getLiveActualValue, resolveCurrentMonthKey, ensureLiveRowForActual } from './lib/monthlySync';
 import { collection, onSnapshot, doc, query, limit } from 'firebase/firestore';
 import { db } from './lib/firebase';
@@ -1207,6 +1207,8 @@ export default function App() {
   const mergeAndApplyUsersRef = useRef<(cloudUsers: User[]) => void>(() => {});
   const projectsRef = useRef<Project[]>(projects);
   const activeProjectIdRef = useRef<string | null>(currentProjectId);
+  const currentUserObjRef = useRef<User | null>(currentUserObj);
+  const usersListStateRef = useRef<User[]>(usersListState);
   const storageDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
@@ -1216,6 +1218,14 @@ export default function App() {
   useEffect(() => {
     activeProjectIdRef.current = currentProjectId;
   }, [currentProjectId]);
+
+  useEffect(() => {
+    currentUserObjRef.current = currentUserObj;
+  }, [currentUserObj]);
+
+  useEffect(() => {
+    usersListStateRef.current = usersListState;
+  }, [usersListState]);
 
   const scheduleDebouncedSetItem = (key: string, getValue: () => string, delayMs = 1500) => {
     const timers = storageDebounceTimersRef.current;
@@ -2040,77 +2050,91 @@ let isBatchSyncRunning = false;
     checkQueue();
     fetchSyncLogs();
 
+    const isAdminUser = (u: User | null): boolean => {
+      if (!u) return false;
+      const r = u.role;
+      const uname = (u.username || '').toLowerCase();
+      return Boolean(
+        r === 'admin' ||
+        r === 'master_admin' ||
+        r === 'cpm_admin' ||
+        r === 'ict_user_admin' ||
+        r === 'directorate_admin' ||
+        r === 'pmo_admin' ||
+        u.username === 'proj_1781786415663' ||
+        uname.includes('ersido')
+      );
+    };
+
     const mergeAndApplyUsers = (cloudUsers: User[]) => {
       if (!cloudUsers || !Array.isArray(cloudUsers)) return;
-      setUsersListState(prev => {
-        // Detect newly arrived registration requests or urgent sign-in approval attempts from any location/device
-        const urgentUsers: User[] = [];
-        cloudUsers.forEach(cu => {
-          if (cu?.isPendingApproval) {
-            const existingInPrev = prev.find(pu => pu.username.toLowerCase() === cu.username.toLowerCase());
-            const wasPendingInPrev = existingInPrev && existingInPrev.isPendingApproval;
-            
-            const prevSignTime = existingInPrev?.lastSignInApprovalRequestedAt ? new Date(existingInPrev.lastSignInApprovalRequestedAt).getTime() : 0;
-            const cuSignTime = cu.lastSignInApprovalRequestedAt ? new Date(cu.lastSignInApprovalRequestedAt).getTime() : 0;
-            const isNewSignInAttempt = cuSignTime > 0 && cuSignTime > prevSignTime;
+      const prev = usersListStateRef.current;
 
-            if (!wasPendingInPrev || isNewSignInAttempt) {
-              dismissedUsernamesRef.current.delete(cu.username.toLowerCase());
-              urgentUsers.push(cu);
-            }
+      const urgentUsers: User[] = [];
+      cloudUsers.forEach(cu => {
+        if (cu?.isPendingApproval) {
+          const existingInPrev = prev.find(pu => pu.username.toLowerCase() === cu.username.toLowerCase());
+          const wasPendingInPrev = existingInPrev && existingInPrev.isPendingApproval;
+
+          const prevSignTime = existingInPrev?.lastSignInApprovalRequestedAt ? new Date(existingInPrev.lastSignInApprovalRequestedAt).getTime() : 0;
+          const cuSignTime = cu.lastSignInApprovalRequestedAt ? new Date(cu.lastSignInApprovalRequestedAt).getTime() : 0;
+          const isNewSignInAttempt = cuSignTime > 0 && cuSignTime > prevSignTime;
+
+          if (!wasPendingInPrev || isNewSignInAttempt) {
+            urgentUsers.push(cu);
           }
-        });
-
-        if (urgentUsers.length > 0) {
-          playApprovalChime();
-          // Immediately ensure Master Admin popup activates with highest urgency
-          setPendingUserPopups(prevPopups => {
-            const map = new Map<string, User>();
-            urgentUsers.forEach(u => map.set(u.username.toLowerCase(), u));
-            prevPopups.forEach(u => {
-              if (!map.has(u.username.toLowerCase())) map.set(u.username.toLowerCase(), u);
-            });
-            return Array.from(map.values());
-          });
         }
-
-        const map = new Map<string, User>();
-        prev.forEach(u => { if (u?.username) map.set(u.username.toLowerCase(), u); });
-        cloudUsers.forEach(u => {
-          if (u?.username) {
-            const lower = u.username.toLowerCase();
-            const existing = map.get(lower);
-            map.set(lower, existing ? { ...existing, ...u } : u);
-          }
-        });
-        const merged = deduplicateUsers(Array.from(map.values()));
-        if (JSON.stringify(prev) === JSON.stringify(merged)) {
-          return prev;
-        }
-
-        safeSetItem('era_users_v28', JSON.stringify(merged));
-
-        // Auto-update logged-in user state if admin approved or updated their account
-        setCurrentUserObj(prevUser => {
-          if (!prevUser || !prevUser.username) return prevUser;
-          const updatedSelf = merged.find(u => u.username.toLowerCase() === prevUser.username.toLowerCase());
-          if (updatedSelf) {
-            if (
-              updatedSelf.isPendingApproval !== prevUser.isPendingApproval ||
-              updatedSelf.status !== prevUser.status ||
-              updatedSelf.role !== prevUser.role ||
-              JSON.stringify(updatedSelf.accessibleProjects) !== JSON.stringify(prevUser.accessibleProjects) ||
-              JSON.stringify(updatedSelf.assignedPages) !== JSON.stringify(prevUser.assignedPages)
-            ) {
-              safeSetItem('era_current_user_obj', JSON.stringify(updatedSelf));
-              return updatedSelf;
-            }
-          }
-          return prevUser;
-        });
-
-        return merged;
       });
+
+      const map = new Map<string, User>();
+      prev.forEach(u => { if (u?.username) map.set(u.username.toLowerCase(), u); });
+      cloudUsers.forEach(u => {
+        if (u?.username) {
+          const lower = u.username.toLowerCase();
+          const existing = map.get(lower);
+          map.set(lower, existing ? { ...existing, ...u } : u);
+        }
+      });
+      const merged = deduplicateUsers(Array.from(map.values()));
+      const didChange = JSON.stringify(prev) !== JSON.stringify(merged);
+
+      if (urgentUsers.length > 0 && isAdminUser(currentUserObjRef.current)) {
+        urgentUsers.forEach(u => dismissedUsernamesRef.current.delete(u.username.toLowerCase()));
+        playApprovalChime();
+        setPendingUserPopups(prevPopups => {
+          const pMap = new Map<string, User>();
+          urgentUsers.forEach(u => pMap.set(u.username.toLowerCase(), u));
+          prevPopups.forEach(u => {
+            if (!pMap.has(u.username.toLowerCase())) pMap.set(u.username.toLowerCase(), u);
+          });
+          return Array.from(pMap.values());
+        });
+      }
+
+      if (!didChange) return;
+
+      usersListStateRef.current = merged;
+      setUsersListState(merged);
+      scheduleDebouncedSetItem('era_users_v28', () => JSON.stringify(merged), 1500);
+
+      const prevUser = currentUserObjRef.current;
+      if (prevUser && prevUser.username) {
+        const updatedSelf = merged.find(u => u.username.toLowerCase() === prevUser.username.toLowerCase());
+        if (
+          updatedSelf &&
+          (
+            updatedSelf.isPendingApproval !== prevUser.isPendingApproval ||
+            updatedSelf.status !== prevUser.status ||
+            updatedSelf.role !== prevUser.role ||
+            JSON.stringify(updatedSelf.accessibleProjects) !== JSON.stringify(prevUser.accessibleProjects) ||
+            JSON.stringify(updatedSelf.assignedPages) !== JSON.stringify(prevUser.assignedPages)
+          )
+        ) {
+          safeSetSmallItem('era_current_user_obj', JSON.stringify(updatedSelf));
+          currentUserObjRef.current = updatedSelf;
+          setCurrentUserObj(updatedSelf);
+        }
+      }
     };
 
     mergeAndApplyUsersRef.current = mergeAndApplyUsers;
@@ -2278,22 +2302,25 @@ let isBatchSyncRunning = false;
         setOfflineQueueLength(filteredQueue.length);
       } catch {}
 
-      // 3. Purge from active projects state and localStorage cache
+      // 3. Purge from active projects state and localStorage cache (skip no-op re-renders & writes)
       setProjects(prev => {
         const filtered = prev.filter(p => !delSet.has(p.id));
-        safeSetItem('era_proj_v28', JSON.stringify(filtered));
+        if (filtered.length === prev.length) return prev;
+        scheduleDebouncedSetItem('era_proj_v28', () => JSON.stringify(filtered), 800);
         return filtered;
       });
 
-      // 4. Purge from pending approvals
+      // 4. Purge from pending approvals (skip no-op re-renders & writes)
       setPendingApprovals(prev => {
         const filtered = prev.filter(a => !delSet.has(a.projectId));
-        safeSetItem('era_appr_v28', JSON.stringify(filtered));
+        if (filtered.length === prev.length) return prev;
+        scheduleDebouncedSetItem('era_appr_v28', () => JSON.stringify(filtered), 800);
         return filtered;
       });
 
-      // 5. If any connected user is actively looking at one of the deleted projects, redirect immediately
-      if (currentProjectId && delSet.has(currentProjectId)) {
+      // 5. If any connected user is actively looking at one of the deleted projects, redirect immediately (ref avoids stale closure)
+      const activeId = activeProjectIdRef.current;
+      if (activeId && delSet.has(activeId)) {
         setCurrentProjectId(null);
         setCurrentProject(null);
         localStorage.removeItem('era_current_project_id');
@@ -2558,6 +2585,10 @@ let isBatchSyncRunning = false;
       try {
         broadcastChannel = new BroadcastChannel('era_frontend_sync');
         broadcastChannel.onmessage = (event) => {
+          // Ignore this tab's own storage_update broadcasts to eliminate self-reload echo loops
+          if (event.data?.type === 'storage_update' && event.data?.sourceTabId === TAB_INSTANCE_ID) {
+            return;
+          }
           if (event.data?.type === 'SESSIONS_REVOKED') {
             const { username, keptDeviceId } = event.data;
             const currentDevId = getCurrentDeviceId();
@@ -2572,7 +2603,7 @@ let isBatchSyncRunning = false;
           }
           if (event.data?.type === 'USER_REGISTRATION_SUBMITTED' || event.data?.type === 'USER_SIGNIN_APPROVAL_REQUESTED') {
             const user = event.data.user as User;
-            if (user && user.username) {
+            if (user && user.username && isAdminUser(currentUserObjRef.current)) {
               dismissedUsernamesRef.current.delete(user.username.toLowerCase());
               playApprovalChime();
               setUsersListState(prev => {
@@ -2587,6 +2618,7 @@ let isBatchSyncRunning = false;
                 return [user, ...filtered];
               });
             }
+            return;
           }
           reloadLocalState();
         };
@@ -2599,7 +2631,7 @@ let isBatchSyncRunning = false;
             applyGlobalProjectDeletions([event.data.id]);
           } else if (event.data?.type === 'USER_REGISTRATION_SUBMITTED' || event.data?.type === 'USER_SIGNIN_APPROVAL_REQUESTED') {
             const user = event.data.user as User;
-            if (user && user.username) {
+            if (user && user.username && isAdminUser(currentUserObjRef.current)) {
               dismissedUsernamesRef.current.delete(user.username.toLowerCase());
               playApprovalChime();
               setUsersListState(prev => {
@@ -2630,7 +2662,7 @@ let isBatchSyncRunning = false;
 
     const handleNewUserRegisteredEvent = (e: any) => {
       const newUser = e.detail as User;
-      if (newUser && newUser.username) {
+      if (newUser && newUser.username && isAdminUser(currentUserObjRef.current)) {
         dismissedUsernamesRef.current.delete(newUser.username.toLowerCase());
         playApprovalChime();
         setUsersListState(prev => {
@@ -3156,8 +3188,7 @@ let isBatchSyncRunning = false;
         }
 
         if (cloudUsers && cloudUsers.length > 0) {
-          setUsersListState(cloudUsers);
-          safeSetItem('era_users_v28', JSON.stringify(cloudUsers));
+          mergeAndApplyUsersRef.current(cloudUsers);
         }
 
         if (cloudApprovals && cloudApprovals.length > 0) {

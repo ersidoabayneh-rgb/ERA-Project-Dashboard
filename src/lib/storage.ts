@@ -417,6 +417,8 @@ function isQuotaError(error: unknown): boolean {
   return msg.includes('QuotaExceededError') || msg.includes('exceeded the quota');
 }
 
+export const TAB_INSTANCE_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
 let sharedFrontendSyncChannel: BroadcastChannel | null = null;
 const pendingMutationTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -442,7 +444,7 @@ function notifyLocalMutation(key: string): void {
     const bc = getSharedFrontendSyncChannel();
     if (bc) {
       try {
-        bc.postMessage({ type: 'storage_update', key });
+        bc.postMessage({ type: 'storage_update', key, sourceTabId: TAB_INSTANCE_ID });
       } catch {}
     }
   }, 250);

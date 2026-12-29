@@ -274,6 +274,15 @@ export default function LoginPage({ onLoginSuccess, getUsers, saveUsers }: Login
       return;
     }
 
+    // Verify against authoritative Firestore (single doc read) so sign-up never overwrites an existing account
+    try {
+      const existingRemote = await safeFetchUserByUsername(trimmedUsername);
+      if (existingRemote) {
+        setError('Username already exists. Please choose a different username.');
+        return;
+      }
+    } catch {}
+
     const newUser: UserType = {
       username: trimmedUsername,
       fullName: trimmedFullName,

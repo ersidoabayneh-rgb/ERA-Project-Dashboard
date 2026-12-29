@@ -745,6 +745,17 @@ async function startServer() {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
 
+  const MAX_BUFFERED_BYTES = 1024 * 1024; // 1 MB backpressure limit per socket
+  const HEARTBEAT_CHUNK_SIZE = 500;
+  const RATE_WINDOW_MS = 5000;
+  const MAX_MSGS_PER_WINDOW = 25;
+
+  const connectedClients = new Set<WebSocket>();
+  const projectRooms = new Map<string, Set<WebSocket>>();
+  const socketProjectMap = new WeakMap<WebSocket, string>();
+  const aliveMap = new WeakMap<WebSocket, boolean>();
+  const socketRateMap = new WeakMap<WebSocket, { count: number; resetAt: number }>();
+
   const wss = new WebSocketServer({
     server,
     path: '/ws',
@@ -759,17 +770,6 @@ async function startServer() {
       done(true);
     }
   });
-
-  const MAX_BUFFERED_BYTES = 1024 * 1024; // 1 MB backpressure limit per socket
-  const HEARTBEAT_CHUNK_SIZE = 500;
-  const RATE_WINDOW_MS = 5000;
-  const MAX_MSGS_PER_WINDOW = 25;
-
-  const connectedClients = new Set<WebSocket>();
-  const projectRooms = new Map<string, Set<WebSocket>>();
-  const socketProjectMap = new WeakMap<WebSocket, string>();
-  const aliveMap = new WeakMap<WebSocket, boolean>();
-  const socketRateMap = new WeakMap<WebSocket, { count: number; resetAt: number }>();
 
   const detachFromRoom = (ws: WebSocket) => {
     const prevRoom = socketProjectMap.get(ws);
@@ -890,7 +890,7 @@ async function startServer() {
         }
 
         // Block accidental oversized full-table broadcasts from amplifying across 10k+ sockets
-        if (parsed.type === 'users_update' && rawText.length > 65_536) {
+        if (parsed.type === 'users_update' && Buffer.byteLength(rawText, 'utf8') > 65_536) {
           return;
         }
 

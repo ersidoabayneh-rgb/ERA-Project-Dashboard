@@ -1,6 +1,6 @@
 import { Project, User as AppUser, ApprovalRequest, ContractorScoringWeights, ConsultantScoringWeights } from '../types';
 import { db } from './firebase';
-import { doc, setDoc, deleteDoc, getDocs, getDoc, collection, writeBatch, query, limit } from 'firebase/firestore';
+import { doc, setDoc, deleteDoc, getDocs, getDoc, collection, writeBatch, query, limit, where } from 'firebase/firestore';
 import { defaultProjectTemplate, defaultZeroRowMetrics } from '../data/defaultProject';
 import { safeDispatchCustomEvent, safeSetItem, reclaimFirestoreWebStorageKeys } from './storage';
 import { syncProjectReportExclusionFlag } from './reportExclusionUtils';
@@ -416,7 +416,7 @@ export async function safeSyncProject(proj: Project, isBackgroundQueueSync = fal
         const originalImages = cleanNormalized.images;
         cleanNormalized.images = [];
         baseWithoutImages = getByteSize(cleanNormalized);
-        let runningBytes = baseWithoutImages;
+        let runningBytes = baseWithoutImages + 64; // Headroom for __firestoreImagesTruncated flag
         for (const img of originalImages) {
           const imgBytes = getByteSize(img) + 1;
           if (runningBytes + imgBytes > FIRESTORE_SAFE_BYTES) {
@@ -630,15 +630,12 @@ export async function safeDeleteProject(id: string, projectName?: string, delete
       })
     );
 
-    // Clean up any pending variance approval documents tied to this deleted project
+    // Clean up pending variance approval documents tied to this deleted project (filtered query)
     syncPromises.push(
-      getDocs(collection(db, 'approvals')).then(snap => {
+      getDocs(query(collection(db, 'approvals'), where('projectId', '==', id), limit(200))).then(snap => {
         if (!snap.empty) {
           snap.forEach(docSnap => {
-            const data = docSnap.data();
-            if (data && data.projectId === id) {
-              deleteDoc(doc(db, 'approvals', docSnap.id)).catch(() => {});
-            }
+            deleteDoc(doc(db, 'approvals', docSnap.id)).catch(() => {});
           });
         }
       }).catch(() => {})
