@@ -183,6 +183,22 @@ export default function CPMChart({
     else setInternalCritical(val);
   };
 
+  // Filter activities for search & critical path toggle (preserves exact Table sequence 1:1)
+  const filteredActivities = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return chartActivities.filter(a => {
+      if (filterCriticalOnly && !a.critical) return false;
+      if (!q) return true;
+      return (
+        (a.id || '').toLowerCase().includes(q) ||
+        (a.name || '').toLowerCase().includes(q) ||
+        (a.predecessors || '').toLowerCase().includes(q) ||
+        (a.start || '').toLowerCase().includes(q) ||
+        (a.finish || '').toLowerCase().includes(q)
+      );
+    });
+  }, [chartActivities, searchQuery, filterCriticalOnly]);
+
   const ganttScrollRef = useRef<HTMLDivElement>(null);
   const ganttTrackRef = useRef<HTMLDivElement>(null);
   const networkScrollRef = useRef<HTMLDivElement>(null);
@@ -240,22 +256,6 @@ export default function CPMChart({
     }
     return ticks;
   }, [effectiveMaxDay]);
-
-  // Filter activities for search & critical path toggle (preserves exact Table sequence 1:1)
-  const filteredActivities = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return chartActivities.filter(a => {
-      if (filterCriticalOnly && !a.critical) return false;
-      if (!q) return true;
-      return (
-        (a.id || '').toLowerCase().includes(q) ||
-        (a.name || '').toLowerCase().includes(q) ||
-        (a.predecessors || '').toLowerCase().includes(q) ||
-        (a.start || '').toLowerCase().includes(q) ||
-        (a.finish || '').toLowerCase().includes(q)
-      );
-    });
-  }, [chartActivities, searchQuery, filterCriticalOnly]);
 
   // Build topological layers for the AON network diagram (respecting active filter)
   const networkLevels = useMemo(() => {
@@ -388,6 +388,31 @@ export default function CPMChart({
       isValid: errorCount === 0 && warningCount === 0
     };
   }, [chartActivities, successorsById]);
+
+  // Reset transient interaction state when switching projects
+  useEffect(() => {
+    setIsLinkMode(false);
+    setLinkSourceId(null);
+    setSelectedEdge(null);
+    setLinkFeedback(null);
+    setActiveActivityId(null);
+    setShowLogicDetails(false);
+  }, [project.id]);
+
+  // Escape exits active linking mode, closes edge editor, or dismisses link feedback
+  useEffect(() => {
+    if (!isLinkMode && !selectedEdge && !linkFeedback) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsLinkMode(false);
+        setLinkSourceId(null);
+        setSelectedEdge(null);
+        setLinkFeedback(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLinkMode, selectedEdge, linkFeedback]);
 
   // Clear stale link source or selected edge if activities are renamed/deleted externally
   useEffect(() => {
@@ -1244,9 +1269,9 @@ export default function CPMChart({
 
           <div
             ref={ganttScrollRef}
-            className={`w-full scroll-smooth ${zoomLevel === 0 ? 'overflow-x-hidden' : 'overflow-x-auto'}`}
+            className={`w-full scroll-smooth ${zoomLevel === 0 ? 'overflow-x-auto md:overflow-x-hidden' : 'overflow-x-auto'}`}
           >
-            <div style={ganttCanvasStyle} className="flex flex-col">
+            <div style={ganttCanvasStyle} className={`flex flex-col ${zoomLevel === 0 ? 'min-w-[640px] md:min-w-0' : ''}`}>
               {/* Timeline Axis Header */}
               <div className="flex items-stretch bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
                 <div className="sticky left-0 z-30 w-56 md:w-64 shrink-0 px-3 py-2.5 border-r border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">

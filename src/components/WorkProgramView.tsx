@@ -69,6 +69,110 @@ function generateNextActivityId(existing: WorkProgramActivity[]): string {
   return `T${n}`;
 }
 
+interface BufferedTextInputProps {
+  value: string;
+  onCommit: (nextValue: string) => boolean | void;
+  ariaLabel: string;
+  placeholder?: string;
+  className?: string;
+}
+
+function BufferedTextInput({ value, onCommit, ariaLabel, placeholder, className }: BufferedTextInputProps) {
+  const [draft, setDraft] = useState(value);
+  const isFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocusedRef.current) setDraft(value);
+  }, [value]);
+
+  const commit = () => {
+    if (draft === value) return;
+    const accepted = onCommit(draft);
+    if (accepted === false) setDraft(value);
+  };
+
+  return (
+    <input
+      type="text"
+      value={draft}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        isFocusedRef.current = true;
+        setDraft(value);
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(value);
+          isFocusedRef.current = false;
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
+interface BufferedNumberInputProps {
+  value: number;
+  onCommit: (nextValue: number) => void;
+  ariaLabel: string;
+  min?: number;
+  className?: string;
+}
+
+function BufferedNumberInput({ value, onCommit, ariaLabel, min = 0, className }: BufferedNumberInputProps) {
+  const [draft, setDraft] = useState(String(value));
+  const isFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocusedRef.current) setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    const parsed = parseInt(trimmed, 10);
+    const nextVal = trimmed === '' || isNaN(parsed) ? value : Math.max(min, parsed);
+    setDraft(String(nextVal));
+    if (nextVal !== value) onCommit(nextVal);
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      value={draft}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        isFocusedRef.current = true;
+        setDraft(String(value));
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(String(value));
+          isFocusedRef.current = false;
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
 export default function WorkProgramView({ project, currentUser, onUpdateActivities }: WorkProgramViewProps) {
   const isAuthorizedAuditAdmin =
     currentUser?.role === 'master_admin' ||
@@ -111,6 +215,66 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const scrollTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const scheduleRowFocus = (activityId: string, durationMs: number) => {
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    setHighlightedActivityId(activityId);
+    scrollTimerRef.current = window.setTimeout(() => {
+      rowRefs.current[activityId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedActivityId(null);
+    }, durationMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  // Reset transient view/import state cleanly when switching active projects
+  useEffect(() => {
+    setSelectedFile(null);
+    setActiveUploadedFile(null);
+    setImportStatus(null);
+    setSearchQuery('');
+    setFilterCriticalOnly(false);
+    setExpandedPredRowIds(new Set());
+    setHighlightedActivityId(null);
+    setMappingPreviewData(null);
+    setShowDeleteConfirm(false);
+    setIsImportOpen((project.workProgram || []).length === 0);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [project.id]);
+
+  // Duplicate IDs & dangling/missing predecessor references for Table diagnostics
+  const { duplicateIds, missingPredRefs } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const idSet = new Set<string>();
+    activities.forEach(a => {
+      if (a.id) {
+        counts.set(a.id, (counts.get(a.id) || 0) + 1);
+        idSet.add(a.id);
+      }
+    });
+    const dupes = Array.from(counts.entries())
+      .filter(([, count]) => count > 1)
+      .map(([id]) => id);
+    const missing: Array<{ activityId: string; missingPredId: string }> = [];
+    activities.forEach(a => {
+      getPredecessorLinks(a).forEach(link => {
+        if (!idSet.has(link.id)) {
+          missing.push({ activityId: a.id, missingPredId: link.id });
+        }
+      });
+    });
+    return { duplicateIds: dupes, missingPredRefs: missing };
+  }, [activities]);
 
   // Close delete modal on Escape key
   useEffect(() => {
@@ -226,6 +390,27 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
     }
   };
 
+  const handleRenameActivityId = (idx: number, rawNewId: string): boolean => {
+    const oldId = rawActivities[idx]?.id;
+    const trimmedNewId = rawNewId.trim();
+    if (!trimmedNewId) {
+      setImportStatus({ type: 'error', message: 'Activity ID cannot be empty.' });
+      return false;
+    }
+    if (trimmedNewId === oldId) return true;
+    const conflict = rawActivities.some((a, i) => i !== idx && (a.id || '').trim() === trimmedNewId);
+    if (conflict) {
+      setImportStatus({
+        type: 'error',
+        message: `Activity ID "${trimmedNewId}" already exists.`,
+        details: 'Choose a unique identifier so predecessor links remain unambiguous.'
+      });
+      return false;
+    }
+    handleFieldChange(idx, 'id', trimmedNewId);
+    return true;
+  };
+
   const handleFieldChange = (idx: number, field: keyof WorkProgramActivity, value: any) => {
     const oldId = rawActivities[idx]?.id;
     const newTrimmedId = field === 'id' ? String(value).trim() : oldId;
@@ -252,7 +437,7 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
 
       const item: WorkProgramActivity = { ...a };
       if (field === 'id') {
-        item.id = String(value);
+        item.id = newTrimmedId || String(value);
       } else if (field === 'start') {
         // Treat edited start date as Start-No-Earlier-Than constraint; CPM enforces link order & updates finish
         item.start = value;
@@ -418,12 +603,7 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
 
   const handleSelectActivityFromChart = (activityId: string) => {
     setWorkspaceTab('table');
-    setHighlightedActivityId(activityId);
-    setTimeout(() => {
-      const row = rowRefs.current[activityId];
-      if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 60);
-    setTimeout(() => setHighlightedActivityId(null), 2200);
+    scheduleRowFocus(activityId, 2200);
   };
 
   const handleAddNewActivity = () => {
@@ -438,11 +618,7 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
     };
     recalculateAndCommit([...activities, newAct]);
     setWorkspaceTab('table');
-    setHighlightedActivityId(newId);
-    setTimeout(() => {
-      rowRefs.current[newId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 80);
-    setTimeout(() => setHighlightedActivityId(null), 2000);
+    scheduleRowFocus(newId, 2000);
   };
 
   const handleDeleteActivity = (idx: number) => {
@@ -687,7 +863,7 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
   };
 
   return (
-    <div className="space-y-5">
+    <div className="work-program-scroll-scope space-y-5">
       {/* SINGLE UNIFIED PAGE HEADER */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
@@ -1114,16 +1290,35 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                 </div>
               </div>
 
-              {cycleIds.length > 0 && (
+              {(cycleIds.length > 0 || duplicateIds.length > 0 || missingPredRefs.length > 0) && (
                 <div
                   role="alert"
                   className="px-3.5 py-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                  <span>
-                    Circular dependency detected involving{' '}
-                    <strong className="font-mono">{cycleIds.join(', ')}</strong>. Remove the loop in the Predecessors column to restore exact CPM logic.
-                  </span>
+                  <div className="space-y-0.5">
+                    {cycleIds.length > 0 && (
+                      <div>
+                        Circular dependency detected involving{' '}
+                        <strong className="font-mono">{cycleIds.join(', ')}</strong>. Remove the loop in Predecessors to restore exact CPM logic.
+                      </div>
+                    )}
+                    {duplicateIds.length > 0 && (
+                      <div>
+                        Duplicate Activity IDs:{' '}
+                        <strong className="font-mono">{duplicateIds.join(', ')}</strong>. Ensure each activity has a unique ID.
+                      </div>
+                    )}
+                    {missingPredRefs.length > 0 && (
+                      <div>
+                        Missing predecessor links:{' '}
+                        <strong className="font-mono">
+                          {missingPredRefs.map(m => `${m.activityId}←${m.missingPredId}`).join(', ')}
+                        </strong>
+                        . Expand the row to remove or fix broken predecessor IDs.
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1153,19 +1348,48 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {activities.length === 0 ? (
                         <tr>
-                          <td colSpan={13} className="py-14 text-center text-slate-500 dark:text-slate-400">
+                          <td colSpan={13} className="py-12 px-4 text-center text-slate-500 dark:text-slate-400">
                             <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                               No activities in this work program
                             </p>
                             <p className="text-xs mt-1">
-                              Click <strong>Add Activity</strong> or import an MS Project / CSV file above to get started.
+                              Add your first site activity, load a sample CPM schedule, or import an MS Project / CSV file above.
                             </p>
+                            <div className="mt-4 flex items-center justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={handleAddNewActivity}
+                                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                                Add First Activity
+                              </button>
+                              <button
+                                type="button"
+                                onClick={preloadSample}
+                                className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer"
+                              >
+                                Load Sample
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ) : filteredActivityEntries.length === 0 ? (
                         <tr>
-                          <td colSpan={13} className="py-12 text-center text-slate-500 dark:text-slate-400">
-                            No activities match your current filter.
+                          <td colSpan={13} className="py-12 px-4 text-center text-slate-500 dark:text-slate-400">
+                            <p>No activities match your current filter.</p>
+                            {(searchQuery || filterCriticalOnly) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setFilterCriticalOnly(false);
+                                }}
+                                className="mt-2.5 px-3 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer"
+                              >
+                                Clear Filter
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -1191,11 +1415,10 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                                 }`}
                               >
                                 <td className="py-2 px-2 text-center">
-                                  <input
-                                    type="text"
+                                  <BufferedTextInput
                                     value={item.id}
-                                    aria-label={`Activity ID for row ${idx + 1}`}
-                                    onChange={(e) => handleFieldChange(idx, 'id', e.target.value)}
+                                    ariaLabel={`Activity ID for row ${idx + 1}`}
+                                    onCommit={(nextId) => handleRenameActivityId(idx, nextId)}
                                     className={`w-12 text-center font-mono font-bold text-xs rounded-md py-1 border outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                                       isCritical
                                         ? 'bg-rose-600 text-white border-rose-600'
@@ -1232,22 +1455,20 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                                   </div>
                                 </td>
                                 <td className="py-2 px-2 text-right">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={item.duration}
-                                    aria-label={`Duration in days for ${item.id}`}
-                                    onChange={(e) => handleFieldChange(idx, 'duration', e.target.value)}
+                                  <BufferedNumberInput
+                                    value={item.duration ?? 0}
+                                    min={0}
+                                    ariaLabel={`Duration in days for ${item.id}`}
+                                    onCommit={(nextVal) => handleFieldChange(idx, 'duration', nextVal)}
                                     className="w-16 text-right font-mono tabular-nums font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                                   />
                                 </td>
                                 <td className="py-2 px-2 text-center">
-                                  <input
-                                    type="text"
+                                  <BufferedTextInput
                                     placeholder="None"
-                                    value={item.predecessors}
-                                    aria-label={`Predecessors for ${item.id}`}
-                                    onChange={(e) => handleFieldChange(idx, 'predecessors', e.target.value)}
+                                    value={item.predecessors || ''}
+                                    ariaLabel={`Predecessors for ${item.id}`}
+                                    onCommit={(nextVal) => handleFieldChange(idx, 'predecessors', nextVal)}
                                     className="w-24 text-center font-mono text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                                   />
                                 </td>
@@ -1265,12 +1486,11 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                                   </select>
                                 </td>
                                 <td className="py-2 px-2 text-right">
-                                  <input
-                                    type="number"
-                                    min="0"
+                                  <BufferedNumberInput
                                     value={item.lag !== undefined ? item.lag : 0}
-                                    aria-label={`Lag days for ${item.id}`}
-                                    onChange={(e) => handleFieldChange(idx, 'lag', e.target.value)}
+                                    min={0}
+                                    ariaLabel={`Lag days for ${item.id}`}
+                                    onCommit={(nextVal) => handleFieldChange(idx, 'lag', nextVal)}
                                     className="w-14 text-right font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                                   />
                                 </td>
@@ -1342,7 +1562,29 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                               {isExpanded && getPredecessorLinks(item).map(linkDetail => {
                                 const pid = linkDetail.id;
                                 const pa = activities.find(x => x.id === pid);
-                                if (!pa) return null;
+                                if (!pa) {
+                                  return (
+                                    <tr
+                                      key={`pred-${item.id}-${pid}`}
+                                      className="bg-amber-50/80 dark:bg-amber-950/30 text-[11px]"
+                                    >
+                                      <td className="py-1.5 px-2 text-center text-amber-600 dark:text-amber-400 font-mono">!</td>
+                                      <td className="py-1.5 px-3 text-amber-900 dark:text-amber-200" colSpan={11}>
+                                        Missing predecessor ID <strong className="font-mono">{pid}</strong> — activity not found in schedule. Remove to restore clean logic.
+                                      </td>
+                                      <td className="py-1.5 px-2 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemovePredecessor(idx, pid)}
+                                          aria-label={`Remove missing predecessor link ${pid} from ${item.id}`}
+                                          className="p-1 rounded text-amber-700 dark:text-amber-300 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                }
 
                                 let relEst = 0;
                                 if (linkDetail.depType === 'FS') relEst = (pa.eft || 0) + linkDetail.lag;
@@ -1381,12 +1623,11 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
                                       </select>
                                     </td>
                                     <td className="py-1.5 px-2 text-right">
-                                      <input
-                                        type="number"
-                                        min="0"
+                                      <BufferedNumberInput
                                         value={linkDetail.lag}
-                                        aria-label={`Lag from ${pid} to ${item.id}`}
-                                        onChange={(e) => handlePredDetailChange(idx, pid, 'lag', e.target.value)}
+                                        min={0}
+                                        ariaLabel={`Lag from ${pid} to ${item.id}`}
+                                        onCommit={(nextVal) => handlePredDetailChange(idx, pid, 'lag', nextVal)}
                                         className="w-14 text-right font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1 py-0.5 text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                                       />
                                     </td>
