@@ -1538,9 +1538,15 @@ export interface ContractStaffRateCondition1 {
   baseRateEtb?: number;
 }
 
+export interface ContractSubTableDef {
+  id: string;
+  title: string;
+}
+
 export interface ContractReimbursableCondition1 {
   id: string;
   no?: string;
+  category?: string;
   item: string;
   description?: string;
   unit?: string;
@@ -1581,8 +1587,10 @@ export interface ContractCondition1Data {
   validatedAt?: string;
   validatedBy?: string;
   feesTimeBased?: number;
+  reimbursableEnabled?: boolean;
   reimbursableTotal?: number;
   reimbursableList?: ContractReimbursableCondition1[];
+  reimbursableListBackup?: ContractReimbursableCondition1[];
   reimbursables?: {
     perDiem: number;
     communication: number;
@@ -1590,6 +1598,8 @@ export interface ContractCondition1Data {
     customItems?: ContractReimbursableCondition1[];
   };
   staffFees?: ContractStaffRateCondition1[];
+  staffSubTables?: ContractSubTableDef[];
+  reimbursableSubTables?: ContractSubTableDef[];
   dlpStaffFees?: ContractStaffRateCondition1[];
   summary?: {
     fees: number;

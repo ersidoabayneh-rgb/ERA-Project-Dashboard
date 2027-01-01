@@ -19,6 +19,8 @@ import {
   Receipt,
   ArrowLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Info,
   ArrowRightLeft,
   History,
@@ -39,9 +41,10 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { drawEraLogo } from '../lib/pdfReportEngine';
-import { Project, SupervisionConsultantInfo, ConsultantInvoice, ConsultantPersonnel, ContractReimbursableCondition1 } from '../types';
+import { Project, SupervisionConsultantInfo, ConsultantInvoice, ConsultantPersonnel, ContractReimbursableCondition1, ContractSubTableDef } from '../types';
 import { DEFAULT_CONDITION_1_STAFF } from '../data/defaultContractAmount';
 import { numberToWords } from '../lib/numberToWords';
+import { getProjectDlpInfo } from '../lib/dlpUtils';
 
 export interface EditableStaffRow {
   id: string;
@@ -84,6 +87,7 @@ export interface EditableStaffRow {
 export interface EditableReimbursableRow {
   id: string;
   no?: string;
+  category?: string;
   description: string;
   basis?: string;
   unit: string;
@@ -219,7 +223,9 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   exchangeRate = 125.0
 }) => {
   // Navigation tabs for the tables
-  const [activeTableTab, setActiveTableTab] = useState<'all' | 'attendance' | 'reimbursables' | 'dlp' | 'summary'>('all');
+  const [activeTableTab, setActiveTableTab] = useState<'all' | 'attendance' | 'fees' | 'reimbursables' | 'dlp' | 'summary'>('all');
+  const [showContractDetails, setShowContractDetails] = useState<boolean>(false);
+  const [showReductionPanel, setShowReductionPanel] = useState<boolean>(false);
 
   // Staff Directory Filter (All Assigned, Active Only, Replaced History)
   const [personnelFilter, setPersonnelFilter] = useState<'all' | 'active_only' | 'replaced_only'>('all');
@@ -266,14 +272,46 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   const [isPaymentSaved, setIsPaymentSaved] = useState<boolean>(false);
   const [savedPaymentAmount, setSavedPaymentAmount] = useState<number | null>(null);
   const [allowAdminUnlock, setAllowAdminUnlock] = useState<boolean>(false);
+  const [confirmUnlockPayment, setConfirmUnlockPayment] = useState<boolean>(false);
 
-  // Editable lists
+  // Table B (Reimbursable Direct Expenses Schedule) enabled flag linked from Contract Data Entry & Remuneration
+  const isReimbursableEnabled = consultant.contractAmountSchedule?.condition1?.reimbursableEnabled !== false;
+
+  // DLP table activates ONLY when the project lifecycle is in Defect Liability Period (Completed / Completed and Closed with DLP days > 0)
+  const projectDlpInfo = useMemo(() => getProjectDlpInfo(project), [project]);
+  const isProjectInDlp = projectDlpInfo.isCountingDown && projectDlpInfo.hasDlp;
+
+  useEffect(() => {
+    if (!isReimbursableEnabled && activeTableTab === 'reimbursables') {
+      setActiveTableTab('all');
+    }
+    if (!isProjectInDlp && activeTableTab === 'dlp') {
+      setActiveTableTab('all');
+    }
+  }, [isReimbursableEnabled, isProjectInDlp, activeTableTab]);
+
+  // Dynamic step/table numbering so tabs and summary rows never leave gaps
+  const reimbTableNo = 3;
+  const dlpTableNo = isReimbursableEnabled ? 4 : 3;
+  const summaryTableNo = 2 + (isReimbursableEnabled ? 1 : 0) + (isProjectInDlp ? 1 : 0) + 1;
+  const summaryItemCount = 1 + (isReimbursableEnabled ? 1 : 0) + (isProjectInDlp ? 1 : 0);
+  const subtotalFormulaLabel = Array.from({ length: summaryItemCount }, (_, i) => String(i + 1)).join(' + ');
+  const dlpSummaryItemNo = isReimbursableEnabled ? '3' : '2';
+  const contingencySummaryItemNo = String(summaryItemCount + 1);
+  const vatSummaryItemNo = String(summaryItemCount + 2);
+  const grossPdfItemNo = String(summaryItemCount + 3);
+
+  // Editable lists (row structure & contract rates/quantities are strictly linked from Contract Data Entry & Remuneration)
   const [staffRows, setStaffRows] = useState<EditableStaffRow[]>([]);
   const [reimbursableRows, setReimbursableRows] = useState<EditableReimbursableRow[]>(() => {
+    if (consultant.contractAmountSchedule?.condition1?.reimbursableEnabled === false) {
+      return [];
+    }
     const list = consultant.contractAmountSchedule?.condition1?.reimbursableList;
     const hasOldPlaceholder = list && list.length === 3 && list[0].item === 'Per diem';
-    const sourceList: ContractReimbursableCondition1[] = (list && list.length > 0 && !hasOldPlaceholder)
-      ? list
+    const hasExplicitSchedule = consultant.contractAmountSchedule?.condition1?.reimbursableList !== undefined;
+    const sourceList: ContractReimbursableCondition1[] = hasExplicitSchedule && !hasOldPlaceholder
+      ? (list || [])
       : OFFICIAL_DKS_REIMBURSABLE_DEFAULT.map(d => ({
           id: d.id,
           no: d.no,
@@ -296,6 +334,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       return {
         id: item.id || `reimb_${idx + 1}`,
         no: item.no || String(idx + 1),
+        category: item.category,
         description: item.description || item.item || `Item ${idx + 1}`,
         basis: item.basis || '',
         unit: item.unit || 'Month',
@@ -311,7 +350,33 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       };
     });
   });
-  const [defectRows, setDefectRows] = useState<EditableDefectLiabilityRow[]>(OFFICIAL_DKS_DEFECT_LIABILITY_DEFAULT);
+  const [defectRows, setDefectRows] = useState<EditableDefectLiabilityRow[]>(() => {
+    const c1Dlp = consultant.contractAmountSchedule?.condition1?.dlpStaffFees;
+    if (c1Dlp !== undefined) {
+      return c1Dlp
+        .filter(s => s.category !== 'Head Office' && !s.position?.toLowerCase().includes('project coordinator'))
+        .map((s, idx) => {
+          const dlpMm = Number(s.mmDlp) || 0;
+          const rate = Number(s.rateEtb) || 0;
+          const rateUsd = Number(s.rateUsd) || 0;
+          const nameSuffix = s.name && s.name !== 'To be nominated' && s.name !== 'TBN' ? ` (${s.name})` : '';
+          return {
+            id: s.id || `dl_${idx + 1}`,
+            position: `${s.position}${nameSuffix}`,
+            unit: s.unit || 'Month',
+            category: s.category,
+            rate,
+            rateUsd,
+            contractQty: dlpMm,
+            contractAmount: dlpMm * rate,
+            contractAmountUsd: dlpMm * rateUsd,
+            thisInvoiceQty: 0,
+            thisInvoiceAmount: 0
+          };
+        });
+    }
+    return OFFICIAL_DKS_DEFECT_LIABILITY_DEFAULT;
+  });
 
   // Directorate Admin 10% Contract Reduction Mode
   const [directorateReductionMode, setDirectorateReductionMode] = useState<boolean>(false);
@@ -347,7 +412,11 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   const [contingencyThisInvoiceClaimUsd, setContingencyThisInvoiceClaimUsd] = useState<number>(0);
   const [contingencyToDateEtb, setContingencyToDateEtb] = useState<number>(0);
   const [contingencyToDateUsd, setContingencyToDateUsd] = useState<number>(0);
-  const [vatRatePct, setVatRatePct] = useState<number>(15.0);
+  const [vatRatePct, setVatRatePct] = useState<number>(
+    consultant.contractAmountSchedule?.condition1?.vatPct !== undefined
+      ? Number(consultant.contractAmountSchedule.condition1.vatPct)
+      : 15.0
+  );
   const [advanceDeductionEtb, setAdvanceDeductionEtb] = useState<number>(0);
   const [advanceDeductionUsd, setAdvanceDeductionUsd] = useState<number>(0);
   const [taxDeductionEtb, setTaxDeductionEtb] = useState<number>(0);
@@ -506,7 +575,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       });
     });
 
-    const c1ScheduleStaff = (consultant.contractAmountSchedule?.condition1?.staffFees && consultant.contractAmountSchedule.condition1.staffFees.length > 0)
+    const c1ScheduleStaff = consultant.contractAmountSchedule?.condition1?.staffFees !== undefined
       ? consultant.contractAmountSchedule.condition1.staffFees
       : DEFAULT_CONDITION_1_STAFF;
 
@@ -541,11 +610,11 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         ? matchedPersonnel.name
         : (s.name || 'To be nominated');
 
-      const standardRate = s.rateEtb || matchedPersonnel?.monthlyBillingRate || getStandardRateForPosition(s.position, s.category, staffName);
-      const standardRateUsd = s.rateUsd || 0;
+      const standardRate = s.rateEtb !== undefined ? Number(s.rateEtb) : (matchedPersonnel?.monthlyBillingRate || getStandardRateForPosition(s.position, s.category, staffName));
+      const standardRateUsd = Number(s.rateUsd) || 0;
       const standardDaily = matchedPersonnel?.dailyReimbursableRate || getStandardDailyReimbRate(s.position);
 
-      const mmConstr = Number(s.mmConstr) || Number(s.totalMm) || 0;
+      const mmConstr = s.mmConstr !== undefined ? Number(s.mmConstr) : (Number(s.totalMm) || 0);
       const allocatedMM = mmConstr;
 
       let days = 0;
@@ -558,9 +627,10 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       const isReplaced = matchedPersonnel?.status === 'Replaced';
       const precQty = cumulative.qty;
       const precAmt = cumulative.amount;
-      const rate = matchedSaved?.rate !== undefined ? matchedSaved.rate : standardRate;
-      const rateUsd = matchedSaved?.rateUsd !== undefined ? matchedSaved.rateUsd : standardRateUsd;
-      const contractAmount = (s.totalEtb !== undefined && s.totalEtb > 0) ? s.totalEtb : (allocatedMM * rate);
+      // Contract rates & quantities are strictly aligned with Contract Data Entry & Remuneration Table 2
+      const rate = standardRate;
+      const rateUsd = standardRateUsd;
+      const contractAmount = Number((allocatedMM * rate).toFixed(2));
 
       return {
         id: s.id || `c1_staff_${idx + 1}`,
@@ -568,14 +638,14 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         personnelId: matchedPersonnel?.id || s.id,
         position: s.position,
         name: staffName,
-        category: s.category || 'Key Professional',
+        category: s.category || '',
         status: matchedPersonnel?.status || 'Active',
         unit: s.unit || 'Month',
         rate,
         rateUsd,
         contractQty: allocatedMM,
         contractAmount,
-        mmConstr: s.mmConstr,
+        mmConstr: mmConstr,
         mmDlp: s.mmDlp,
         totalMm: s.totalMm,
         daysWorked: days,
@@ -595,45 +665,46 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
     setStaffRows(rows);
 
-    // Also update reimbursable rows with cumulative preceding values from previous invoices
-    // and synchronize contract reimbursable items from Table 1.2
-    const c1ReimbList = consultant.contractAmountSchedule?.condition1?.reimbursableList || [];
+    // Synchronize reimbursable rows strictly from Contract Amount Table B
+    const c1 = consultant.contractAmountSchedule?.condition1;
+    const isReimbEnabled = c1?.reimbursableEnabled !== false;
+    const c1ReimbList = isReimbEnabled ? (c1?.reimbursableList || []) : [];
     setReimbursableRows(prev => {
-      if (c1ReimbList.length > 0) {
+      if (!isReimbEnabled) return [];
+      if (c1?.reimbursableList !== undefined) {
         return c1ReimbList.map((c, idx) => {
           const matchedPrev = prev.find(r => 
             r.id === c.id || 
             (r.no && c.no && r.no.trim() === c.no.trim()) ||
             (r.description && c.item && r.description.toLowerCase().trim() === c.item.toLowerCase().trim()) ||
-            (r.description && c.description && r.description.toLowerCase().trim() === c.description.toLowerCase().trim()) ||
-            (c.item && r.description && c.item.toLowerCase().includes(r.description.toLowerCase())) ||
-            (r.description && c.item && r.description.toLowerCase().includes(c.item.toLowerCase()))
+            (r.description && c.description && r.description.toLowerCase().trim() === c.description.toLowerCase().trim())
           );
           const cum = cumulativeReimbInputs[c.id || ''] || cumulativeReimbInputs[c.item] || (matchedPrev ? cumulativeReimbInputs[matchedPrev.id] : { qty: 0, amount: 0 }) || { qty: 0, amount: 0 };
           const matchedInv = activeInvoice?.reimbursableRecords?.find((s: any) => 
             s.id === c.id || s.description === c.item || (matchedPrev && s.id === matchedPrev.id)
           );
 
-          const contractQty = c.contractQty !== undefined ? c.contractQty : (matchedPrev?.contractQty ?? 1);
-          const contractAmount = c.amountEtb !== undefined ? c.amountEtb : (c.contractAmount !== undefined ? c.contractAmount : (matchedPrev?.contractAmount ?? 0));
-          const rate = c.rate !== undefined ? c.rate : (matchedPrev?.rate ?? (contractQty > 0 ? Number((contractAmount / contractQty).toFixed(2)) : contractAmount));
-          const unit = c.unit || matchedPrev?.unit || 'Month';
-          const rateUsd = c.rateUsd !== undefined ? c.rateUsd : (c.amountUsd && contractQty > 0 ? Number((c.amountUsd / contractQty).toFixed(2)) : (matchedPrev?.rateUsd || 0));
-          const contractAmountUsd = c.amountUsd !== undefined ? c.amountUsd : (matchedPrev?.contractAmountUsd ?? 0);
+          const contractQty = c.contractQty !== undefined ? Number(c.contractQty) : 1;
+          const contractAmount = c.amountEtb !== undefined ? Number(c.amountEtb) : (c.contractAmount !== undefined ? Number(c.contractAmount) : 0);
+          const rate = c.rate !== undefined ? Number(c.rate) : (contractQty > 0 ? Number((contractAmount / contractQty).toFixed(2)) : contractAmount);
+          const unit = c.unit || 'Month';
+          const rateUsd = c.rateUsd !== undefined ? Number(c.rateUsd) : (c.amountUsd && contractQty > 0 ? Number((c.amountUsd / contractQty).toFixed(2)) : 0);
+          const contractAmountUsd = c.amountUsd !== undefined ? Number(c.amountUsd) : Number((rateUsd * contractQty).toFixed(2));
 
           return {
             id: c.id || matchedPrev?.id || `reimb_${idx + 1}`,
             no: c.no || String(idx + 1),
-            description: c.item || c.description || matchedPrev?.description || '',
-            basis: c.basis || matchedPrev?.basis || '',
-            unit: unit,
-            rate: rate,
-            rateUsd: rateUsd,
-            contractQty: contractQty,
-            contractAmount: contractAmount,
-            contractAmountUsd: contractAmountUsd,
-            precedingQty: cum.qty,
-            precedingAmount: cum.amount,
+            category: c.category,
+            description: c.item || c.description || '',
+            basis: c.basis || '',
+            unit,
+            rate,
+            rateUsd,
+            contractQty,
+            contractAmount,
+            contractAmountUsd,
+            precedingQty: matchedInv?.precedingQty !== undefined ? matchedInv.precedingQty : cum.qty,
+            precedingAmount: matchedInv?.precedingAmount !== undefined ? matchedInv.precedingAmount : cum.amount,
             thisInvoiceQty: matchedInv?.thisInvoiceQty !== undefined ? matchedInv.thisInvoiceQty : (matchedPrev?.thisInvoiceQty || 0),
             thisInvoiceAmount: matchedInv?.thisInvoiceAmount !== undefined ? matchedInv.thisInvoiceAmount : (matchedPrev?.thisInvoiceAmount || 0),
             thisInvoiceAmountUsd: matchedInv?.thisInvoiceAmountUsd !== undefined ? matchedInv.thisInvoiceAmountUsd : (matchedPrev?.thisInvoiceAmountUsd || 0)
@@ -641,7 +712,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         });
       }
 
-      const updated = prev.map(r => {
+      return prev.map(r => {
         const cum = cumulativeReimbInputs[r.id] || cumulativeReimbInputs[r.description] || { qty: 0, amount: 0 };
         const matched = activeInvoice?.reimbursableRecords?.find((s: any) => s.id === r.id || s.description === r.description);
 
@@ -654,14 +725,11 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           rate: matched?.rate !== undefined ? matched.rate : r.rate
         };
       });
-
-      return updated;
     });
 
-    // Synchronize Defect Liability Period (DLP) rows directly from Contract Amount Schedule Table 3
-    // Filter out Head Office staff from DLP as requested
-    const c1DlpSource = (consultant.contractAmountSchedule?.condition1?.dlpStaffFees && consultant.contractAmountSchedule.condition1.dlpStaffFees.length > 0)
-      ? consultant.contractAmountSchedule.condition1.dlpStaffFees
+    // Synchronize Defect Liability Period (DLP) rows strictly from Contract Amount Schedule Table 3
+    const c1DlpSource = c1?.dlpStaffFees !== undefined
+      ? c1.dlpStaffFees
       : c1ScheduleStaff.filter(s => (Number(s.mmDlp) || 0) > 0);
 
     const c1DlpStaff = c1DlpSource.filter(s => 
@@ -669,32 +737,37 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       !s.position?.toLowerCase().includes('project coordinator')
     );
 
-    if (c1DlpStaff.length > 0) {
-      setDefectRows(prev => {
-        return c1DlpStaff.map((s, idx) => {
-          const matched = activeInvoice?.defectLiabilityRecords?.find((d: any) => d.id === s.id || (d.position && d.position.toLowerCase().trim().startsWith(s.position.toLowerCase().trim())))
-            || prev.find(p => p.id === s.id || (p.position && p.position.toLowerCase().trim().startsWith(s.position.toLowerCase().trim())));
-          
-          const dlpMm = Number(s.mmDlp) || Number(s.totalMm) || 0;
-          const rate = Number(s.rateEtb) || 0;
-          const contractAmount = dlpMm * rate;
-          const nameSuffix = s.name && s.name !== 'To be nominated' && s.name !== 'TBN' ? ` (${s.name})` : '';
-          const posLabel = `${s.position}${nameSuffix}`;
+    setDefectRows(prev => {
+      return c1DlpStaff.map((s, idx) => {
+        const matched = activeInvoice?.defectLiabilityRecords?.find((d: any) => d.id === s.id || (d.position && d.position.toLowerCase().trim().startsWith(s.position.toLowerCase().trim())))
+          || prev.find(p => p.id === s.id || (p.position && p.position.toLowerCase().trim().startsWith(s.position.toLowerCase().trim())));
+        
+        const dlpMm = Number(s.mmDlp) || 0;
+        const rate = Number(s.rateEtb) || 0;
+        const rateUsd = Number(s.rateUsd) || 0;
+        const contractAmount = Number((dlpMm * rate).toFixed(2));
+        const contractAmountUsd = Number((dlpMm * rateUsd).toFixed(2));
+        const nameSuffix = s.name && s.name !== 'To be nominated' && s.name !== 'TBN' ? ` (${s.name})` : '';
+        const posLabel = `${s.position}${nameSuffix}`;
 
-          return {
-            id: s.id || `dl_${idx + 1}`,
-            position: posLabel,
-            unit: 'Month',
-            category: s.category, // Preserve category for logic but we won't use it for grouping in UI
-            rate,
-            contractQty: dlpMm,
-            contractAmount,
-            thisInvoiceQty: matched?.thisInvoiceQty !== undefined ? matched.thisInvoiceQty : 0,
-            thisInvoiceAmount: (matched?.thisInvoiceQty !== undefined ? matched.thisInvoiceQty : 0) * rate
-          };
-        });
+        return {
+          id: s.id || `dl_${idx + 1}`,
+          position: posLabel,
+          unit: s.unit || 'Month',
+          category: s.category,
+          rate,
+          rateUsd,
+          contractQty: dlpMm,
+          contractAmount,
+          contractAmountUsd,
+          precedingQty: matched?.precedingQty ?? 0,
+          precedingAmount: matched?.precedingAmount ?? 0,
+          thisInvoiceQty: matched?.thisInvoiceQty !== undefined ? matched.thisInvoiceQty : 0,
+          thisInvoiceAmount: (matched?.thisInvoiceQty !== undefined ? matched.thisInvoiceQty : 0) * rate,
+          thisInvoiceAmountUsd: (matched?.thisInvoiceQty !== undefined ? matched.thisInvoiceQty : 0) * rateUsd
+        };
       });
-    }
+    });
   };
 
 
@@ -821,45 +894,65 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       setAllowAdminUnlock(false);
     }
 
-    // Always link staff rows from assigned personnel directory
+    // Always link staff, reimbursable, and DLP rows strictly from Contract Data Entry & Remuneration
     syncStaffRowsFromAssignedPersonnel();
-  }, [activeInvoice, consultant.personnel, consultant.firmName, consultant.residentEngineerName, consultant.contractRefNo]);
+  }, [
+    activeInvoice,
+    consultant.personnel,
+    consultant.firmName,
+    consultant.residentEngineerName,
+    consultant.contractRefNo,
+    consultant.contractAmountSchedule?.condition1?.staffFees,
+    consultant.contractAmountSchedule?.condition1?.dlpStaffFees,
+    consultant.contractAmountSchedule?.condition1?.reimbursableEnabled,
+    consultant.contractAmountSchedule?.condition1?.reimbursableList
+  ]);
+
+  useEffect(() => {
+    if (activeInvoice?.vatRate === undefined && consultant.contractAmountSchedule?.condition1?.vatPct !== undefined) {
+      setVatRatePct(Number(consultant.contractAmountSchedule.condition1.vatPct));
+    }
+  }, [activeInvoice?.vatRate, consultant.contractAmountSchedule?.condition1?.vatPct]);
 
   useEffect(() => {
     setTotalDaysInMonth(new Date(billingYear, new Date(`${billingMonth} 1, ${billingYear}`).getMonth() + 1, 0).getDate());
   }, [billingMonth, billingYear]);
 
-  // Real-time synchronization: when Table B rows or rates change in Contract Amount, update Sub Total 2 immediately
+  // Real-time synchronization: when Table B rows, rates, or removed state change in Contract Amount, update Sub Total 2 immediately
   useEffect(() => {
-    const c1ReimbList = consultant.contractAmountSchedule?.condition1?.reimbursableList;
-    if (c1ReimbList && c1ReimbList.length > 0) {
+    const c1 = consultant.contractAmountSchedule?.condition1;
+    if (c1?.reimbursableEnabled === false) {
+      setReimbursableRows([]);
+      return;
+    }
+    const c1ReimbList = c1?.reimbursableList;
+    if (c1ReimbList !== undefined) {
       setReimbursableRows(prev => {
         return c1ReimbList.map((c, idx) => {
           const matchedPrev = prev.find(r => 
             r.id === c.id || 
             (r.no && c.no && r.no.trim() === c.no.trim()) ||
             (r.description && c.item && r.description.toLowerCase().trim() === c.item.toLowerCase().trim()) ||
-            (r.description && c.description && r.description.toLowerCase().trim() === c.description.toLowerCase().trim()) ||
-            (c.item && r.description && c.item.toLowerCase().includes(r.description.toLowerCase())) ||
-            (r.description && c.item && r.description.toLowerCase().includes(c.item.toLowerCase()))
+            (r.description && c.description && r.description.toLowerCase().trim() === c.description.toLowerCase().trim())
           );
 
-          const contractQty = c.contractQty !== undefined ? c.contractQty : (matchedPrev?.contractQty ?? 1);
-          const contractAmount = c.amountEtb !== undefined ? c.amountEtb : (c.contractAmount !== undefined ? c.contractAmount : (matchedPrev?.contractAmount ?? 0));
-          const rate = c.rate !== undefined ? c.rate : (contractQty > 0 ? Number((contractAmount / contractQty).toFixed(2)) : (matchedPrev?.rate ?? 0));
-          const rateUsd = c.rateUsd !== undefined ? c.rateUsd : (c.amountUsd && contractQty > 0 ? Number((c.amountUsd / contractQty).toFixed(2)) : (matchedPrev?.rateUsd || 0));
+          const contractQty = c.contractQty !== undefined ? Number(c.contractQty) : 1;
+          const contractAmount = c.amountEtb !== undefined ? Number(c.amountEtb) : (c.contractAmount !== undefined ? Number(c.contractAmount) : 0);
+          const rate = c.rate !== undefined ? Number(c.rate) : (contractQty > 0 ? Number((contractAmount / contractQty).toFixed(2)) : 0);
+          const rateUsd = c.rateUsd !== undefined ? Number(c.rateUsd) : (c.amountUsd && contractQty > 0 ? Number((c.amountUsd / contractQty).toFixed(2)) : 0);
+          const contractAmountUsd = c.amountUsd !== undefined ? Number(c.amountUsd) : Number((rateUsd * contractQty).toFixed(2));
 
           return {
             id: c.id || matchedPrev?.id || `reimb_${idx + 1}`,
             no: c.no || String(idx + 1),
-            description: c.item || c.description || matchedPrev?.description || '',
-            basis: c.basis || matchedPrev?.basis || '',
-            unit: c.unit || matchedPrev?.unit || 'Month',
+            description: c.item || c.description || '',
+            basis: c.basis || '',
+            unit: c.unit || 'Month',
             rate,
             rateUsd,
             contractQty,
             contractAmount,
-            contractAmountUsd: c.amountUsd || matchedPrev?.contractAmountUsd || 0,
+            contractAmountUsd,
             precedingQty: matchedPrev?.precedingQty ?? 0,
             precedingAmount: matchedPrev?.precedingAmount ?? 0,
             thisInvoiceQty: matchedPrev?.thisInvoiceQty ?? 0,
@@ -869,7 +962,10 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         });
       });
     }
-  }, [consultant.contractAmountSchedule?.condition1?.reimbursableList]);
+  }, [
+    consultant.contractAmountSchedule?.condition1?.reimbursableEnabled,
+    consultant.contractAmountSchedule?.condition1?.reimbursableList
+  ]);
 
 
   // Format currency helper
@@ -1015,17 +1111,29 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   const subTotal1ToDate = feeRowsComputed.reduce((sum, r) => sum + (r.toDateAmount || 0), 0);
   const subTotal1Remaining = feeRowsComputed.reduce((sum, r) => sum + (r.remainingAmount || 0), 0);
 
-  // Category grouped rows matching Contract Amount Table 2 categories & sub-totals
+  // Category grouped rows matching Contract Amount Table 2 custom sub-tables & sub-totals
   const groupedFeeRows = useMemo(() => {
     const list = displayFeeRowsComputed;
-    const defaultCats = ['Key Professional', 'Intermediate', 'Support', 'Head Office'];
-    const set = new Set<string>(defaultCats);
+    const defaultDefs: ContractSubTableDef[] = [
+      { id: 'Key Professional', title: '1. Key Professional Staff (Supervision & Management)' },
+      { id: 'Intermediate', title: '2. Intermediate Technical Staff' },
+      { id: 'Support', title: '3. Field & Laboratory Support Personnel' },
+      { id: 'Head Office', title: '4. Head Office Support' }
+    ];
+    const configuredDefs = consultant.contractAmountSchedule?.condition1?.staffSubTables;
+    const baseDefs: ContractSubTableDef[] = configuredDefs !== undefined
+      ? configuredDefs.map(st => ({ id: st.id, title: st.title }))
+      : defaultDefs.map(st => ({ ...st }));
+    const knownIds = new Set(baseDefs.map(d => d.id));
     list.forEach(r => {
-      if (r.category) set.add(r.category);
+      if (r.category && !knownIds.has(r.category)) {
+        knownIds.add(r.category);
+        baseDefs.push({ id: r.category, title: r.category });
+      }
     });
 
-    const cats = Array.from(set);
-    return cats.map(cat => {
+    return baseDefs.map((sub) => {
+      const cat = sub.id;
       const rows = list.filter(r => {
         if (r.category === cat) return true;
         if (!r.category) {
@@ -1058,15 +1166,9 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       const remainingAmount = rows.reduce((s, r) => s + (r.remainingAmount || 0), 0);
       const remainingAmountUsd = rows.reduce((s, r) => s + (r.remainingAmountUsd || 0), 0);
 
-      let label = cat;
-      if (cat === 'Key Professional') label = '1. Key Professional Staff (Supervision & Management)';
-      else if (cat === 'Intermediate') label = '2. Intermediate Technical Staff';
-      else if (cat === 'Support') label = '3. Field & Laboratory Support Personnel';
-      else if (cat === 'Head Office') label = '4. Head Office Support';
-
       return {
         categoryKey: cat,
-        label,
+        label: sub.title,
         rows,
         contractQty,
         contractAmount,
@@ -1084,8 +1186,8 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         remainingAmount,
         remainingAmountUsd
       };
-    }).filter(g => g.rows.length > 0 || defaultCats.includes(g.categoryKey));
-  }, [displayFeeRowsComputed]);
+    }).filter(g => g.rows.length > 0 || (configuredDefs !== undefined ? configuredDefs.some(d => d.id === g.categoryKey) : defaultDefs.some(d => d.id === g.categoryKey)));
+  }, [displayFeeRowsComputed, consultant.contractAmountSchedule?.condition1?.staffSubTables]);
 
   // --- Dynamic Computations for Table 3 (Reimbursable) with Directorate 10% Reduction ---
   const reimbursableRowsComputed = reimbursableRows.map(row => {
@@ -1137,11 +1239,50 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     };
   });
 
-  const subTotal2Contract = reimbursableRowsComputed.reduce((sum, r) => sum + (r.contractAmount || 0), 0);
-  const subTotal2Preceding = reimbursableRowsComputed.reduce((sum, r) => sum + (r.precedingAmount || 0), 0);
-  const subTotal2ThisInvoice = reimbursableRowsComputed.reduce((sum, r) => sum + (r.computedThisAmount || 0), 0);
-  const subTotal2ToDate = reimbursableRowsComputed.reduce((sum, r) => sum + (r.toDateAmount || 0), 0);
-  const subTotal2Remaining = reimbursableRowsComputed.reduce((sum, r) => sum + (r.remainingAmount || 0), 0);
+  const subTotal2Contract = isReimbursableEnabled ? reimbursableRowsComputed.reduce((sum, r) => sum + (r.contractAmount || 0), 0) : 0;
+  const subTotal2Preceding = isReimbursableEnabled ? reimbursableRowsComputed.reduce((sum, r) => sum + (r.precedingAmount || 0), 0) : 0;
+  const subTotal2ThisInvoice = isReimbursableEnabled ? reimbursableRowsComputed.reduce((sum, r) => sum + (r.computedThisAmount || 0), 0) : 0;
+  const subTotal2ToDate = isReimbursableEnabled ? reimbursableRowsComputed.reduce((sum, r) => sum + (r.toDateAmount || 0), 0) : 0;
+  const subTotal2Remaining = isReimbursableEnabled ? reimbursableRowsComputed.reduce((sum, r) => sum + (r.remainingAmount || 0), 0) : 0;
+
+  // Sub-table groups matching Contract Amount Table B custom sub-tables & sub-totals
+  const configuredReimbSubTables = consultant.contractAmountSchedule?.condition1?.reimbursableSubTables;
+  const reimbursableSubTableGroups = (() => {
+    const baseDefs: ContractSubTableDef[] = configuredReimbSubTables !== undefined
+      ? configuredReimbSubTables.map(st => ({ id: st.id, title: st.title }))
+      : [{ id: 'Direct Operating Expenses', title: '1. Direct Operating Expenses' }];
+    const knownIds = new Set(baseDefs.map(d => d.id));
+    reimbursableRowsComputed.forEach(r => {
+      if (r.category && !knownIds.has(r.category)) {
+        knownIds.add(r.category);
+        baseDefs.push({ id: r.category, title: r.category });
+      }
+    });
+    const firstId = baseDefs[0]?.id;
+    return baseDefs.map((sub, subIdx) => {
+      const rows = reimbursableRowsComputed.filter(r => {
+        if (r.category === sub.id) return true;
+        if (!r.category && subIdx === 0 && sub.id === firstId) return true;
+        return false;
+      });
+      return {
+        categoryKey: sub.id,
+        label: sub.title,
+        rows,
+        contractAmount: rows.reduce((s, r) => s + (r.contractAmount || 0), 0),
+        contractAmountUsd: rows.reduce((s, r) => s + (r.contractAmountUsd || 0), 0),
+        precedingAmount: rows.reduce((s, r) => s + (r.precedingAmount || 0), 0),
+        precedingAmountUsd: rows.reduce((s, r) => s + (r.precedingAmountUsd || 0), 0),
+        thisInvoiceAmount: rows.reduce((s, r) => s + (r.computedThisAmount || 0), 0),
+        thisInvoiceAmountUsd: rows.reduce((s, r) => s + (r.thisInvoiceAmountUsd || 0), 0),
+        toDateAmount: rows.reduce((s, r) => s + (r.toDateAmount || 0), 0),
+        toDateAmountUsd: rows.reduce((s, r) => s + (r.toDateAmountUsd || 0), 0),
+        remainingAmount: rows.reduce((s, r) => s + Math.max(0, r.contractAmount - r.toDateAmount), 0),
+        remainingAmountUsd: rows.reduce((s, r) => s + (r.remainingAmountUsd || 0), 0),
+      };
+    });
+  })();
+  const showReimbSubTableHeaders = configuredReimbSubTables !== undefined || reimbursableSubTableGroups.length > 1;
 
   // Staff replacement logic: Changing a staff member's name strictly maintains the existing contract rate and historical data records
   const handleConfirmStaffReplacement = () => {
@@ -1339,36 +1480,29 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     }).filter(g => g.rows.length > 0 || defaultCats.includes(g.categoryKey));
   }, [defectRowsComputed]);
 
-  const subTotal3Contract = defectRowsComputed.reduce((sum, r) => sum + (r.contractAmount || 0), 0);
-  const subTotal3Preceding = defectRowsComputed.reduce((sum, r) => sum + (r.precedingAmount || 0), 0);
-  const subTotal3ThisInvoice = defectRowsComputed.reduce((sum, r) => sum + (r.computedThisAmount || 0), 0);
-  const subTotal3ToDate = defectRowsComputed.reduce((sum, r) => sum + (r.toDateAmount || 0), 0);
-  const subTotal3Remaining = defectRowsComputed.reduce((sum, r) => sum + (r.remainingAmount || 0), 0);
+  const subTotal3Contract = isProjectInDlp ? defectRowsComputed.reduce((sum, r) => sum + (r.contractAmount || 0), 0) : 0;
+  const subTotal3Preceding = isProjectInDlp ? defectRowsComputed.reduce((sum, r) => sum + (r.precedingAmount || 0), 0) : 0;
+  const subTotal3ThisInvoice = isProjectInDlp ? defectRowsComputed.reduce((sum, r) => sum + (r.computedThisAmount || 0), 0) : 0;
+  const subTotal3ToDate = isProjectInDlp ? defectRowsComputed.reduce((sum, r) => sum + (r.toDateAmount || 0), 0) : 0;
+  const subTotal3Remaining = isProjectInDlp ? defectRowsComputed.reduce((sum, r) => sum + (r.remainingAmount || 0), 0) : 0;
 
-  // --- Dynamic Grand Invoice Summary (Table 5) Linked with Contract Amount Table 1 ---
-  const c1StaffFees = consultant.contractAmountSchedule?.condition1?.staffFees || DEFAULT_CONDITION_1_STAFF;
+  // --- Dynamic Grand Invoice Summary (Table 5) Strictly Linked with Contract Amount Table 1 ---
+  const c1StaffFees = consultant.contractAmountSchedule?.condition1?.staffFees !== undefined
+    ? consultant.contractAmountSchedule.condition1.staffFees
+    : DEFAULT_CONDITION_1_STAFF;
   const feesConstructionContract = useMemo(() => {
     return c1StaffFees.reduce((sum, r) => sum + ((Number(r.mmConstr) || 0) * (Number(r.rateEtb) || 0)), 0);
   }, [c1StaffFees]);
 
-  const feesDlpContract = useMemo(() => {
-    if (subTotal3Contract > 0) return subTotal3Contract;
-    return c1StaffFees.reduce((sum, r) => sum + ((Number(r.mmDlp) || 0) * (Number(r.rateEtb) || 0)), 0);
-  }, [c1StaffFees, subTotal3Contract]);
-
-  const c1Summary = consultant.contractAmountSchedule?.condition1?.summary;
-  const linkedFeesContract = feesConstructionContract > 0 ? feesConstructionContract : (c1Summary?.fees ?? subTotal1Contract);
-  const linkedReimbContract = subTotal2Contract > 0 ? subTotal2Contract : (consultant.contractAmountSchedule?.condition1?.reimbursableTotal ?? c1Summary?.reimbursableExpenses ?? subTotal2Contract);
+  const linkedFeesContract = feesConstructionContract;
+  const linkedReimbContract = isReimbursableEnabled ? subTotal2Contract : 0;
   const linkedSubTotalDirect = linkedFeesContract + linkedReimbContract + subTotal3Contract;
 
   const totalBaseContract = linkedSubTotalDirect;
-  // Contingency Contract Provision: identical to Contract Amount Schedule (once set on contract amount page don't change it)
+  // Contingency Contract Provision: strictly aligned with Contract Amount Table 1 (% × Direct Subtotal)
   const contingencyContract = useMemo(() => {
-    if (consultant.contractAmountSchedule?.condition1?.summary?.contingency !== undefined && consultant.contractAmountSchedule.condition1.summary.contingency > 0) {
-      return consultant.contractAmountSchedule.condition1.summary.contingency;
-    }
     return Number((totalBaseContract * (contingencyRatePct / 100)).toFixed(2));
-  }, [consultant.contractAmountSchedule?.condition1?.summary?.contingency, totalBaseContract, contingencyRatePct]);
+  }, [totalBaseContract, contingencyRatePct]);
 
   const grandContractWithContingency = totalBaseContract + contingencyContract;
   const vatContract = Number((grandContractWithContingency * (vatRatePct / 100)).toFixed(2));
@@ -1416,14 +1550,12 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   // USD Mode Active: Controlled by usdBillingEnabled toggle state
   const isUsdModeActive = usdBillingEnabled;
 
-  // USD Contract and Invoice Totals for Table 5 and Sub Tables
-  const linkedFeesContractUsd = consultant.contractAmountSchedule?.condition1?.summary?.feesUsd ?? 0;
-  const linkedReimbContractUsd = consultant.contractAmountSchedule?.condition1?.summary?.reimbursableUsd ?? 0;
-
+  // USD Contract and Invoice Totals for Table 5 and Sub Tables (strictly aligned with Contract Amount Tables)
   const subTotal1ContractUsd = useMemo(() => {
-    const computed = feeRowsComputed.reduce((s, r) => s + (r.contractAmountUsd || 0), 0);
-    return computed > 0 ? computed : linkedFeesContractUsd;
-  }, [feeRowsComputed, linkedFeesContractUsd]);
+    return feeRowsComputed.reduce((s, r) => s + (r.contractAmountUsd || 0), 0);
+  }, [feeRowsComputed]);
+
+  const linkedFeesContractUsd = subTotal1ContractUsd;
 
   const subTotal1PrecedingUsd = useMemo(() => {
     return feeRowsComputed.reduce((s, r) => s + (r.precedingAmountUsd || 0), 0);
@@ -1442,45 +1574,56 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
   }, [subTotal1ContractUsd, subTotal1ToDateUsd]);
 
   const subTotal2ContractUsd = useMemo(() => {
-    const computed = reimbursableRowsComputed.reduce((s, r) => s + (r.contractAmountUsd || 0), 0);
-    return computed > 0 ? computed : linkedReimbContractUsd;
-  }, [reimbursableRowsComputed, linkedReimbContractUsd]);
+    if (!isReimbursableEnabled) return 0;
+    return reimbursableRowsComputed.reduce((s, r) => s + (r.contractAmountUsd || 0), 0);
+  }, [isReimbursableEnabled, reimbursableRowsComputed]);
+
+  const linkedReimbContractUsd = subTotal2ContractUsd;
 
   const subTotal2PrecedingUsd = useMemo(() => {
+    if (!isReimbursableEnabled) return 0;
     return reimbursableRowsComputed.reduce((s, r) => s + (r.precedingAmountUsd || 0), 0);
-  }, [reimbursableRowsComputed]);
+  }, [isReimbursableEnabled, reimbursableRowsComputed]);
 
   const subTotal2ThisInvoiceUsd = useMemo(() => {
+    if (!isReimbursableEnabled) return 0;
     return reimbursableRowsComputed.reduce((s, r) => s + (r.thisInvoiceAmountUsd || 0), 0);
-  }, [reimbursableRowsComputed]);
+  }, [isReimbursableEnabled, reimbursableRowsComputed]);
 
   const subTotal2ToDateUsd = useMemo(() => {
+    if (!isReimbursableEnabled) return 0;
     return Number((subTotal2PrecedingUsd + subTotal2ThisInvoiceUsd).toFixed(2));
-  }, [subTotal2PrecedingUsd, subTotal2ThisInvoiceUsd]);
+  }, [isReimbursableEnabled, subTotal2PrecedingUsd, subTotal2ThisInvoiceUsd]);
 
   const subTotal2RemainingUsd = useMemo(() => {
+    if (!isReimbursableEnabled) return 0;
     return Math.max(0, Number((subTotal2ContractUsd - subTotal2ToDateUsd).toFixed(2)));
-  }, [subTotal2ContractUsd, subTotal2ToDateUsd]);
+  }, [isReimbursableEnabled, subTotal2ContractUsd, subTotal2ToDateUsd]);
 
   const subTotal3ContractUsd = useMemo(() => {
+    if (!isProjectInDlp) return 0;
     return defectRowsComputed.reduce((s, r) => s + (r.contractAmountUsd || 0), 0);
-  }, [defectRowsComputed]);
+  }, [isProjectInDlp, defectRowsComputed]);
 
   const subTotal3PrecedingUsd = useMemo(() => {
+    if (!isProjectInDlp) return 0;
     return defectRowsComputed.reduce((s, r) => s + (r.precedingAmountUsd || 0), 0);
-  }, [defectRowsComputed]);
+  }, [isProjectInDlp, defectRowsComputed]);
 
   const subTotal3ThisInvoiceUsd = useMemo(() => {
+    if (!isProjectInDlp) return 0;
     return defectRowsComputed.reduce((s, r) => s + (r.thisInvoiceAmountUsd || 0), 0);
-  }, [defectRowsComputed]);
+  }, [isProjectInDlp, defectRowsComputed]);
 
   const subTotal3ToDateUsd = useMemo(() => {
+    if (!isProjectInDlp) return 0;
     return Number((subTotal3PrecedingUsd + subTotal3ThisInvoiceUsd).toFixed(2));
-  }, [subTotal3PrecedingUsd, subTotal3ThisInvoiceUsd]);
+  }, [isProjectInDlp, subTotal3PrecedingUsd, subTotal3ThisInvoiceUsd]);
 
   const subTotal3RemainingUsd = useMemo(() => {
+    if (!isProjectInDlp) return 0;
     return Math.max(0, Number((subTotal3ContractUsd - subTotal3ToDateUsd).toFixed(2)));
-  }, [subTotal3ContractUsd, subTotal3ToDateUsd]);
+  }, [isProjectInDlp, subTotal3ContractUsd, subTotal3ToDateUsd]);
 
   const totalBaseContractUsd = subTotal1ContractUsd + subTotal2ContractUsd + subTotal3ContractUsd;
   const totalSubtotalPrecedingUsd = subTotal1PrecedingUsd + subTotal2PrecedingUsd + subTotal3PrecedingUsd;
@@ -1525,10 +1668,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     }));
   };
 
-  const handleDeleteStaff = (id: string) => {
-    if (staffRows.length <= 1) return;
-    setStaffRows(prev => prev.filter(item => item.id !== id));
-  };
+  // Row addition & deletion are intentionally disallowed on Fee Invoices; rows are managed in Contract Data Entry & Remuneration.
 
   // At the end of each month calculate the assigned personnel man month input from the invoice total to-date man month
   const handleCalculatePersonnelMMFromInvoice = (showNotification = true): ConsultantPersonnel[] | undefined => {
@@ -1705,33 +1845,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     });
   };
 
-  const handleAddReimbursable = () => {
-    const newId = `reimb_custom_${Date.now()}`;
-    const newRow: EditableReimbursableRow = {
-      id: newId,
-      no: String(reimbursableRows.length + 1),
-      description: 'Additional Direct Field Expense',
-      basis: 'Actual expenditure certified with receipts',
-      unit: 'Month',
-      rate: 15000.00,
-      contractQty: 12,
-      contractAmount: 180000.00,
-      thisInvoiceQty: 0,
-      thisInvoiceAmount: 0,
-      precedingQty: 0,
-      precedingAmount: 0
-    };
-    const next = [...reimbursableRows, newRow];
-    setReimbursableRows(next);
-    syncReimbursablesToContractBaseline(next);
-  };
-
-  const handleDeleteReimbursable = (id: string) => {
-    if (reimbursableRows.length <= 1) return;
-    const next = reimbursableRows.filter(item => item.id !== id);
-    setReimbursableRows(next);
-    syncReimbursablesToContractBaseline(next);
-  };
+  // Adding or deleting reimbursable rows is disallowed on Fee Invoices; manage Table B in Contract Data Entry & Remuneration.
 
   // Defect Liability Staff Allocation Editing (Sub Total 3)
   const handleUpdateDefectRow = (id: string, updates: Partial<EditableDefectLiabilityRow>) => {
@@ -1756,28 +1870,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     }));
   };
 
-  const handleAddDefectRow = () => {
-    const newId = `dl_custom_${Date.now()}`;
-    const newRow: EditableDefectLiabilityRow = {
-      id: newId,
-      position: 'Additional Defect Liability Expert',
-      name: 'To be nominated',
-      unit: 'Month',
-      rate: 18500.00,
-      contractQty: 1.0,
-      contractAmount: 18500.00,
-      thisInvoiceQty: 0,
-      thisInvoiceAmount: 0,
-      precedingQty: 0,
-      precedingAmount: 0
-    };
-    setDefectRows(prev => [...prev, newRow]);
-  };
-
-  const handleDeleteDefectRow = (id: string) => {
-    if (defectRows.length <= 1) return;
-    setDefectRows(prev => prev.filter(item => item.id !== id));
-  };
+  // Adding or deleting DLP rows is disallowed on Fee Invoices; manage Table 3 in Contract Data Entry & Remuneration.
 
   // =========================================================================
   // PROCEED TO NEXT MONTH (ROLL FORWARD)
@@ -1911,6 +2004,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       }),
       reimbursableRecords: reimbursableRows.map(r => ({
         id: r.id,
+        category: r.category,
         description: r.description,
         rate: r.rate,
         thisInvoiceQty: r.thisInvoiceQty,
@@ -2260,6 +2354,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       }),
       reimbursableRecords: reimbursableRows.map(r => ({
         id: r.id,
+        category: r.category,
         description: r.description,
         rate: r.rate,
         thisInvoiceQty: r.thisInvoiceQty,
@@ -2879,6 +2974,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       // =========================================================================
       // PAGE 3: SUB TOTAL 2 — REIMBURSABLE DIRECT OPERATING EXPENSES SCHEDULE
       // =========================================================================
+      if (isReimbursableEnabled) {
       doc.addPage();
       drawPageHeader(3, "Sub Total 2: Reimbursable Direct Operating Expenses Schedule");
       y = margin + 52;
@@ -3151,10 +3247,13 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         t2x += 75 + 36;
         doc.text(fmt(subTotal2ToDate), t2x + 70 - 2, y + (totalsBoxH * 0.65), { align: 'right' });
       }
+      } // end if (isReimbursableEnabled)
 
       // =========================================================================
       // PAGE 4: SUB TOTAL 3 — DEFECT LIABILITY PERIOD STAFF REMUNERATION SCHEDULE
+      // (Included only when the project is in Defect Liability Period)
       // =========================================================================
+      if (isProjectInDlp) {
       doc.addPage();
       drawPageHeader(4, "Sub Total 3: Defect Liability Period Staff Remuneration Schedule");
       y = margin + 52;
@@ -3427,6 +3526,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
         t3x += 75 + 36;
         doc.text(fmt(subTotal3ToDate), t3x + 70 - 2, y + (totalsBoxH * 0.65), { align: 'right' });
       }
+      } // end if (isProjectInDlp)
 
       // =========================================================================
       // PAGE 5: TABLE 3 — SUMMARY OF TOTAL FEES
@@ -3502,7 +3602,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           toDateEtb: fmt(subTotal1ToDate),
           toDateUsd: `$${fmt(subTotal1ToDateUsd)}`
         },
-        {
+        ...(isReimbursableEnabled ? [{
           no: '2',
           desc: 'Reimbursable Expenses (Sub Total 2)',
           contractEtb: fmt(linkedReimbContract),
@@ -3513,9 +3613,9 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           thisMonthUsd: `$${fmt(subTotal2ThisInvoiceUsd)}`,
           toDateEtb: fmt(subTotal2ToDate),
           toDateUsd: `$${fmt(subTotal2ToDateUsd)}`
-        },
-        {
-          no: '3',
+        }] : []),
+        ...(isProjectInDlp ? [{
+          no: dlpSummaryItemNo,
           desc: 'Defect Liability Period Personnel (Sub Total 3)',
           contractEtb: fmt(subTotal3Contract),
           contractUsd: `$${fmt(subTotal3ContractUsd)}`,
@@ -3525,7 +3625,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           thisMonthUsd: `$${fmt(subTotal3ThisInvoiceUsd)}`,
           toDateEtb: fmt(subTotal3ToDate),
           toDateUsd: `$${fmt(subTotal3ToDateUsd)}`
-        },
+        }] : []),
         {
           no: 'TOTAL',
           desc: 'TOTAL INVOICE AMOUNT (AGGREGATED FEES & DIRECT EXPENSES)',
@@ -3676,7 +3776,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           toDateEtb: fmt(subTotal1ToDate), toDateUsd: subTotal1ToDateUsd > 0 ? `$${fmt(subTotal1ToDateUsd)}` : '-',
           remainingEtb: fmt(subTotal1Remaining), remainingUsd: subTotal1RemainingUsd > 0 ? `$${fmt(subTotal1RemainingUsd)}` : '-'
         },
-        {
+        ...(isReimbursableEnabled ? [{
           item: '2',
           desc: 'Sub Total 2 (Reimbursable Operating Direct Costs — Per Diem, Transport, Communication)',
           contractEtb: fmt(linkedReimbContract), contractUsd: linkedReimbContractUsd > 0 ? `$${fmt(linkedReimbContractUsd)}` : '-',
@@ -3684,19 +3784,19 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           precedingEtb: fmt(subTotal2Preceding), precedingUsd: subTotal2PrecedingUsd > 0 ? `$${fmt(subTotal2PrecedingUsd)}` : '-',
           toDateEtb: fmt(subTotal2ToDate), toDateUsd: subTotal2ToDateUsd > 0 ? `$${fmt(subTotal2ToDateUsd)}` : '-',
           remainingEtb: fmt(subTotal2Remaining), remainingUsd: subTotal2RemainingUsd > 0 ? `$${fmt(subTotal2RemainingUsd)}` : '-'
-        },
-        {
-          item: '3',
+        }] : []),
+        ...(isProjectInDlp ? [{
+          item: dlpSummaryItemNo,
           desc: 'Sub Total 3 (Defect Liability Personnel Allocation)',
           contractEtb: fmt(subTotal3Contract), contractUsd: subTotal3ContractUsd > 0 ? `$${fmt(subTotal3ContractUsd)}` : '-',
           thisMonthEtb: fmt(subTotal3ThisInvoice), thisMonthUsd: subTotal3ThisInvoiceUsd > 0 ? `$${fmt(subTotal3ThisInvoiceUsd)}` : '-',
           precedingEtb: subTotal3Preceding > 0 ? fmt(subTotal3Preceding) : '-', precedingUsd: subTotal3PrecedingUsd > 0 ? `$${fmt(subTotal3PrecedingUsd)}` : '-',
           toDateEtb: fmt(subTotal3ToDate), toDateUsd: subTotal3ToDateUsd > 0 ? `$${fmt(subTotal3ToDateUsd)}` : '-',
           remainingEtb: fmt(subTotal3Remaining), remainingUsd: subTotal3RemainingUsd > 0 ? `$${fmt(subTotal3RemainingUsd)}` : '-'
-        },
+        }] : []),
         {
-          item: 'A+B',
-          desc: 'SUBTOTAL DIRECT SERVICES & EXPENSES (1 + 2 + 3)',
+          item: isReimbursableEnabled ? 'A+B' : 'A',
+          desc: `SUBTOTAL DIRECT SERVICES & EXPENSES (${subtotalFormulaLabel})`,
           contractEtb: fmt(totalBaseContract), contractUsd: totalBaseContractUsd > 0 ? `$${fmt(totalBaseContractUsd)}` : '-',
           thisMonthEtb: fmt(totalSubtotalThisInvoice), thisMonthUsd: totalSubtotalThisInvoiceUsd > 0 ? `$${fmt(totalSubtotalThisInvoiceUsd)}` : '-',
           precedingEtb: fmt(totalSubtotalPreceding), precedingUsd: totalSubtotalPrecedingUsd > 0 ? `$${fmt(totalSubtotalPrecedingUsd)}` : '-',
@@ -3705,7 +3805,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           isBold: true
         },
         {
-          item: '4',
+          item: contingencySummaryItemNo,
           desc: `Contingency Provision (${contingencyRatePct}% Contract Ceiling)`,
           contractEtb: fmt(contingencyContract), contractUsd: contingencyContractUsd > 0 ? `$${fmt(contingencyContractUsd)}` : '-',
           thisMonthEtb: fmt(contingencyThisInvoice), thisMonthUsd: contingencyThisInvoiceUsd > 0 ? `$${fmt(contingencyThisInvoiceUsd)}` : '-',
@@ -3714,7 +3814,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           remainingEtb: fmt(Math.max(0, contingencyContract - contingencyToDate)), remainingUsd: contingencyRemainingUsd > 0 ? `$${fmt(contingencyRemainingUsd)}` : '-'
         },
         {
-          item: '5',
+          item: vatSummaryItemNo,
           desc: `Value Added Tax (${vatRatePct}% VAT)`,
           contractEtb: fmt(vatContract), contractUsd: vatContractUsd > 0 ? `$${fmt(vatContractUsd)}` : '-',
           thisMonthEtb: fmt(vatThisInvoice), thisMonthUsd: vatThisInvoiceUsd > 0 ? `$${fmt(vatThisInvoiceUsd)}` : '-',
@@ -3723,7 +3823,7 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           remainingEtb: fmt(Math.max(0, vatContract - vatToDate)), remainingUsd: vatRemainingUsd > 0 ? `$${fmt(vatRemainingUsd)}` : '-'
         },
         {
-          item: '6',
+          item: grossPdfItemNo,
           desc: 'GROSS INVOICE CLAIM AMOUNT',
           contractEtb: fmt(totalContractDue), contractUsd: totalContractDueUsd > 0 ? `$${fmt(totalContractDueUsd)}` : '-',
           thisMonthEtb: fmt(grossPayableBase), thisMonthUsd: grossPayableBaseUsd > 0 ? `$${fmt(grossPayableBaseUsd)}` : '-',
@@ -4028,267 +4128,128 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
     <div className="space-y-5 animate-in fade-in duration-200">
       {/* Historical Previous Month Invoice Lock Notice Banner */}
       {isPreviousInvoiceFrozen && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-700 p-4 rounded-3xl flex flex-col md:flex-row md:items-center justify-between gap-3 text-amber-900 dark:text-amber-200 shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-2xl bg-amber-200 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="font-bold text-sm flex items-center gap-2">
-                <span>Previous Month Invoice Permanently Frozen</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200 font-bold uppercase">Ledger Synchronized</span>
+        <div className="bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-4 py-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 dark:text-amber-200">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <div className="font-semibold">
+                {invoiceNo} ({billingMonth} {billingYear}) is read-only
               </div>
-              <div className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-0.5">
-                Invoice <strong>{invoiceNo}</strong> ({billingMonth} {billingYear}) has been saved, synchronized with the financial ledger, and rolled forward to subsequent billing periods. In accordance with ERA contract administration regulations, no changes or updates are permitted across all previous month invoices.
-              </div>
+              <p className="text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                This previous month invoice has been saved and rolled forward, so it can no longer be edited.
+              </p>
             </div>
           </div>
           {onBackToLedger && (
             <button
               type="button"
               onClick={onBackToLedger}
-              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
+              className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer"
             >
-              Back to Invoices Ledger
+              Back to All Invoices
             </button>
           )}
         </div>
       )}
 
-      {/* Top Banner & Header Information Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-end gap-2 pb-4 border-b border-slate-100 dark:border-slate-800">
-          {/* PROCEED TO NEXT MONTH BUTTON */}
-          <button
-            type="button"
-            onClick={() => setIsPrecedingBreakdownOpen(true)}
-            className="px-4 py-2 bg-slate-600 hover:bg-slate-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-          >
-            <History className="w-3.5 h-3.5" />
-            View Preceding Breakdown
-          </button>
-          <button
-            type="button"
-            onClick={handleProceedToNextMonth}
-            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-            title="Roll forward current cumulative amounts into preceding history and advance billing period to next month"
-          >
-            <FastForward className="w-4 h-4" />
-            Proceed to Next Month (Roll Forward)
-          </button>
+      {/* Top Invoice Control Card */}
+      <div
+        id="invoice-setup-top"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4"
+      >
+        {/* Title & Primary Actions Row */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-slate-100 dark:border-slate-800">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+              Monthly Fee Invoice
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
+              <span className="font-mono font-medium text-slate-700 dark:text-slate-300">{invoiceNo}</span>
+              <span>·</span>
+              <span>{billingMonth} {billingYear}</span>
+              {usdBillingEnabled && (
+                <>
+                  <span>·</span>
+                  <span className="text-purple-700 dark:text-purple-300 font-medium">Dual Currency (ETB & USD)</span>
+                </>
+              )}
+              {isPaymentLocked && (
+                <>
+                  <span>·</span>
+                  <span className="text-amber-700 dark:text-amber-400 font-medium inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3" /> Locked
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
 
-          {/* Dual Currency Active Badge (strictly configured on Contract Data page) */}
-          {usdBillingEnabled && (
-            <span className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center gap-1.5 shadow-xs">
-              <DollarSign className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-              <span>Dual Currency Active (ETB & USD)</span>
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsPrecedingBreakdownOpen(true)}
+              className="px-3 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium transition inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5 text-slate-500" />
+              <span>Previous Months</span>
+            </button>
 
-          {/* COMPACT PDF REPORT MODE TOGGLE */}
-          <button
-            type="button"
-            onClick={() => setIsCompactPdfMode(!isCompactPdfMode)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer ${
-              isCompactPdfMode
-                ? 'bg-amber-500 text-white border-amber-600 shadow-xs ring-2 ring-amber-400/40'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-            title="Toggle compact PDF report mode: Reduces table row padding and font sizing to maximize single-page row density"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Compact PDF: {isCompactPdfMode ? 'ON (Dense)' : 'OFF (Standard)'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleProceedToNextMonth}
+              className="px-3 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium transition inline-flex items-center gap-1.5 cursor-pointer"
+              title="Carry cumulative totals forward and start the next billing month"
+            >
+              <FastForward className="w-3.5 h-3.5 text-slate-500" />
+              <span>Next Month</span>
+            </button>
 
-          {/* EXPORT FORMATTED PDF REPORT BUTTON */}
-          <button
-            type="button"
-            onClick={handleExportMonthlyInvoicePDF}
-            className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-            title="Export Tables 1, 2, 3, & 5 as an official formatted Ethiopian Roads Administration monthly certificate PDF report"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>Export Invoice PDF (Tables 1-5)</span>
-          </button>
+            <label
+              className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5 cursor-pointer select-none"
+              title="Use tighter row spacing when exporting the PDF report"
+            >
+              <input
+                type="checkbox"
+                checked={isCompactPdfMode}
+                onChange={(e) => setIsCompactPdfMode(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>Compact PDF</span>
+            </label>
 
-          <button
-            type="button"
-            onClick={handleSaveAndSync}
-            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            Save & Synchronize Invoice
-          </button>
+            <button
+              type="button"
+              onClick={handleExportMonthlyInvoicePDF}
+              className="px-3 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
+              title="Export Tables 1–5 as an official PDF certificate"
+            >
+              <FileDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveAndSync}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save Invoice</span>
+            </button>
+          </div>
         </div>
 
         {saveSuccessMsg && (
-          <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 rounded-2xl flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200 animate-in fade-in">
+          <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 py-2 rounded-lg flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-200">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{saveSuccessMsg}</span>
           </div>
         )}
 
-        {/* Contract Baseline Table */}
-        <div className="bg-slate-50 dark:bg-slate-800 rounded-xl p-4 border border-slate-200 dark:border-slate-700">
-          <h4 className="text-[11px] font-black text-slate-500 uppercase tracking-wider mb-3">
-            Contract Baseline Information
-          </h4>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">Client Name</label>
-              <input type="text" value={clientName} onChange={(e) => setClientName(e.target.value)} className="w-full text-xs font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">Client Address</label>
-              <input type="text" value={clientAddress} onChange={(e) => setClientAddress(e.target.value)} className="w-full text-xs text-slate-700 dark:text-slate-300 bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">Consultant Firm</label>
-              <input type="text" value={consultantFirm} onChange={(e) => setConsultantFirm(e.target.value)} className="w-full text-xs font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">Bank Name</label>
-              <input type="text" value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full text-xs text-slate-700 dark:text-slate-300 bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">Bank Branch / Account</label>
-              <div className="flex gap-2">
-                <input type="text" value={bankBranch} onChange={(e) => setBankBranch(e.target.value)} className="flex-1 text-xs text-slate-700 dark:text-slate-300 bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" placeholder="Branch" />
-                <input type="text" value={bankAccountNo} onChange={(e) => setBankAccountNo(e.target.value)} className="flex-1 text-xs font-mono font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" placeholder="Account No" />
-              </div>
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">Contract Reference</label>
-              <input type="text" value={projectContractNo} onChange={(e) => setProjectContractNo(e.target.value)} className="w-full text-xs font-mono font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-300 dark:border-slate-600 focus:outline-none py-1" />
-            </div>
-          </div>
-        </div>
-
-        {/* Directorate Admin Settings: 10% Contract Reduction Mode */}
-        <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 rounded-2xl p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <Percent className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">
-                    Directorate Admin: 10% Contract Reduction Mode
-                  </h4>
-                  {directorateReductionMode && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white animate-pulse">
-                      ACTIVE ({reducedPositionsCount} Positions Reduced)
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 mt-0.5">
-                  Allows Directorate Administration to toggle a 10% rate reduction for specific supervisory position rates. All associated fee amounts, contract amounts, and cumulative balances recalculate automatically.
-                </p>
-              </div>
-            </div>
-
-            {/* Master Toggle */}
-            <label className="relative inline-flex items-center cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={directorateReductionMode}
-                onChange={(e) => {
-                  const enabled = e.target.checked;
-                  setDirectorateReductionMode(enabled);
-                  if (enabled && Object.keys(reducedPositionIds).length === 0) {
-                    const initial: Record<string, boolean> = {};
-                    staffRows.forEach((r, i) => {
-                      if (i < 4) initial[r.id] = true;
-                    });
-                    setReducedPositionIds(initial);
-                  }
-                }}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
-              <span className="ml-2.5 text-xs font-black text-slate-800 dark:text-slate-200">
-                {directorateReductionMode ? 'Mode Active' : 'Mode Inactive'}
-              </span>
-            </label>
-          </div>
-
-          {/* Expanded controls when active */}
-          {directorateReductionMode && (
-            <div className="pt-2 border-t border-amber-200/80 dark:border-amber-900/40 space-y-2.5 animate-in fade-in">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
-                  Select Specific Supervisory Positions for 10% Contract Rate Deduction:
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectAllPositionReductions(true)}
-                    className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[10px] font-bold transition cursor-pointer"
-                  >
-                    Select All ({staffRows.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectAllPositionReductions(false)}
-                    className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-lg text-[10px] font-bold transition cursor-pointer"
-                  >
-                    Clear All
-                  </button>
-                </div>
-              </div>
-
-              {/* Checkboxes grid for positions */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 max-h-48 overflow-y-auto p-2 bg-white/80 dark:bg-slate-900/60 rounded-xl border border-amber-200 dark:border-amber-900/50">
-                {staffRows.map(row => {
-                  const isChecked = Boolean(reducedPositionIds[row.id]);
-                  const originalRate = row.rate;
-                  const discountedRate = Number((originalRate * 0.9).toFixed(2));
-
-                  return (
-                    <label
-                      key={row.id}
-                      className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer transition ${
-                        isChecked
-                          ? 'bg-rose-50/70 border-rose-300 dark:bg-rose-950/30 dark:border-rose-800'
-                          : 'bg-slate-50/50 border-slate-200 dark:bg-slate-800/40 dark:border-slate-700 hover:border-slate-300'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => handleTogglePositionReduction(row.id)}
-                        className="mt-0.5 rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="font-bold text-slate-800 dark:text-slate-200 truncate" title={row.position}>
-                          {row.position}
-                        </div>
-                        <div className="text-[10px] text-slate-500 truncate">{row.name}</div>
-                        <div className="text-[10px] font-mono mt-0.5">
-                          {isChecked ? (
-                            <span className="text-rose-600 dark:text-rose-400 font-bold">
-                              {fmt(discountedRate)} ETB <span className="text-[9px] line-through text-slate-400 font-normal">({fmt(originalRate)})</span>
-                            </span>
-                          ) : (
-                            <span className="text-slate-600 dark:text-slate-400 font-semibold">{fmt(originalRate)} ETB</span>
-                          )}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Invoice Metadata Header */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 text-xs pt-1">
-          {/* Invoice Selector */}
-          <div className="col-span-1 sm:col-span-2">
-            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-              Select Invoice to Calculate / Edit
+        {/* Essential Invoice Fields */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              Invoice
             </label>
             <select
               value={activeInvoice?.id || 'new'}
@@ -4303,73 +4264,72 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                   }
                 }
               }}
-              className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs text-slate-900 dark:text-white"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             >
-              <option value="new">+ Start New Invoice Calculation</option>
+              <option value="new">+ New Invoice</option>
               {(consultant.invoices || []).map(inv => (
                 <option key={inv.id} value={inv.id}>
-                  {inv.invoiceNo} — {inv.billingPeriod} ({inv.status} • {fmt(inv.netAmountEtb || 0)} ETB)
+                  {inv.invoiceNo} — {inv.billingPeriod} ({inv.status} · {fmt(inv.netAmountEtb || 0)} ETB)
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-              Invoice Number
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              Invoice #
             </label>
             <input
               type="text"
               value={invoiceNo}
               onChange={(e) => setInvoiceNo(e.target.value)}
-              className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-mono font-bold text-xs text-blue-600 dark:text-blue-400"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono font-semibold text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-              Billing Month / Year
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              Billing Month
             </label>
-            <div className="flex gap-2">
-                <select 
-                    value={billingMonth}
-                    onChange={(e) => setBillingMonth(e.target.value)}
-                    className="flex-1 px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs text-slate-900 dark:text-white"
-                >
-                    {['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map(m => (
-                        <option key={m} value={m}>{m}</option>
-                    ))}
-                </select>
-                <input 
-                    type="number"
-                    value={billingYear}
-                    onChange={(e) => setBillingYear(parseInt(e.target.value, 10))}
-                    className="w-16 px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs text-slate-900 dark:text-white"
-                />
+            <div className="flex gap-1.5">
+              <select
+                value={billingMonth}
+                onChange={(e) => setBillingMonth(e.target.value)}
+                className="flex-1 min-w-0 px-2.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+              >
+                {['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map(m => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                value={billingYear}
+                onChange={(e) => setBillingYear(parseInt(e.target.value, 10))}
+                className="w-16 px-2 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono font-medium text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+              />
             </div>
           </div>
 
-
           <div>
-            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
               Submission Date
             </label>
             <input
               type="date"
               value={submissionDate}
               onChange={(e) => setSubmissionDate(e.target.value)}
-              className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-xs"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
               Status
             </label>
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as any)}
-              className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             >
               <option value="Submitted">Submitted</option>
               <option value="Certified">Certified</option>
@@ -4380,195 +4340,370 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
           </div>
         </div>
 
-        {/* Live Calculation KPI summary strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-          <div className="bg-blue-50/60 dark:bg-blue-950/20 p-2.5 rounded-xl border border-blue-100 dark:border-blue-900/30">
-            <span className="text-[10px] uppercase font-bold text-blue-600 dark:text-blue-400 block">Sub-Total 1 (Staff Fees)</span>
-            <span className="font-mono font-bold text-slate-900 dark:text-white text-sm">
-              {fmt(subTotal1ThisInvoice)} <span className="text-[10px] text-slate-400 font-normal">ETB</span>
+        {/* Calm 4-Metric Invoice Summary */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Staff Fees (Table 2)
+            </span>
+            <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white text-sm sm:text-base mt-0.5 block">
+              {fmt(subTotal1ThisInvoice)} <span className="text-[11px] font-normal text-slate-400">ETB</span>
             </span>
           </div>
 
-          <div className="bg-indigo-50/60 dark:bg-indigo-950/20 p-2.5 rounded-xl border border-indigo-100 dark:border-indigo-900/30">
-            <span className="text-[10px] uppercase font-bold text-indigo-600 dark:text-indigo-400 block">Sub-Total 2 (Reimbursable)</span>
-            <span className="font-mono font-bold text-slate-900 dark:text-white text-sm">
-              {fmt(subTotal2ThisInvoice)} <span className="text-[10px] text-slate-400 font-normal">ETB</span>
+          <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Reimbursables (Table 3)
+            </span>
+            <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white text-sm sm:text-base mt-0.5 block">
+              {fmt(subTotal2ThisInvoice)} <span className="text-[11px] font-normal text-slate-400">ETB</span>
             </span>
           </div>
 
-          <div className="bg-purple-50/60 dark:bg-purple-950/20 p-2.5 rounded-xl border border-purple-100 dark:border-purple-900/30">
-            <span className="text-[10px] uppercase font-bold text-purple-600 dark:text-purple-400 block">Gross Claim (+15% VAT)</span>
-            <span className="font-mono font-black text-slate-900 dark:text-white text-sm">
-              {fmt(grossPayableBase)} <span className="text-[10px] text-slate-400 font-normal">ETB</span>
+          <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Gross Total (incl. {vatRatePct}% VAT)
+            </span>
+            <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white text-sm sm:text-base mt-0.5 block">
+              {fmt(grossPayableBase)} <span className="text-[11px] font-normal text-slate-400">ETB</span>
             </span>
           </div>
 
-          <div className="bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300 block">Net Payable (Minus VAT)</span>
-              {isPaymentLocked && (
-                <span className="text-[9px] bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-200 font-black px-1.5 py-0.5 rounded flex items-center gap-0.5" title="Payment saved and locked: no change allowed">
-                  <Lock className="w-2.5 h-2.5" /> Locked
-                </span>
-              )}
-            </div>
-            <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm">
-              {fmt(netDueThisInvoice)} <span className="text-[10px] font-normal">ETB</span>
+          <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20">
+            <span className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300 block">
+              Net Payable (excl. VAT)
+            </span>
+            <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 text-sm sm:text-base mt-0.5 block">
+              {fmt(netDueThisInvoice)} <span className="text-[11px] font-normal">ETB</span>
             </span>
           </div>
         </div>
-      </div>
 
-      {/* Table Type Sub-Navigation Tabs & Personnel Directory Status Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-100 dark:bg-slate-800 p-2 rounded-2xl">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => setActiveTableTab('all')}
-            className={`px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer ${
-              activeTableTab === 'all'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Complete View (All Tables)</span>
-          </button>
+        {/* Collapsible Secondary Settings Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setShowContractDetails(prev => !prev)}
+              className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium cursor-pointer"
+            >
+              <Landmark className="w-3.5 h-3.5 text-slate-400" />
+              <span>Contract & Bank Details</span>
+              {showContractDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTableTab('attendance')}
-            className={`px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer ${
-              activeTableTab === 'attendance'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            <span>Table 1: Staff Attendance (Sub Total 1)</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setShowReductionPanel(prev => !prev)}
+              className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium cursor-pointer"
+            >
+              <Percent className="w-3.5 h-3.5 text-slate-400" />
+              <span>
+                10% Rate Reduction
+                {directorateReductionMode && (
+                  <span className="ml-1.5 text-amber-700 dark:text-amber-400 font-semibold">
+                    · Active ({reducedPositionsCount})
+                  </span>
+                )}
+              </span>
+              {showReductionPanel ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTableTab('reimbursables')}
-            className={`px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer ${
-              activeTableTab === 'reimbursables'
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Receipt className="w-3.5 h-3.5" />
-            <span>Sub Total 2: Reimbursables</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTableTab('dlp')}
-            className={`px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer ${
-              activeTableTab === 'dlp'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Sub Total 3: Defect Liability</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTableTab('summary')}
-            className={`px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer ${
-              activeTableTab === 'summary'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <DollarSign className="w-3.5 h-3.5" />
-            <span>Table 5: Consolidated Summary</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
           {onNavigateToContractAmount && (
             <button
               type="button"
               onClick={onNavigateToContractAmount}
-              className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border border-emerald-300 dark:border-emerald-800 cursor-pointer shadow-xs"
-              title="Go to Master Contract Amount & Remuneration Schedules"
+              className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
             >
-              <DollarSign className="w-3.5 h-3.5" />
-              <span>Go to Contract Amount</span>
+              <span>View Contract Amount</span>
               <ExternalLink className="w-3 h-3" />
             </button>
           )}
+        </div>
 
-          {/* Assigned Staff Filter Toggle */}
-          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
-          <button
-            type="button"
-            onClick={() => setPersonnelFilter('all')}
-            className={`px-2.5 py-1 rounded-lg transition ${
-              personnelFilter === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-            title="Show all assigned personnel, including replaced staff records"
+        {/* Collapsible: Contract & Bank Details (Single Source of Truth) */}
+        {showContractDetails && (
+          <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-4 border border-slate-200 dark:border-slate-700">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Client Name</label>
+                <input
+                  type="text"
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Client Address</label>
+                <input
+                  type="text"
+                  value={clientAddress}
+                  onChange={(e) => setClientAddress(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Consultant Firm</label>
+                <input
+                  type="text"
+                  value={consultantFirm}
+                  onChange={(e) => setConsultantFirm(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Contract Reference</label>
+                <input
+                  type="text"
+                  value={projectContractNo}
+                  onChange={(e) => setProjectContractNo(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono font-medium text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Bank Name</label>
+                <input
+                  type="text"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Branch & Account Number</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={bankBranch}
+                    onChange={(e) => setBankBranch(e.target.value)}
+                    placeholder="Branch"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={bankAccountNo}
+                    onChange={(e) => setBankAccountNo(e.target.value)}
+                    placeholder="Account No"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono font-medium text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible: Directorate Admin 10% Rate Reduction */}
+        {showReductionPanel && (
+          <div className="bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 rounded-xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  10% Contract Rate Reduction (Admin)
+                </h4>
+                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                  Apply a 10% rate reduction to selected positions. Fees and totals update automatically.
+                </p>
+              </div>
+
+              <label className="relative inline-flex items-center cursor-pointer select-none shrink-0">
+                <input
+                  type="checkbox"
+                  checked={directorateReductionMode}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setDirectorateReductionMode(enabled);
+                    if (enabled && Object.keys(reducedPositionIds).length === 0) {
+                      const initial: Record<string, boolean> = {};
+                      staffRows.forEach((r, i) => {
+                        if (i < 4) initial[r.id] = true;
+                      });
+                      setReducedPositionIds(initial);
+                    }
+                  }}
+                  className="sr-only peer"
+                />
+                <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-5 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
+                <span className="ml-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  {directorateReductionMode ? 'Enabled' : 'Disabled'}
+                </span>
+              </label>
+            </div>
+
+            {directorateReductionMode && (
+              <div className="pt-2 border-t border-amber-200/70 dark:border-amber-900/40 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                    Choose positions to reduce by 10%:
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectAllPositionReductions(true)}
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-[11px] font-medium transition cursor-pointer"
+                    >
+                      Select All ({staffRows.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectAllPositionReductions(false)}
+                      className="px-2.5 py-1 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md text-[11px] font-medium transition cursor-pointer"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 max-h-48 overflow-y-auto p-2 bg-white/80 dark:bg-slate-900/60 rounded-lg border border-amber-200/70 dark:border-amber-900/50">
+                  {staffRows.map(row => {
+                    const isChecked = Boolean(reducedPositionIds[row.id]);
+                    const originalRate = row.rate;
+                    const discountedRate = Number((originalRate * 0.9).toFixed(2));
+
+                    return (
+                      <label
+                        key={row.id}
+                        className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer transition ${
+                          isChecked
+                            ? 'bg-amber-50/70 border-amber-300 dark:bg-amber-950/30 dark:border-amber-800'
+                            : 'bg-slate-50/50 border-slate-200 dark:bg-slate-800/40 dark:border-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => handleTogglePositionReduction(row.id)}
+                          className="mt-0.5 rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200 truncate" title={row.position}>
+                            {row.position}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">{row.name}</div>
+                          <div className="text-[11px] font-mono tabular-nums mt-0.5">
+                            {isChecked ? (
+                              <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                                {fmt(discountedRate)} <span className="text-[10px] line-through text-slate-400 font-normal">{fmt(originalRate)}</span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-600 dark:text-slate-400">{fmt(originalRate)} ETB</span>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Sequential Step Navigation Bar */}
+      <div className="space-y-1.5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 bg-slate-100/90 dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80">
+          <nav
+            role="tablist"
+            aria-label="Invoice calculation tables"
+            className="flex items-center gap-1 text-xs font-medium overflow-x-auto"
           >
-            All Assigned ({staffRows.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setPersonnelFilter('active_only')}
-            className={`px-2.5 py-1 rounded-lg transition ${
-              personnelFilter === 'active_only' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-            title="Show only active staff currently mobilized"
-          >
-            Active Mobilized ({activeStaffCount})
-          </button>
-          {replacedStaffCount > 0 && (
+            {[
+              { id: 'all' as const, label: 'All Tables' },
+              { id: 'attendance' as const, label: '1. Attendance' },
+              { id: 'fees' as const, label: '2. Staff Fees' },
+              ...(isReimbursableEnabled ? [{ id: 'reimbursables' as const, label: `${reimbTableNo}. Reimbursables` }] : []),
+              ...(isProjectInDlp ? [{ id: 'dlp' as const, label: `${dlpTableNo}. DLP Staff` }] : []),
+              { id: 'summary' as const, label: `${summaryTableNo}. Final Summary` }
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTableTab === tab.id}
+                onClick={() => setActiveTableTab(tab.id)}
+                className={`min-h-[34px] px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  activeTableTab === tab.id
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+
+          <div role="group" aria-label="Filter staff rows" className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-medium self-start md:self-auto shrink-0">
             <button
               type="button"
-              onClick={() => setPersonnelFilter('replaced_only')}
-              className={`px-2.5 py-1 rounded-lg transition flex items-center gap-1 ${
-                personnelFilter === 'replaced_only' ? 'bg-amber-600 text-white shadow-xs' : 'text-amber-700 hover:text-amber-900'
+              aria-pressed={personnelFilter === 'all'}
+              onClick={() => setPersonnelFilter('all')}
+              className={`min-h-[30px] px-2.5 py-1 rounded-md whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                personnelFilter === 'all' ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
-              title="View permanent historical records of replaced predecessors"
             >
-              <History className="w-3 h-3" />
-              Replaced Records ({replacedStaffCount})
+              All ({staffRows.length})
             </button>
-          )}
+            <button
+              type="button"
+              aria-pressed={personnelFilter === 'active_only'}
+              onClick={() => setPersonnelFilter('active_only')}
+              className={`min-h-[30px] px-2.5 py-1 rounded-md whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                personnelFilter === 'active_only' ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Active ({activeStaffCount})
+            </button>
+            {replacedStaffCount > 0 && (
+              <button
+                type="button"
+                aria-pressed={personnelFilter === 'replaced_only'}
+                onClick={() => setPersonnelFilter('replaced_only')}
+                className={`min-h-[30px] px-2.5 py-1 rounded-md whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  personnelFilter === 'replaced_only' ? 'bg-amber-600 text-white' : 'text-amber-700 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-200'
+                }`}
+              >
+                Replaced ({replacedStaffCount})
+              </button>
+            )}
           </div>
         </div>
+
+        {!isProjectInDlp && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            DLP Staff Fees schedule is inactive during {project.status || 'In Progress'} and will activate automatically when the project enters Defect Liability Period (Completed).
+          </p>
+        )}
       </div>
 
       {/* ========================================================================= */}
-      {/* TABLE 1: STAFF ATTENDANCE RECORD TABLE                                   */}
+      {/* TABLE 1: STAFF ATTENDANCE RECORD (MAN-MONTHS ONLY — NO UNIT PRICE)       */}
       {/* ========================================================================= */}
       {(activeTableTab === 'all' || activeTableTab === 'attendance') && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm space-y-3">
-          <div className="p-4 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-4 py-3.5 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
-              <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-blue-600 text-white text-xs flex items-center justify-center font-mono">1</span>
-                Table 1: Monthly Personnel Attendance Record & Input Derivation
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] flex items-center justify-center font-mono font-bold">1</span>
+                <span>Staff Attendance</span>
               </h4>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Directly linked to Assigned Personnel Directory. Derived MM Input = <span className="font-mono font-bold text-blue-600">Days Worked ÷ {totalDaysInMonth} Days</span>.
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Enter days worked this month. Man-months update automatically (Days ÷ {totalDaysInMonth}).
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 text-xs bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                <span className="text-slate-500 font-semibold">Month Length:</span>
+              <div className="flex items-center gap-1.5 text-xs bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500 dark:text-slate-400">Days in month:</span>
                 <input
                   type="number"
                   min="28"
                   max="31"
                   value={totalDaysInMonth}
                   onChange={(e) => setTotalDaysInMonth(Math.max(28, Math.min(31, parseInt(e.target.value) || 31)))}
-                  className="w-12 text-center font-mono font-bold text-blue-600 focus:outline-none"
+                  className="w-10 text-center font-mono font-semibold text-slate-900 dark:text-white focus:outline-none bg-transparent"
                 />
-                <span className="text-slate-400">days</span>
               </div>
 
               {onUpdateConsultantPersonnel && (
@@ -4576,49 +4711,47 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                   <button
                     type="button"
                     onClick={() => handleCalculatePersonnelMMFromInvoice(true)}
-                    className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-                    title="At end of month: calculate assigned personnel man-month input from invoice total to-date man month"
+                    className="px-2.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium transition inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Update personnel directory man-months from invoice to-date totals"
                   >
-                    <Calculator className="w-3.5 h-3.5 text-blue-600" />
-                    Calculate Personnel MM from To-Date MM
+                    <Calculator className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Update Directory MM</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleSyncRatesToDirectory}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
-                    title="Synchronize rates & to-date man-months into Assigned Personnel Directory"
+                    className="px-2.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium transition inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Sync rates and to-date man-months into the Assigned Personnel directory"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Sync Rates & MM
+                    <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Sync Directory</span>
                   </button>
                 </>
               )}
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-[460px] overflow-y-auto px-4 pb-4">
+          <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 z-10">
-                <tr className="border-b border-slate-200 dark:border-slate-700 text-[10px] text-slate-500 uppercase tracking-wider font-bold">
-                  <th className="py-2 px-2 w-10 text-center">S.N</th>
-                  <th className="py-2 px-3 min-w-[170px]">Position / Role</th>
-                  <th className="py-2 px-3 min-w-[200px]">Assigned Personnel (Editable / Turnover)</th>
-                  <th className="py-2 px-2 text-center w-14">Unit</th>
-                  <th className="py-2 px-2 text-right min-w-[70px]">Contr. MM</th>
-                  <th className="py-2 px-2 text-right min-w-[90px]">Days Worked</th>
-                  <th className="py-2 px-2 text-center w-14">Divisor</th>
-                  <th className="py-2 px-2 text-right min-w-[80px] text-blue-600">Current MM</th>
-                  <th className="py-2 px-2 text-right min-w-[90px] text-indigo-600">Prev. Mo. MM</th>
-                  <th className="py-2 px-2 text-right min-w-[100px] font-black text-emerald-600 dark:text-emerald-400">Total MM</th>
-                  <th className="py-2 px-2 text-center w-20">Turnover</th>
+              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 z-10 border-b border-slate-200 dark:border-slate-700">
+                <tr className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+                  <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  <th className="py-2.5 px-3 min-w-[180px]">Position</th>
+                  <th className="py-2.5 px-3 min-w-[200px]">Staff Member</th>
+                  <th className="py-2.5 px-3 text-right min-w-[95px]">Contract MM</th>
+                  <th className="py-2.5 px-3 text-right min-w-[105px] bg-blue-50/60 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300">Days Worked</th>
+                  <th className="py-2.5 px-3 text-right min-w-[105px] bg-blue-50/40 dark:bg-blue-950/20 text-blue-700 dark:text-blue-300">This Month MM</th>
+                  <th className="py-2.5 px-3 text-right min-w-[95px]">Previous MM</th>
+                  <th className="py-2.5 px-3 text-right min-w-[95px] text-emerald-700 dark:text-emerald-400">Total MM</th>
+                  <th className="py-2.5 px-3 text-center w-24">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {displayStaffRows.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-8 text-center text-slate-400">
-                      <Users className="w-6 h-6 mx-auto mb-1 opacity-40" />
-                      <p className="font-semibold text-xs">No personnel match current directory filter.</p>
+                    <td colSpan={9} className="py-10 text-center text-slate-400">
+                      <Users className="w-6 h-6 mx-auto mb-1.5 opacity-40" />
+                      <p className="font-medium text-xs">No staff match the selected filter.</p>
                     </td>
                   </tr>
                 ) : (
@@ -4629,68 +4762,54 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                     const isSuccessor = Boolean(row.predecessorName);
                     const computedRow = feeRowsComputed.find(f => f.id === row.id);
                     const isReduced = Boolean(computedRow?.isReduced);
-                    const contractAmt = computedRow?.contractAmount ?? (row.contractQty * row.rate);
 
                     return (
-                      <tr 
-                        key={row.id} 
+                      <tr
+                        key={row.id}
                         className={`transition ${
-                          isReplaced 
-                            ? 'bg-amber-50/30 dark:bg-amber-950/10 hover:bg-amber-50/50' 
+                          isReplaced
+                            ? 'bg-amber-50/30 dark:bg-amber-950/10 hover:bg-amber-50/50'
                             : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                         }`}
                       >
-                        <td className="py-2 px-2 text-center font-mono text-slate-400">{idx + 1}</td>
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold text-slate-800 dark:text-slate-200">
-                              {row.position}
-                            </span>
+                        <td className="py-2.5 px-3 text-center font-mono tabular-nums text-slate-400">{idx + 1}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {row.position}
                             {isReduced && (
-                              <span className="text-[9px] font-black text-rose-600 bg-rose-100 dark:bg-rose-950 px-1 py-0.5 rounded border border-rose-300 dark:border-rose-800">
-                                -10% Cut
-                              </span>
+                              <span className="ml-1.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">-10%</span>
                             )}
                           </div>
                           {row.category && (
-                            <span className="text-[10px] text-slate-400 font-normal block">
-                              {row.category}
-                            </span>
+                            <span className="text-[11px] text-slate-400 block">{row.category}</span>
                           )}
                         </td>
-                        <td className="py-2 px-3">
-                          <div className="flex flex-col gap-1">
-                            <input
-                              type="text"
-                              value={row.name}
-                              onChange={(e) => handleStaffNameChange(row.id, e.target.value)}
-                              className="w-full px-1.5 py-0.5 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent focus:border-blue-400 rounded font-bold text-slate-900 dark:text-white text-xs transition"
-                              title="Edit name directly - maintains contract rate and historical records"
-                            />
-                            
-                            {/* Replacement / Successor Badges */}
+                        <td className="py-2.5 px-3">
+                          <input
+                            type="text"
+                            value={row.name}
+                            onChange={(e) => handleStaffNameChange(row.id, e.target.value)}
+                            className="w-full px-1.5 py-0.5 -ml-1.5 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent focus:border-blue-400 rounded font-medium text-slate-900 dark:text-white text-xs focus:outline-none"
+                            title="Edit staff name while keeping position history"
+                          />
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                             {isReplaced ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-900/40 px-2 py-0.5 rounded-full w-fit">
-                                <ArrowRightLeft className="w-2.5 h-2.5" />
-                                Replaced on {row.demobilizationDate || row.replacementDate || 'Handover'} (Historical Record)
+                              <span className="text-amber-700 dark:text-amber-400">
+                                Replaced · {row.demobilizationDate || row.replacementDate || 'Handover'}
                               </span>
                             ) : isSuccessor ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-900/40 px-2 py-0.5 rounded-full w-fit">
-                                <UserCheck className="w-2.5 h-2.5" />
-                                Successor (Replaced {row.predecessorName})
+                              <span className="text-emerald-700 dark:text-emerald-400">
+                                Replaced {row.predecessorName}
                               </span>
                             ) : (
-                              <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-1">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active Mobilized
-                              </span>
+                              <span>Active</span>
                             )}
                           </div>
                         </td>
-                        <td className="py-2 px-2 text-center font-mono text-slate-500">Days</td>
-                        <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                           {(Number(row.contractQty) || 0).toFixed(2)}
                         </td>
-                        <td className="py-2 px-2 text-right">
+                        <td className="py-2.5 px-3 text-right bg-blue-50/30 dark:bg-blue-950/15">
                           <input
                             type="number"
                             min="0"
@@ -4698,27 +4817,24 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                             value={row.daysWorked}
                             disabled={isPaymentLocked}
                             onChange={(e) => handleUpdateStaff(row.id, { daysWorked: Math.max(0, parseInt(e.target.value) || 0) })}
-                            title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted unless unlocked by Directorate Admin)" : "Days worked in current month"}
-                            className={`w-18 text-right px-2 py-1 rounded-lg font-mono font-bold text-xs border ${
+                            title={isPaymentLocked ? 'Invoice payment is locked' : `Enter days worked (0–${totalDaysInMonth})`}
+                            className={`w-16 text-right px-2 py-1 rounded-md font-mono tabular-nums font-semibold text-xs border focus:outline-none ${
                               isPaymentLocked
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70'
-                                : row.daysWorked > 0 
-                                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-800' 
-                                : 'bg-transparent text-slate-400 border-transparent hover:border-slate-200'
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                                : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-slate-300 dark:border-slate-600 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30'
                             }`}
                           />
                         </td>
-                        <td className="py-2 px-2 text-center font-mono text-slate-400">{totalDaysInMonth}</td>
-                        <td className="py-2 px-2 text-right font-mono font-bold text-blue-600 dark:text-blue-400 bg-blue-50/20 dark:bg-blue-950/10">
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 bg-blue-50/20 dark:bg-blue-950/10">
                           {derivedMM.toFixed(2)}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50/20 dark:bg-indigo-950/10">
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                           {(row.precedingQty || 0).toFixed(2)}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50/30 dark:bg-emerald-950/20">
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
                           {totalMM.toFixed(2)}
                         </td>
-                        <td className="py-2 px-2 text-center">
+                        <td className="py-2.5 px-3 text-center">
                           <button
                             type="button"
                             onClick={() => {
@@ -4726,11 +4842,11 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                               setReplacementNewName('');
                               setReplacementDateInput(new Date().toISOString().split('T')[0]);
                             }}
-                            className="px-2 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[10px] font-bold transition flex items-center gap-1 mx-auto cursor-pointer"
-                            title="Replace personnel while maintaining position contract rate and historical records"
+                            className="px-2 py-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-[11px] font-medium transition inline-flex items-center gap-1 cursor-pointer"
+                            title="Replace staff member while keeping historical records"
                           >
-                            <ArrowRightLeft className="w-2.5 h-2.5" />
-                            Replace
+                            <ArrowRightLeft className="w-3 h-3" />
+                            <span>Replace</span>
                           </button>
                         </td>
                       </tr>
@@ -4738,28 +4854,27 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
                   })
                 )}
               </tbody>
-              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-bold bg-slate-50 dark:bg-slate-800 text-xs">
+              <tfoot className="border-t-2 border-slate-200 dark:border-slate-700 font-semibold bg-slate-50 dark:bg-slate-800/80 text-xs">
                 <tr>
-                  <td colSpan={4} className="py-2.5 px-3 text-slate-700 dark:text-slate-200 uppercase text-[10px]">
-                    Sub-Total 1 (Attendance & Contract Baseline):
+                  <td colSpan={3} className="py-2.5 px-3 text-slate-700 dark:text-slate-200">
+                    Total Man-Months (MM)
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono">
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                     {displayFeeRowsComputed.reduce((s, r) => s + r.contractQty, 0).toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono text-blue-600">
-                    {displayStaffRows.reduce((sum, r) => sum + r.daysWorked, 0)}
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                    {displayStaffRows.reduce((sum, r) => sum + r.daysWorked, 0)} d
                   </td>
-                  <td className="py-2.5 px-2 text-center font-mono text-slate-400"></td>
-                  <td className="py-2.5 px-2 text-right font-mono font-black text-blue-600 dark:text-blue-400">
-                    {displayFeeRowsComputed.reduce((sum, r) => sum + r.thisInvoiceQty, 0).toFixed(2)} MM
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                    {displayFeeRowsComputed.reduce((sum, r) => sum + r.thisInvoiceQty, 0).toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono font-black text-indigo-600 dark:text-indigo-400">
-                    {displayFeeRowsComputed.reduce((sum, r) => sum + r.precedingQty, 0).toFixed(2)} MM
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    {displayFeeRowsComputed.reduce((sum, r) => sum + r.precedingQty, 0).toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono font-black text-emerald-600 dark:text-emerald-400">
-                    {displayFeeRowsComputed.reduce((sum, r) => sum + r.toDateQty, 0).toFixed(2)} MM
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {displayFeeRowsComputed.reduce((sum, r) => sum + r.toDateQty, 0).toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-2 text-center font-mono"></td>
+                  <td></td>
                 </tr>
               </tfoot>
             </table>
@@ -4768,267 +4883,231 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       )}
 
       {/* ========================================================================= */}
-      {/* TABLE 2: CONSTRUCTION SUPERVISORY STAFF FEES COMPUTATION                 */}
+      {/* TABLE 2: CONSTRUCTION SUPERVISORY STAFF FEES                             */}
       {/* ========================================================================= */}
-      {(activeTableTab === 'all' || activeTableTab === 'attendance') && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm space-y-3 mt-6">
-          <div className="p-4 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {(activeTableTab === 'all' || activeTableTab === 'fees') && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-4 py-3.5 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs flex items-center justify-center font-mono font-bold">2</span>
-                  Table 2: Construction Supervisory Staff Fees Calculation
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
-                  <span>🔗 Linked to Attendance Table 1 & Contract Table 2</span>
-                </span>
-              </div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] flex items-center justify-center font-mono font-bold">2</span>
+                <span>Staff Fees</span>
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Table 1 man-months × rate from Contract Data Entry &amp; Remuneration (Table 2). Rows and contract rates are read-only here.
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-1 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold rounded-xl text-xs border border-emerald-200 dark:border-emerald-800">
-                Sub-Total 1: <span className="font-mono">{fmt(subTotal1ThisInvoice)} ETB</span>
+            <div className="flex items-center gap-3 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <span>
+                This month:{' '}
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {fmt(subTotal1ThisInvoice)} ETB
+                </span>
               </span>
+              {onNavigateToContractAmount && (
+                <button
+                  type="button"
+                  onClick={onNavigateToContractAmount}
+                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer inline-flex items-center gap-1"
+                >
+                  <span>Edit Contract</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
             </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300 uppercase tracking-wider font-black border-b border-slate-200 dark:border-slate-700">
-                  <th className="py-2.5 px-3 w-12 text-center">#</th>
-                  <th className="py-2.5 px-3 min-w-[200px]">Position & Assigned Name</th>
-                  <th className="py-2.5 px-2 text-center w-14">Unit</th>
-                  <th className="py-2.5 px-2 text-right min-w-[95px]">Unit Price (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-2 text-right min-w-[95px] text-purple-700 dark:text-purple-300">Unit Price (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[70px]">Contr. MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[105px] font-bold">Contr. Amount (ETB)</th>
-                  <th className="py-2.5 px-2 text-right min-w-[70px]">Preceding MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[95px]">Preceding (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300 bg-purple-100/40 dark:bg-purple-950/40 font-bold">Preceding (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[70px] text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-950/30">This Inv MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[105px] text-blue-700 dark:text-blue-300 font-bold bg-blue-50/40 dark:bg-blue-950/30">This Inv (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300 bg-purple-100/40 dark:bg-purple-950/40 font-bold">This Inv (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[70px]">To-Date MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[110px] font-bold">To-Date (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[100px] text-purple-700 dark:text-purple-300 bg-purple-100/40 dark:bg-purple-950/40 font-bold">To-Date (USD)</th>}
-                  <th className="py-2.5 px-3 text-right min-w-[105px] text-slate-500">Remaining (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[100px] text-purple-600 dark:text-purple-400 font-semibold bg-purple-50/20">Remaining (USD)</th>}
-                  <th className="py-2.5 px-2 text-center w-12">Act</th>
+              <thead className="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                <tr className="border-b border-slate-200/80 dark:border-slate-700/80">
+                  <th colSpan={3} className="py-1.5 px-3 font-semibold text-slate-600 dark:text-slate-300">Staff</th>
+                  <th colSpan={isUsdModeActive ? 4 : 3} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Contract</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Previous Months</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300">This Invoice</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Total to Date</th>
+                  <th colSpan={isUsdModeActive ? 2 : 1} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Remaining</th>
+                </tr>
+                <tr className="text-[10px] uppercase tracking-wider font-semibold">
+                  <th className="py-2 px-3 w-10 text-center">#</th>
+                  <th className="py-2 px-3 min-w-[200px]">Position & Name</th>
+                  <th className="py-2 px-2 text-center w-14">Unit</th>
+                  <th className="py-2 px-2 text-right min-w-[92px] border-l border-slate-200 dark:border-slate-700">Rate (ETB)</th>
+                  {isUsdModeActive && <th className="py-2 px-2 text-right min-w-[85px] text-purple-700 dark:text-purple-300">Rate (USD)</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px]">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[105px]">Amount (ETB)</th>
+                  <th className="py-2 px-2 text-right min-w-[65px] border-l border-slate-200 dark:border-slate-700">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[95px]">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[90px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px] border-l border-slate-200 dark:border-slate-700 bg-blue-50/50 dark:bg-blue-950/20 text-blue-700 dark:text-blue-300">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[100px] bg-blue-50/50 dark:bg-blue-950/20 text-blue-700 dark:text-blue-300">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[90px] bg-blue-50/50 dark:bg-blue-950/20 text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px] border-l border-slate-200 dark:border-slate-700">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[105px]">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-3 text-right min-w-[105px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans text-xs">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                 {groupedFeeRows.length === 0 ? (
                   <tr>
-                    <td colSpan={isUsdModeActive ? 19 : 14} className="py-8 text-center text-slate-400 font-medium">
-                      No staff fee records available. Update Table 1 to generate fee rows.
+                    <td colSpan={isUsdModeActive ? 18 : 13} className="py-10 text-center text-slate-400">
+                      No staff positions defined in Contract Data Entry &amp; Remuneration (Table 2).
                     </td>
                   </tr>
                 ) : (
                   groupedFeeRows.map((group) => (
                     <React.Fragment key={group.categoryKey}>
-                      <tr className="bg-slate-100/90 dark:bg-slate-800 font-black text-slate-900 dark:text-white border-t-2 border-b border-slate-200 dark:border-slate-700">
-                        <td className="py-2.5 px-3 text-left uppercase tracking-wider text-xs" colSpan={isUsdModeActive ? 19 : 14}>
+                      <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-800 dark:text-slate-100 border-t border-b border-slate-200 dark:border-slate-700">
+                        <td className="py-2 px-3 text-left text-[11px] uppercase tracking-wider" colSpan={isUsdModeActive ? 18 : 13}>
                           {group.label}
                         </td>
                       </tr>
                       {group.rows.map((row, idx) => {
                         const derivedMM = row.thisInvoiceQty;
                         return (
-                          <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                            <td className="py-2 px-3 text-center font-mono text-slate-500 font-bold">
+                          <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
+                            <td className="py-2 px-3 text-center font-mono tabular-nums text-slate-400">
                               {row.no || `${idx + 1}`}
                             </td>
                             <td className="py-2 px-3">
-                              <div className="flex flex-col gap-0.5">
-                                <input
-                                  type="text"
-                                  value={row.position}
-                                  disabled={isPaymentLocked}
-                                  onChange={(e) => handleUpdateStaff(row.id, { position: e.target.value })}
-                                  className="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:outline-none text-xs font-bold"
-                                />
-                                <input
-                                  type="text"
-                                  value={row.name}
-                                  disabled={isPaymentLocked}
-                                  onChange={(e) => handleUpdateStaff(row.id, { name: e.target.value })}
-                                  className="w-full bg-transparent border-b border-transparent hover:border-slate-200 focus:border-emerald-400 focus:outline-none text-[10px] text-slate-500 font-bold italic"
-                                />
-                              </div>
+                              <div className="text-xs font-medium text-slate-900 dark:text-slate-100">{row.position}</div>
+                              <div className="text-[11px] text-slate-500">{row.name}</div>
                             </td>
                             <td className="py-2 px-2 text-center font-mono text-slate-500">
-                              <input
-                                type="text"
-                                value={row.unit || 'Month'}
-                                disabled={isPaymentLocked}
-                                onChange={(e) => handleUpdateStaff(row.id, { unit: e.target.value })}
-                                className="w-12 text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:outline-none text-xs font-mono"
-                              />
+                              {row.unit || 'Month'}
                             </td>
-                            <td className="py-2 px-2 text-right font-mono">
-                              <input
-                                type="number"
-                                step="any"
-                                value={row.rate}
-                                disabled={isPaymentLocked}
-                                onChange={(e) => handleUpdateStaff(row.id, { rate: parseFloat(e.target.value) || 0 })}
-                                className="w-24 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:outline-none text-xs font-mono font-semibold"
-                              />
+                            <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                              {fmt(row.rate)}
                             </td>
                             {isUsdModeActive && (
-                              <td className="py-2 px-2 text-right font-mono text-purple-700 dark:text-purple-300">
-                                <input
-                                  type="number"
-                                  step="any"
-                                  value={row.rateUsd || 0}
-                                  disabled={isPaymentLocked}
-                                  onChange={(e) => handleUpdateStaff(row.id, { rateUsd: parseFloat(e.target.value) || 0 })}
-                                  className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-purple-500 focus:outline-none text-xs font-mono"
-                                />
+                              <td className="py-2 px-2 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                                ${fmt(row.rateUsd || 0)}
                               </td>
                             )}
-                            <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
-                              <input
-                                type="number"
-                                step="any"
-                                value={row.contractQty}
-                                disabled={isPaymentLocked}
-                                onChange={(e) => handleUpdateStaff(row.id, { contractQty: parseFloat(e.target.value) || 0 })}
-                                className="w-16 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:outline-none text-xs font-mono"
-                              />
+                            <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                              {(Number(row.contractQty) || 0).toFixed(2)}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono font-medium text-slate-800 dark:text-slate-200">
+                            <td className="py-2 px-3 text-right font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
                               {fmt(row.contractAmount)}
                             </td>
-                            <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
+                            <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-500 border-l border-slate-100 dark:border-slate-800">
                               {(row.precedingQty || 0).toFixed(2)}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono text-slate-500">
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
                               {fmt(row.precedingAmount || 0)}
                             </td>
                             {isUsdModeActive && (
-                              <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-semibold">
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                                 ${(row.precedingAmountUsd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                             )}
-                            <td className="py-2 px-2 text-right font-mono font-bold text-blue-600 dark:text-blue-400 bg-blue-50/20 dark:bg-blue-950/20">
+                            <td className="py-2 px-2 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/15">
                               {derivedMM.toFixed(2)}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-blue-700 dark:text-blue-300 bg-blue-50/20 dark:bg-blue-950/20">
+                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-300 bg-blue-50/20 dark:bg-blue-950/15">
                               {fmt(row.thisInvoiceAmount)}
                             </td>
                             {isUsdModeActive && (
-                              <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20 dark:bg-purple-950/20">
+                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300 bg-blue-50/20 dark:bg-blue-950/15">
                                 ${(row.thisInvoiceAmountUsd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                             )}
-                            <td className="py-2 px-2 text-right font-mono font-semibold">
+                            <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
                               {(row.toDateQty || 0).toFixed(2)}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">
+                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
                               {fmt(row.toDateAmount)}
                             </td>
                             {isUsdModeActive && (
-                              <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20 dark:bg-purple-950/20">
+                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">
                                 ${(row.toDateAmountUsd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                             )}
-                            <td className="py-2 px-3 text-right font-mono text-slate-500">
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">
                               {fmt(row.remainingAmount)}
                             </td>
                             {isUsdModeActive && (
-                              <td className="py-2 px-3 text-right font-mono text-purple-600 dark:text-purple-400 bg-purple-50/20 font-semibold">
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">
                                 ${(row.remainingAmountUsd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                             )}
-                            <td className="py-2 px-2 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteStaff(row.id)}
-                                disabled={isPaymentLocked}
-                                className="p-1 text-slate-300 hover:text-rose-500 transition cursor-pointer"
-                                title="Remove staff row from invoice"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
                           </tr>
                         );
                       })}
-                      <tr className="bg-emerald-50/50 dark:bg-emerald-950/20 font-bold text-slate-900 dark:text-white border-t border-b border-emerald-200 dark:border-emerald-800/60 text-xs">
-                        <td className="py-2 px-3 font-bold" colSpan={3}>Sub-total ({group.categoryKey})</td>
-                        <td className="py-2 px-2 text-right">—</td>
-                        {isUsdModeActive && <td className="py-2 px-2 text-right">—</td>}
-                        <td className="py-2 px-2 text-right font-mono">{fmt(group.contractQty, 2)}</td>
-                        <td className="py-2 px-3 text-right font-mono">{fmt(group.contractAmount)}</td>
-                        <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">{fmt(group.precedingQty, 2)}</td>
-                        <td className="py-2 px-3 text-right font-mono text-slate-600 dark:text-slate-400">{fmt(group.precedingAmount)}</td>
+                      <tr className="bg-slate-50/90 dark:bg-slate-800/50 font-semibold text-slate-800 dark:text-slate-200 border-t border-slate-200 dark:border-slate-700 text-xs">
+                        <td className="py-2 px-3" colSpan={3}>Subtotal ({group.label})</td>
+                        <td className="py-2 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                        {isUsdModeActive && <td className="py-2 px-2 text-right text-slate-400">—</td>}
+                        <td className="py-2 px-2 text-right font-mono tabular-nums">{fmt(group.contractQty, 2)}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">{fmt(group.contractAmount)}</td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">{fmt(group.precedingQty, 2)}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">{fmt(group.precedingAmount)}</td>
                         {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300 font-bold">
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                             ${fmt(group.precedingAmountUsd)}
                           </td>
                         )}
-                        <td className="py-2 px-2 text-right font-mono font-bold text-blue-600 dark:text-blue-400">{fmt(group.thisInvoiceQty, 2)}</td>
-                        <td className="py-2 px-3 text-right font-mono font-bold text-blue-700 dark:text-blue-300">{fmt(group.thisInvoiceAmount)}</td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-400">{fmt(group.thisInvoiceQty, 2)}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-blue-700 dark:text-blue-300">{fmt(group.thisInvoiceAmount)}</td>
                         {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300">
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                             ${fmt(group.thisInvoiceAmountUsd)}
                           </td>
                         )}
-                        <td className="py-2 px-2 text-right font-mono font-semibold">{fmt(group.toDateQty, 2)}</td>
-                        <td className="py-2 px-3 text-right font-mono font-bold">{fmt(group.toDateAmount)}</td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{fmt(group.toDateQty, 2)}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">{fmt(group.toDateAmount)}</td>
                         {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300">
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                             ${fmt(group.toDateAmountUsd)}
                           </td>
                         )}
-                        <td className="py-2 px-3 text-right font-mono text-slate-500">{fmt(group.remainingAmount)}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">{fmt(group.remainingAmount)}</td>
                         {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold">
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">
                             ${fmt(group.remainingAmountUsd)}
                           </td>
                         )}
-                        <td></td>
                       </tr>
                     </React.Fragment>
                   ))
                 )}
               </tbody>
-              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-bold bg-slate-100/80 dark:bg-slate-800 text-xs">
-                <tr className="uppercase tracking-tight">
-                  <td colSpan={3} className="py-3 px-3 font-black text-slate-900 dark:text-white">Sub-Total 1 Construction Fees:</td>
-                  <td className="py-3 px-2 text-right">—</td>
-                  {isUsdModeActive && <td className="py-3 px-2 text-right">—</td>}
-                  <td className="py-3 px-2 text-right font-mono font-bold">{displayFeeRowsComputed.reduce((s, r) => s + r.contractQty, 0).toFixed(2)}</td>
-                  <td className="py-3 px-3 text-right font-mono font-bold">{fmt(subTotal1Contract)}</td>
-                  <td className="py-3 px-2 text-right font-mono text-slate-600 dark:text-slate-400">{displayFeeRowsComputed.reduce((s, r) => s + r.precedingQty, 0).toFixed(2)}</td>
-                  <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-slate-400">{fmt(subTotal1Preceding)}</td>
+              <tfoot className="border-t-2 border-slate-300 dark:border-slate-600 font-bold bg-slate-100 dark:bg-slate-800 text-xs">
+                <tr>
+                  <td colSpan={3} className="py-3 px-3 text-slate-900 dark:text-white">Total Staff Fees</td>
+                  <td className="py-3 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                  {isUsdModeActive && <td className="py-3 px-2 text-right text-slate-400">—</td>}
+                  <td className="py-3 px-2 text-right font-mono tabular-nums">{displayFeeRowsComputed.reduce((s, r) => s + r.contractQty, 0).toFixed(2)}</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums">{fmt(subTotal1Contract)}</td>
+                  <td className="py-3 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">{displayFeeRowsComputed.reduce((s, r) => s + r.precedingQty, 0).toFixed(2)}</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">{fmt(subTotal1Preceding)}</td>
                   {isUsdModeActive && (
-                    <td className="py-3 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal1PrecedingUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal1PrecedingUsd)}
                     </td>
                   )}
-                  <td className="py-3 px-2 text-right font-mono font-black text-blue-600 dark:text-blue-400">{displayFeeRowsComputed.reduce((s, r) => s + r.thisInvoiceQty, 0).toFixed(2)}</td>
-                  <td className="py-3 px-3 text-right font-mono font-black text-blue-700 dark:text-blue-300">{fmt(subTotal1ThisInvoice)} ETB</td>
+                  <td className="py-3 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-400">{displayFeeRowsComputed.reduce((s, r) => s + r.thisInvoiceQty, 0).toFixed(2)}</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-blue-700 dark:text-blue-300">{fmt(subTotal1ThisInvoice)}</td>
                   {isUsdModeActive && (
-                    <td className="py-3 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal1ThisInvoiceUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal1ThisInvoiceUsd)}
                     </td>
                   )}
-                  <td className="py-3 px-2 text-right font-mono font-bold">{displayFeeRowsComputed.reduce((s, r) => s + r.toDateQty, 0).toFixed(2)}</td>
-                  <td className="py-3 px-3 text-right font-mono font-black text-emerald-700 dark:text-emerald-300">{fmt(subTotal1ToDate)} ETB</td>
+                  <td className="py-3 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{displayFeeRowsComputed.reduce((s, r) => s + r.toDateQty, 0).toFixed(2)}</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">{fmt(subTotal1ToDate)}</td>
                   {isUsdModeActive && (
-                    <td className="py-3 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal1ToDateUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal1ToDateUsd)}
                     </td>
                   )}
-                  <td className="py-3 px-3 text-right font-mono font-bold text-slate-600 dark:text-slate-400">{fmt(subTotal1Remaining)} ETB</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">{fmt(subTotal1Remaining)}</td>
                   {isUsdModeActive && (
-                    <td className="py-3 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal1RemainingUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal1RemainingUsd)}
                     </td>
                   )}
-                  <td></td>
                 </tr>
               </tfoot>
             </table>
@@ -5037,371 +5116,365 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       )}
 
       {/* ========================================================================= */}
-      {/* SUB TOTAL 2: REIMBURSABLE OPERATING DIRECT COSTS COMPUTATION             */}
+      {/* TABLE 3: REIMBURSABLE EXPENSES (HIDDEN WHEN TABLE B IS REMOVED)           */}
       {/* ========================================================================= */}
-      {(activeTableTab === 'all' || activeTableTab === 'reimbursables') && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm space-y-3">
-          <div className="p-4 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {isReimbursableEnabled && (activeTableTab === 'all' || activeTableTab === 'reimbursables') && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-4 py-3.5 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-amber-600 text-white text-xs flex items-center justify-center font-mono font-bold">2</span>
-                  Sub Total 2: Reimbursable Operating Direct Costs Calculation
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center gap-1">
-                  <span>Linked to Contract Table 1 Item B / Table B</span>
-                </span>
-              </div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] flex items-center justify-center font-mono font-bold">3</span>
+                <span>Reimbursable Expenses</span>
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Linked to Contract Data Entry &amp; Remuneration (Table B). Rows and contract rates are read-only here.
+                {reimbSyncFeedback.status === 'synced' ? (
+                  <span className="ml-2 text-emerald-700 dark:text-emerald-400 font-medium">· Synced</span>
+                ) : (
+                  <span className="ml-2 text-rose-600 dark:text-rose-400 font-medium">· Sync error</span>
+                )}
+              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800 flex items-center gap-1.5 shadow-2xs font-mono">
-                <span>Sub-Total 2 Contract: <strong>{fmt(subTotal2Contract)} ETB</strong></span>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="text-slate-600 dark:text-slate-300">
+                Contract:{' '}
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {fmt(subTotal2Contract)} ETB
+                </span>
               </span>
 
-              {/* Real-time Sub Total 2 recalculation & sync status visual feedback */}
-              {reimbSyncFeedback.status === 'synced' ? (
-                <span className="px-2.5 py-1 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1.5 shadow-2xs" title="Sub Total 2 recalculated and synchronized with Contract Baseline Table B">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Sub Total 2 Synced & Verified</span>
-                </span>
-              ) : (
-                <span className="px-2.5 py-1 rounded-xl text-xs font-black bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200 border border-rose-400 dark:border-rose-700 flex items-center gap-1.5 shadow-xs animate-pulse">
-                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                  <span>Sync Failed: Sub Total 2 Error</span>
-                </span>
-              )}
-
-              {!isPaymentLocked && (
+              {onNavigateToContractAmount && (
                 <button
                   type="button"
-                  onClick={handleAddReimbursable}
-                  className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  onClick={onNavigateToContractAmount}
+                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer inline-flex items-center gap-1"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>+ Add Expense Item</span>
+                  <span>Edit Table B</span>
+                  <ExternalLink className="w-3 h-3" />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Immediate Visual Alert if Row Validation or Synchronization Fails */}
           {reimbSyncFeedback.status === 'error' && (
-            <div className="mx-4 mt-2 p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200 shadow-sm animate-fadeIn">
+            <div className="mx-4 mt-3 px-3 py-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                <div>
-                  <span className="font-black">Sub Total 2 Recalculation / Row Sync Failure: </span>
-                  <span className="font-medium">{reimbSyncFeedback.message}</span>
-                </div>
+                <span>{reimbSyncFeedback.message}</span>
               </div>
               <button
                 type="button"
                 onClick={() => syncReimbursablesToContractBaseline(reimbursableRows)}
-                className="px-3 py-1 bg-rose-200 hover:bg-rose-300 dark:bg-rose-900 text-rose-900 dark:text-rose-100 rounded-xl font-bold text-[11px] transition cursor-pointer self-start sm:self-center"
+                className="px-2.5 py-1 bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 rounded-md font-semibold text-[11px] transition cursor-pointer shrink-0"
               >
-                Re-validate & Sync Now
+                Retry Sync
               </button>
             </div>
           )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300 uppercase tracking-wider font-black border-b border-slate-200 dark:border-slate-700">
-                  <th className="py-2.5 px-3 w-10 text-center">#</th>
-                  <th className="py-2.5 px-3 min-w-[220px]">Item Description</th>
-                  <th className="py-2.5 px-2 text-center w-16">Unit</th>
-                  <th className="py-2.5 px-2 text-right min-w-[95px]">Unit Price (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-2 text-right min-w-[90px] text-purple-700 dark:text-purple-300">Unit Price (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[80px]">Contract Qty</th>
-                  <th className="py-2.5 px-3 text-right min-w-[110px]">Contract Amount (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300">Contract Amount (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[100px]">Preceding</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300 bg-purple-100/40 font-bold">Preceding (USD)</th>}
-                  <th className="py-2.5 px-2 text-center min-w-[90px] bg-amber-100/50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-200">This Inv Qty</th>
-                  <th className="py-2.5 px-3 text-right min-w-[115px] bg-amber-100/50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-200">This Inv (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300 bg-purple-100/40 dark:bg-purple-950/40">This Inv (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[80px]">To-Date Qty</th>
-                  <th className="py-2.5 px-3 text-right min-w-[110px]">To-Date (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[100px] text-purple-700 dark:text-purple-300 bg-purple-100/40 font-bold">To-Date (USD)</th>}
-                  <th className="py-2.5 px-3 text-right min-w-[110px] text-emerald-700 dark:text-emerald-400">Remaining (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[100px] text-purple-600 dark:text-purple-400 font-semibold bg-purple-50/20">Remaining (USD)</th>}
-                  <th className="py-2.5 px-2 text-center w-12">Act</th>
+              <thead className="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                <tr className="border-b border-slate-200/80 dark:border-slate-700/80">
+                  <th colSpan={3} className="py-1.5 px-3 font-semibold text-slate-600 dark:text-slate-300">Expense Item</th>
+                  <th colSpan={isUsdModeActive ? 5 : 3} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Contract</th>
+                  <th colSpan={isUsdModeActive ? 2 : 1} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Previous</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300">This Invoice</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Total to Date</th>
+                  <th colSpan={isUsdModeActive ? 2 : 1} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Remaining</th>
+                </tr>
+                <tr className="text-[10px] uppercase tracking-wider font-semibold">
+                  <th className="py-2 px-3 w-10 text-center">#</th>
+                  <th className="py-2 px-3 min-w-[220px]">Description</th>
+                  <th className="py-2 px-2 text-center w-14">Unit</th>
+                  <th className="py-2 px-2 text-right min-w-[92px] border-l border-slate-200 dark:border-slate-700">Rate (ETB)</th>
+                  {isUsdModeActive && <th className="py-2 px-2 text-right min-w-[85px] text-purple-700 dark:text-purple-300">Rate (USD)</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px]">Qty</th>
+                  <th className="py-2 px-3 text-right min-w-[105px]">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-right min-w-[105px] border-l border-slate-200 dark:border-slate-700">Qty / ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[90px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-center min-w-[78px] border-l border-slate-200 dark:border-slate-700 bg-amber-50/50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300">Qty</th>
+                  <th className="py-2 px-3 text-right min-w-[115px] bg-amber-50/50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] bg-amber-50/50 dark:bg-amber-950/20 text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px] border-l border-slate-200 dark:border-slate-700">Qty</th>
+                  <th className="py-2 px-3 text-right min-w-[105px]">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-3 text-right min-w-[105px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans text-xs">
-                {reimbursableRowsComputed.length === 0 ? (
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {reimbursableRowsComputed.length === 0 && !showReimbSubTableHeaders ? (
                   <tr>
-                    <td colSpan={isUsdModeActive ? 19 : 13} className="py-8 text-center text-slate-400">
-                      No reimbursable operating expenses defined in Contract Baseline. Click "+ Add Expense Item" to add.
+                    <td colSpan={isUsdModeActive ? 18 : 12} className="py-10 text-center text-slate-400">
+                      No reimbursable items defined in Contract Data Entry &amp; Remuneration (Table B).
+                    </td>
+                  </tr>
+                ) : reimbursableSubTableGroups.length === 0 ? (
+                  <tr>
+                    <td colSpan={isUsdModeActive ? 18 : 12} className="py-10 text-center text-slate-400">
+                      No reimbursable sub-tables defined in Contract Data Entry &amp; Remuneration (Table B).
                     </td>
                   </tr>
                 ) : (
-                  reimbursableRowsComputed.map((row, idx) => {
-                    const isRowInError = reimbSyncFeedback.invalidRowId === row.id ||
-                      (row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)) ||
-                      (row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)) ||
-                      (row.thisInvoiceQty !== undefined && (isNaN(row.thisInvoiceQty) || row.thisInvoiceQty < 0)) ||
-                      (row.thisInvoiceAmount !== undefined && (isNaN(row.thisInvoiceAmount) || row.thisInvoiceAmount < 0)) ||
-                      !row.description?.trim();
+                  reimbursableSubTableGroups.map((group) => (
+                    <React.Fragment key={group.categoryKey}>
+                      {showReimbSubTableHeaders && (
+                        <tr className="bg-amber-50/60 dark:bg-amber-950/30 font-semibold text-amber-900 dark:text-amber-200 border-t border-b border-amber-200/70 dark:border-amber-800/60">
+                          <td className="py-2 px-3 text-left text-[11px] uppercase tracking-wider" colSpan={isUsdModeActive ? 18 : 12}>
+                            {group.label}
+                          </td>
+                        </tr>
+                      )}
+                      {group.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={isUsdModeActive ? 18 : 12} className="py-4 text-center text-[11px] text-slate-400 italic">
+                            No items in this sub-table.
+                          </td>
+                        </tr>
+                      ) : (
+                        group.rows.map((row, idx) => {
+                          const isRowInError = reimbSyncFeedback.invalidRowId === row.id ||
+                            (row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)) ||
+                            (row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)) ||
+                            (row.thisInvoiceQty !== undefined && (isNaN(row.thisInvoiceQty) || row.thisInvoiceQty < 0)) ||
+                            (row.thisInvoiceAmount !== undefined && (isNaN(row.thisInvoiceAmount) || row.thisInvoiceAmount < 0)) ||
+                            !row.description?.trim();
 
-                    return (
-                    <tr 
-                      key={row.id} 
-                      className={`transition ${
-                        isRowInError 
-                          ? 'bg-rose-50/70 dark:bg-rose-950/40 border-l-4 border-l-rose-500' 
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                      }`}
-                    >
-                      <td className="py-2 px-3 text-center font-mono text-slate-400 font-bold">
-                        <input
-                          type="text"
-                          value={row.no || String(idx + 1)}
-                          disabled={isPaymentLocked}
-                          onChange={(e) => handleUpdateReimbursable(row.id, { no: e.target.value })}
-                          className="w-10 text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-xs font-mono font-bold"
-                        />
-                      </td>
-                      <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                        <div className="flex flex-col gap-0.5">
-                          <input
-                            type="text"
-                            value={row.description}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateReimbursable(row.id, { description: e.target.value })}
-                            className={`w-full bg-transparent border-b text-xs font-bold focus:outline-none ${
-                              !row.description?.trim() 
-                                ? 'border-rose-500 bg-rose-100/50 text-rose-800' 
-                                : 'border-transparent hover:border-slate-300 focus:border-amber-500'
-                            }`}
-                          />
-                          <input
-                            type="text"
-                            placeholder="Contractual basis / justification"
-                            value={row.basis || ''}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateReimbursable(row.id, { basis: e.target.value })}
-                            className="w-full bg-transparent border-b border-transparent hover:border-slate-200 focus:border-amber-400 focus:outline-none text-[10px] text-slate-400 italic"
-                          />
-                        </div>
-                      </td>
-                      <td className="py-2 px-2 text-center font-mono text-slate-500">
-                        <input
-                          type="text"
-                          value={row.unit}
-                          disabled={isPaymentLocked}
-                          onChange={(e) => handleUpdateReimbursable(row.id, { unit: e.target.value })}
-                          className="w-12 text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-xs font-mono"
-                        />
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono">
-                        <input
-                          type="number"
-                          step="any"
-                          value={row.rate}
-                          disabled={isPaymentLocked}
-                          onChange={(e) => handleUpdateReimbursable(row.id, { rate: parseFloat(e.target.value) })}
-                          className={`w-24 text-right bg-transparent border-b text-xs font-mono focus:outline-none ${
-                            row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)
-                              ? 'border-rose-500 bg-rose-100/50 text-rose-800 font-bold'
-                              : 'border-transparent hover:border-slate-300 focus:border-amber-500'
-                          }`}
-                        />
-                      </td>
-                      {isUsdModeActive && (
-                        <td className="py-2 px-2 text-right font-mono text-purple-700 dark:text-purple-300">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.rateUsd || 0}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateReimbursable(row.id, { rateUsd: parseFloat(e.target.value) })}
-                            className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-purple-500 focus:outline-none text-xs font-mono"
-                          />
-                        </td>
+                          return (
+                            <tr
+                              key={row.id}
+                              className={`transition ${
+                                isRowInError
+                                  ? 'bg-rose-50/70 dark:bg-rose-950/30'
+                                  : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                              }`}
+                            >
+                              <td className="py-2 px-3 text-center font-mono tabular-nums text-slate-400">
+                                {row.no || String(idx + 1)}
+                              </td>
+                              <td className="py-2 px-3">
+                                <div className="text-xs font-medium text-slate-900 dark:text-slate-100">{row.description}</div>
+                                {row.basis && (
+                                  <div className="text-[11px] text-slate-400">{row.basis}</div>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-center font-mono text-slate-500">
+                                {row.unit}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                                {fmt(row.rate)}
+                              </td>
+                              {isUsdModeActive && (
+                                <td className="py-2 px-2 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                                  ${fmt(row.rateUsd || 0)}
+                                </td>
+                              )}
+                              <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {Number(row.contractQty || 0).toFixed(2)}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
+                                {fmt(row.contractAmount)}
+                              </td>
+                              {isUsdModeActive && (
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                                  ${fmt(row.contractAmountUsd || 0)}
+                                </td>
+                              )}
+                              <td className="py-2 px-2 text-right font-mono tabular-nums border-l border-slate-100 dark:border-slate-800">
+                                <div className="flex flex-col items-end gap-0.5">
+                                  <label className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                                    <span>Qty</span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={row.precedingQty}
+                                      disabled={isPaymentLocked}
+                                      onChange={(e) => handleUpdateReimbursable(row.id, { precedingQty: parseFloat(e.target.value) || 0 })}
+                                      className="w-14 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-[11px] text-slate-600 dark:text-slate-300 font-mono tabular-nums"
+                                    />
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                                    <span>Amt</span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={row.precedingAmount}
+                                      disabled={isPaymentLocked}
+                                      onChange={(e) => handleUpdateReimbursable(row.id, { precedingAmount: parseFloat(e.target.value) || 0 })}
+                                      className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-[11px] text-slate-500 font-mono tabular-nums"
+                                    />
+                                  </label>
+                                </div>
+                              </td>
+                              {isUsdModeActive && (
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                                  ${fmt(row.precedingAmountUsd || 0)}
+                                </td>
+                              )}
+                              <td className="py-2 px-2 text-center border-l border-slate-100 dark:border-slate-800 bg-amber-50/25 dark:bg-amber-950/15">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  value={row.thisInvoiceQty}
+                                  disabled={isPaymentLocked}
+                                  onChange={(e) => {
+                                    const qty = parseFloat(e.target.value) || 0;
+                                    handleUpdateReimbursable(row.id, {
+                                      thisInvoiceQty: qty,
+                                      thisInvoiceAmount: Number((qty * row.rate).toFixed(2)),
+                                      thisInvoiceAmountUsd: isUsdModeActive ? Number((qty * (row.rateUsd || 0)).toFixed(2)) : 0
+                                    });
+                                  }}
+                                  className={`w-16 text-right px-1.5 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                                    isPaymentLocked
+                                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                                      : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:border-amber-500 focus:ring-1 focus:ring-amber-500/30'
+                                  }`}
+                                />
+                              </td>
+                              <td className="py-2 px-3 text-right bg-amber-50/25 dark:bg-amber-950/15">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={row.thisInvoiceAmount}
+                                  disabled={isPaymentLocked}
+                                  title="Calculated from Qty × Rate, or enter a custom ETB amount"
+                                  onChange={(e) => handleUpdateReimbursable(row.id, { thisInvoiceAmount: parseFloat(e.target.value) || 0 })}
+                                  className={`w-26 text-right px-1.5 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                                    isPaymentLocked
+                                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                                      : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 focus:border-amber-500 focus:ring-1 focus:ring-amber-500/30'
+                                  }`}
+                                />
+                              </td>
+                              {isUsdModeActive && (
+                                <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold bg-amber-50/25 dark:bg-amber-950/15 text-purple-700 dark:text-purple-300">
+                                  ${fmt(row.thisInvoiceAmountUsd || (row.thisInvoiceQty * (row.rateUsd || 0)))}
+                                </td>
+                              )}
+                              <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                                {row.toDateQty.toFixed(2)}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                                {fmt(row.toDateAmount)}
+                              </td>
+                              {isUsdModeActive && (
+                                <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">
+                                  ${fmt(row.toDateAmountUsd || 0)}
+                                </td>
+                              )}
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">
+                                {fmt(Math.max(0, row.contractAmount - row.toDateAmount))}
+                              </td>
+                              {isUsdModeActive && (
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">
+                                  ${fmt(row.remainingAmountUsd || 0)}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })
                       )}
-                      <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
-                        <input
-                          type="number"
-                          step="any"
-                          value={row.contractQty}
-                          disabled={isPaymentLocked}
-                          onChange={(e) => handleUpdateReimbursable(row.id, { contractQty: parseFloat(e.target.value) })}
-                          className={`w-16 text-right bg-transparent border-b text-xs font-mono focus:outline-none ${
-                            row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)
-                              ? 'border-rose-500 bg-rose-100/50 text-rose-800 font-bold'
-                              : 'border-transparent hover:border-slate-300 focus:border-amber-500'
-                          }`}
-                        />
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
-                        {fmt(row.contractAmount)}
-                      </td>
-                      {isUsdModeActive && (
-                        <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300">
-                          ${fmt(row.contractAmountUsd || 0)}
-                        </td>
+                      {reimbursableSubTableGroups.length > 1 && (
+                        <tr className="bg-amber-50/35 dark:bg-amber-950/20 font-semibold text-slate-800 dark:text-slate-200 border-t border-amber-200/60 dark:border-amber-800/50 text-xs">
+                          <td className="py-2 px-3" colSpan={isUsdModeActive ? 6 : 5}>
+                            Subtotal ({group.label})
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{fmt(group.contractAmount)}</td>
+                          {isUsdModeActive && (
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                              ${fmt(group.contractAmountUsd)}
+                            </td>
+                          )}
+                          <td className="py-2 px-3 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">
+                            {fmt(group.precedingAmount)}
+                          </td>
+                          {isUsdModeActive && (
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                              ${fmt(group.precedingAmountUsd)}
+                            </td>
+                          )}
+                          <td className="py-2 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                            {fmt(group.thisInvoiceAmount)}
+                          </td>
+                          {isUsdModeActive && (
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                              ${fmt(group.thisInvoiceAmountUsd)}
+                            </td>
+                          )}
+                          <td className="py-2 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{fmt(group.toDateAmount)}</td>
+                          {isUsdModeActive && (
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                              ${fmt(group.toDateAmountUsd)}
+                            </td>
+                          )}
+                          <td className="py-2 px-3 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">
+                            {fmt(group.remainingAmount)}
+                          </td>
+                          {isUsdModeActive && (
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">
+                              ${fmt(group.remainingAmountUsd)}
+                            </td>
+                          )}
+                        </tr>
                       )}
-                      <td className="py-2 px-2 text-right font-mono text-slate-500">
-                        <div className="flex flex-col items-end gap-1">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.precedingQty}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateReimbursable(row.id, { precedingQty: parseFloat(e.target.value) || 0 })}
-                            className="w-16 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-[10px] font-mono"
-                          />
-                          <input
-                            type="number"
-                            step="any"
-                            placeholder="Prev. Amt"
-                            value={row.precedingAmount}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateReimbursable(row.id, { precedingAmount: parseFloat(e.target.value) || 0 })}
-                            className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-[9px] font-mono text-slate-400"
-                          />
-                        </div>
-                      </td>
-                      {isUsdModeActive && (
-                        <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-semibold">
-                          ${fmt(row.precedingAmountUsd || 0)}
-                        </td>
-                      )}
-                      <td className="py-2 px-2 text-center bg-amber-50/30 dark:bg-amber-950/20">
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          value={row.thisInvoiceQty}
-                          disabled={isPaymentLocked}
-                          onChange={(e) => {
-                            const qty = parseFloat(e.target.value) || 0;
-                            handleUpdateReimbursable(row.id, { 
-                              thisInvoiceQty: qty,
-                              thisInvoiceAmount: Number((qty * row.rate).toFixed(2)),
-                              thisInvoiceAmountUsd: isUsdModeActive ? Number((qty * (row.rateUsd || 0)).toFixed(2)) : 0
-                            });
-                          }}
-                          className={`w-20 text-center px-1.5 py-1 rounded border font-mono font-bold text-xs ${
-                            isPaymentLocked
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200'
-                              : 'border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-700 focus:ring-1 focus:ring-amber-500 shadow-xs'
-                          }`}
-                        />
-                      </td>
-                      <td className="py-2 px-3 text-right bg-amber-50/40 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200">
-                        <div className="flex flex-col items-end gap-1">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.thisInvoiceAmount}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateReimbursable(row.id, { thisInvoiceAmount: parseFloat(e.target.value) || 0 })}
-                            className={`w-28 text-right px-1.5 py-1 rounded border font-mono font-bold text-xs ${
-                              isPaymentLocked
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200'
-                                : 'border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 focus:ring-1 focus:ring-amber-500 shadow-xs'
-                            }`}
-                          />
-                          <span className="text-[9px] opacity-50 uppercase tracking-tighter">Amount Override</span>
-                        </div>
-                      </td>
-                      {isUsdModeActive && (
-                        <td className="py-2 px-3 text-right font-mono font-bold bg-purple-50/20 text-purple-700 dark:text-purple-300">
-                          ${fmt(row.thisInvoiceAmountUsd || (row.thisInvoiceQty * (row.rateUsd || 0)))}
-                        </td>
-                      )}
-                      <td className="py-2 px-2 text-right font-mono font-semibold">
-                        {row.toDateQty.toFixed(2)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono font-bold">
-                        {fmt(row.toDateAmount)}
-                      </td>
-                      {isUsdModeActive && (
-                        <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">
-                          ${fmt(row.toDateAmountUsd || 0)}
-                        </td>
-                      )}
-                      <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                        {fmt(Math.max(0, row.contractAmount - row.toDateAmount))}
-                      </td>
-                      {isUsdModeActive && (
-                        <td className="py-2 px-3 text-right font-mono text-purple-600 dark:text-purple-400 bg-purple-50/20 font-semibold">
-                          ${fmt(row.remainingAmountUsd || 0)}
-                        </td>
-                      )}
-                      <td className="py-2 px-2 text-center">
-                        {!isPaymentLocked && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteReimbursable(row.id)}
-                            className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition cursor-pointer"
-                            title="Delete Reimbursable Item"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-bold bg-amber-50/50 dark:bg-slate-800 text-xs">
+                    </React.Fragment>
+                  ))
+                )}
+              </tbody>
+              <tfoot className="border-t-2 border-slate-300 dark:border-slate-600 font-bold bg-slate-100 dark:bg-slate-800 text-xs">
                 <tr>
-                  <td colSpan={isUsdModeActive ? 6 : 5} className="py-2.5 px-3 text-amber-900 dark:text-amber-200 uppercase text-[10px] font-black">
-                    Sub-Total 2 (Reimbursable Direct Operating Costs):
+                  <td colSpan={isUsdModeActive ? 6 : 5} className="py-3 px-3 text-slate-900 dark:text-white">
+                    Total Reimbursable Expenses
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white font-black">
-                    {fmt(subTotal2Contract)} ETB
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 dark:text-white">
+                    {fmt(subTotal2Contract)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal2ContractUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal2ContractUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-2 text-right font-mono text-slate-500">
+                  <td className="py-3 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">
                     {fmt(subTotal2Preceding)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal2PrecedingUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal2PrecedingUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-2 text-center font-mono text-amber-700 dark:text-amber-300 bg-amber-100/30">
-                    -
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-amber-800 dark:text-amber-200 bg-amber-100/30 font-black">
-                    {fmt(subTotal2ThisInvoice)} ETB
+                  <td className="py-3 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-800 dark:text-amber-200">
+                    {fmt(subTotal2ThisInvoice)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-100/20">
-                      ${fmt(subTotal2ThisInvoiceUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal2ThisInvoiceUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
-                    -
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white font-black">
-                    {fmt(subTotal2ToDate)} ETB
+                  <td className="py-3 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 dark:text-white">
+                    {fmt(subTotal2ToDate)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal2ToDateUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal2ToDateUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400 font-black">
-                    {fmt(subTotal2Remaining)} ETB
+                  <td className="py-3 px-3 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400">
+                    {fmt(subTotal2Remaining)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal2RemainingUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal2RemainingUsd)}
                     </td>
                   )}
-                  <td></td>
                 </tr>
               </tfoot>
             </table>
@@ -5410,273 +5483,253 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       )}
 
       {/* ========================================================================= */}
-      {/* SUB TOTAL 3: DEFECT LIABILITY PERSONNEL ALLOCATION COMPUTATION           */}
+      {/* TABLE 4: DEFECT LIABILITY PERIOD (DLP) STAFF                              */}
+      {/* Active ONLY when the project is on DLP (Completed / Completed and Closed) */}
       {/* ========================================================================= */}
-      {(activeTableTab === 'all' || activeTableTab === 'dlp') && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm space-y-3">
-          <div className="p-4 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {isProjectInDlp && (activeTableTab === 'all' || activeTableTab === 'dlp') && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-4 py-3.5 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white text-xs flex items-center justify-center font-mono font-bold">3</span>
-                  Sub Total 3: Defect Liability Period (DLP) Personnel Allocation
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800 flex items-center gap-1">
-                  <span>Linked to Contract Table 3 (DLP Remuneration Schedule)</span>
-                </span>
-              </div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] flex items-center justify-center font-mono font-bold">{dlpTableNo}</span>
+                <span>DLP Staff Fees</span>
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {projectDlpInfo.statusLabel} · {projectDlpInfo.countdownText} · Linked to Contract Schedule (Table 3). Rows and rates are read-only here.
+              </p>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-3 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <span>
+                This month:{' '}
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {fmt(subTotal3ThisInvoice)} ETB
+                </span>
+              </span>
+              {onNavigateToContractAmount && (
+                <button
+                  type="button"
+                  onClick={onNavigateToContractAmount}
+                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer inline-flex items-center gap-1"
+                >
+                  <span>Edit Contract</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
             </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300 uppercase tracking-wider font-black border-b border-slate-200 dark:border-slate-700">
-                  <th className="py-2.5 px-3 w-10 text-center">#</th>
-                  <th className="py-2.5 px-3 min-w-[220px]">DLP Personnel Position & Name</th>
-                  <th className="py-2.5 px-2 text-center w-16">Unit</th>
-                  <th className="py-2.5 px-2 text-right min-w-[105px]">Unit Price (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-2 text-right min-w-[100px] text-purple-700 dark:text-purple-300">Unit Price (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[85px]">Contract MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[110px]">Contract Amount (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300">Contract Amount (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[100px]">Preceding</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300 bg-purple-100/40 font-bold">Preceding (USD)</th>}
-                  <th className="py-2.5 px-2 text-center min-w-[90px] bg-indigo-100/50 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200">This Inv MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[115px] bg-indigo-100/50 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200">This Inv (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300 bg-purple-100/40 dark:bg-purple-950/40">This Inv (USD)</th>}
-                  <th className="py-2.5 px-2 text-right min-w-[80px]">To-Date MM</th>
-                  <th className="py-2.5 px-3 text-right min-w-[110px]">To-Date (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[100px] text-purple-700 dark:text-purple-300 bg-purple-100/40 font-bold">To-Date (USD)</th>}
-                  <th className="py-2.5 px-3 text-right min-w-[110px] text-emerald-700 dark:text-emerald-400">Remaining (ETB)</th>
-                  {isUsdModeActive && <th className="py-2.5 px-3 text-right min-w-[100px] text-purple-600 dark:text-purple-400 font-semibold bg-purple-50/20">Remaining (USD)</th>}
-                  <th className="py-2.5 px-2 text-center w-12">Act</th>
+              <thead className="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                <tr className="border-b border-slate-200/80 dark:border-slate-700/80">
+                  <th colSpan={3} className="py-1.5 px-3 font-semibold text-slate-600 dark:text-slate-300">DLP Staff</th>
+                  <th colSpan={isUsdModeActive ? 5 : 3} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Contract</th>
+                  <th colSpan={isUsdModeActive ? 2 : 1} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Previous</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300">This Invoice</th>
+                  <th colSpan={isUsdModeActive ? 3 : 2} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Total to Date</th>
+                  <th colSpan={isUsdModeActive ? 2 : 1} className="py-1.5 px-2 text-center font-semibold border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Remaining</th>
+                </tr>
+                <tr className="text-[10px] uppercase tracking-wider font-semibold">
+                  <th className="py-2 px-3 w-10 text-center">#</th>
+                  <th className="py-2 px-3 min-w-[210px]">Position & Name</th>
+                  <th className="py-2 px-2 text-center w-14">Unit</th>
+                  <th className="py-2 px-2 text-right min-w-[92px] border-l border-slate-200 dark:border-slate-700">Rate (ETB)</th>
+                  {isUsdModeActive && <th className="py-2 px-2 text-right min-w-[85px] text-purple-700 dark:text-purple-300">Rate (USD)</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px]">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[105px]">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-right min-w-[105px] border-l border-slate-200 dark:border-slate-700">MM / ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[90px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-center min-w-[78px] border-l border-slate-200 dark:border-slate-700 bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-800 dark:text-indigo-300">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[115px] bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-800 dark:text-indigo-300">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] bg-indigo-50/50 dark:bg-indigo-950/20 text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-2 text-right min-w-[65px] border-l border-slate-200 dark:border-slate-700">MM</th>
+                  <th className="py-2 px-3 text-right min-w-[105px]">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
+                  <th className="py-2 px-3 text-right min-w-[105px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                  {isUsdModeActive && <th className="py-2 px-3 text-right min-w-[95px] text-purple-700 dark:text-purple-300">USD</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans text-xs">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                 {defectRowsComputed.length === 0 ? (
                   <tr>
-                    <td colSpan={isUsdModeActive ? 19 : 13} className="py-8 text-center text-slate-400">
-                      No DLP personnel allocation rows defined in Contract Baseline.
+                    <td colSpan={isUsdModeActive ? 18 : 12} className="py-10 text-center text-slate-400">
+                      No DLP staff entries are defined in Contract Data Entry &amp; Remuneration (Table 3).
                     </td>
                   </tr>
                 ) : (
-                  defectRowsComputed.map((row, idx) => {
-                    const thisInvoiceAmountUsd = isUsdModeActive ? (row.thisInvoiceQty * (row.rateUsd || 0)) : 0;
-                    return (
-                      <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                        <td className="py-2 px-3 text-center font-mono text-slate-400 font-bold">{idx + 1}</td>
-                        <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                          <input
-                            type="text"
-                            value={row.position}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateDefectRow(row.id, { position: e.target.value })}
-                            className="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-xs font-medium"
-                          />
+                  defectRowsComputed.map((row, idx) => (
+                    <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
+                      <td className="py-2 px-3 text-center font-mono tabular-nums text-slate-400">{idx + 1}</td>
+                      <td className="py-2 px-3 font-medium text-slate-800 dark:text-slate-200">
+                        {row.position}
+                      </td>
+                      <td className="py-2 px-2 text-center font-mono text-slate-500">
+                        {row.unit || 'Month'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                        {fmt(row.rate)}
+                      </td>
+                      {isUsdModeActive && (
+                        <td className="py-2 px-2 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                          ${fmt(row.rateUsd || 0)}
                         </td>
-                        <td className="py-2 px-2 text-center font-mono text-slate-500">
-                          <input
-                            type="text"
-                            value={row.unit || 'Month'}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateDefectRow(row.id, { unit: e.target.value })}
-                            className="w-16 text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-xs font-mono"
-                          />
+                      )}
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {Number(row.contractQty || 0).toFixed(2)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
+                        {fmt(row.contractAmount)}
+                      </td>
+                      {isUsdModeActive && (
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                          ${fmt(row.contractAmountUsd || 0)}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.rate}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateDefectRow(row.id, { rate: parseFloat(e.target.value) || 0 })}
-                            className="w-24 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-xs font-mono"
-                          />
-                        </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-2 text-right font-mono text-purple-700 dark:text-purple-300">
-                            <input
-                              type="number"
-                              step="any"
-                              value={row.rateUsd || 0}
-                              disabled={isPaymentLocked}
-                              onChange={(e) => handleUpdateDefectRow(row.id, { rateUsd: parseFloat(e.target.value) || 0 })}
-                              className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-purple-500 focus:outline-none text-xs font-mono"
-                            />
-                          </td>
-                        )}
-                        <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.contractQty}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => handleUpdateDefectRow(row.id, { contractQty: parseFloat(e.target.value) || 0 })}
-                            className="w-16 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-xs font-mono"
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
-                          {fmt(row.contractAmount)}
-                        </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300">
-                            ${fmt(row.contractAmountUsd || 0)}
-                          </td>
-                        )}
-                        <td className="py-2 px-2 text-right font-mono text-slate-500">
-                          <div className="flex flex-col items-end gap-1">
+                      )}
+                      <td className="py-2 px-2 text-right font-mono tabular-nums border-l border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-col items-end gap-0.5">
+                          <label className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                            <span>MM</span>
                             <input
                               type="number"
                               step="any"
                               value={row.precedingQty}
                               disabled={isPaymentLocked}
                               onChange={(e) => handleUpdateDefectRow(row.id, { precedingQty: parseFloat(e.target.value) || 0 })}
-                              className="w-16 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-[10px] font-mono"
+                              className="w-14 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-[11px] text-slate-600 dark:text-slate-300 font-mono tabular-nums"
                             />
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                            <span>Amt</span>
                             <input
                               type="number"
                               step="any"
-                              placeholder="Prev. Amt"
                               value={row.precedingAmount}
                               disabled={isPaymentLocked}
                               onChange={(e) => handleUpdateDefectRow(row.id, { precedingAmount: parseFloat(e.target.value) || 0 })}
-                              className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-[9px] font-mono text-slate-400"
+                              className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none text-[11px] text-slate-500 font-mono tabular-nums"
                             />
-                          </div>
+                          </label>
+                        </div>
+                      </td>
+                      {isUsdModeActive && (
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                          ${fmt(row.precedingAmountUsd || 0)}
                         </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-semibold">
-                            ${fmt(row.precedingAmountUsd || 0)}
-                          </td>
-                        )}
-                        <td className="py-2 px-2 text-center bg-indigo-50/30 dark:bg-indigo-950/20">
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            max={row.contractQty || 12}
-                            value={row.thisInvoiceQty}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => {
-                              const mm = parseFloat(e.target.value) || 0;
-                              handleUpdateDefectRow(row.id, { 
-                                thisInvoiceQty: mm,
-                                thisInvoiceAmount: Number((mm * row.rate).toFixed(2)),
-                                thisInvoiceAmountUsd: isUsdModeActive ? Number((mm * (row.rateUsd || 0)).toFixed(2)) : 0
-                              });
-                            }}
-                            className={`w-20 text-center px-1.5 py-1 rounded border font-mono font-bold text-xs ${
-                              isPaymentLocked
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200'
-                                : 'border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 focus:ring-1 focus:ring-indigo-500'
-                            }`}
-                          />
+                      )}
+                      <td className="py-2 px-2 text-center border-l border-slate-100 dark:border-slate-800 bg-indigo-50/25 dark:bg-indigo-950/15">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          max={row.contractQty || 12}
+                          value={row.thisInvoiceQty}
+                          disabled={isPaymentLocked}
+                          onChange={(e) => {
+                            const mm = parseFloat(e.target.value) || 0;
+                            handleUpdateDefectRow(row.id, {
+                              thisInvoiceQty: mm,
+                              thisInvoiceAmount: Number((mm * row.rate).toFixed(2)),
+                              thisInvoiceAmountUsd: isUsdModeActive ? Number((mm * (row.rateUsd || 0)).toFixed(2)) : 0
+                            });
+                          }}
+                          className={`w-16 text-right px-1.5 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                            isPaymentLocked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                              : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30'
+                          }`}
+                        />
+                      </td>
+                      <td className="py-2 px-3 text-right bg-indigo-50/25 dark:bg-indigo-950/15">
+                        <input
+                          type="number"
+                          step="any"
+                          value={row.computedThisAmount}
+                          disabled={isPaymentLocked}
+                          title="Calculated from MM × Rate, or enter a custom ETB amount"
+                          onChange={(e) => handleUpdateDefectRow(row.id, { thisInvoiceAmount: parseFloat(e.target.value) || 0 })}
+                          className={`w-26 text-right px-1.5 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                            isPaymentLocked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                              : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-indigo-800 dark:text-indigo-200 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30'
+                          }`}
+                        />
+                      </td>
+                      {isUsdModeActive && (
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold bg-indigo-50/25 dark:bg-indigo-950/15 text-purple-700 dark:text-purple-300">
+                          ${fmt(row.thisInvoiceAmountUsd || (row.thisInvoiceQty * (row.rateUsd || 0)))}
                         </td>
-                        <td className="py-2 px-3 text-right bg-indigo-50/40 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300">
-                          <div className="flex flex-col items-end gap-1">
-                            <input
-                              type="number"
-                              step="any"
-                              value={row.computedThisAmount}
-                              disabled={isPaymentLocked}
-                              onChange={(e) => handleUpdateDefectRow(row.id, { thisInvoiceAmount: parseFloat(e.target.value) || 0 })}
-                              className={`w-28 text-right px-1.5 py-1 rounded border font-mono font-bold text-xs ${
-                                isPaymentLocked
-                                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200'
-                                  : 'border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 focus:ring-1 focus:ring-indigo-500 shadow-xs'
-                              }`}
-                            />
-                            <span className="text-[9px] opacity-50 uppercase tracking-tighter">Amount Override</span>
-                          </div>
+                      )}
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                        {row.toDateQty.toFixed(2)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                        {fmt(row.toDateAmount)}
+                      </td>
+                      {isUsdModeActive && (
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">
+                          ${fmt(row.toDateAmountUsd || 0)}
                         </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono font-bold bg-purple-50/20 text-purple-700 dark:text-purple-300">
-                            ${fmt(row.thisInvoiceAmountUsd || (row.thisInvoiceQty * (row.rateUsd || 0)))}
-                          </td>
-                        )}
-                        <td className="py-2 px-2 text-right font-mono font-semibold">
-                          {row.toDateQty.toFixed(2)}
+                      )}
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">
+                        {fmt(row.remainingAmount)}
+                      </td>
+                      {isUsdModeActive && (
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">
+                          ${fmt(row.remainingAmountUsd || 0)}
                         </td>
-                        <td className="py-2 px-3 text-right font-mono font-bold">
-                          {fmt(row.toDateAmount)}
-                        </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">
-                            ${fmt(row.toDateAmountUsd || 0)}
-                          </td>
-                        )}
-                        <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                          {fmt(row.remainingAmount)}
-                        </td>
-                        {isUsdModeActive && (
-                          <td className="py-2 px-3 text-right font-mono text-purple-600 dark:text-purple-400 bg-purple-50/20 font-semibold">
-                            ${fmt(row.remainingAmountUsd || 0)}
-                          </td>
-                        )}
-                        <td className="py-2 px-2 text-center">
-                          {/* Row deletion disabled for invoice synchronization */}
-                        </td>
-                      </tr>
-                    );
-                  })
+                      )}
+                    </tr>
+                  ))
                 )}
               </tbody>
-              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-bold bg-indigo-50/50 dark:bg-slate-800 text-xs">
+              <tfoot className="border-t-2 border-slate-300 dark:border-slate-600 font-bold bg-slate-100 dark:bg-slate-800 text-xs">
                 <tr>
-                  <td colSpan={isUsdModeActive ? 6 : 5} className="py-2.5 px-3 text-indigo-900 dark:text-indigo-200 uppercase text-[10px] font-black">
-                    Sub-Total 3 (Defect Liability Personnel Allocation):
+                  <td colSpan={isUsdModeActive ? 6 : 5} className="py-3 px-3 text-slate-900 dark:text-white">
+                    Total DLP Staff Fees
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white">
-                    {fmt(subTotal3Contract)} ETB
-                  </td>
-                  {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal3ContractUsd)} USD
-                    </td>
-                  )}
-                  <td className="py-2.5 px-2 text-right font-mono text-slate-500">
-                    {subTotal3Preceding > 0 ? `${fmt(subTotal3Preceding)} ETB` : '-'}
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 dark:text-white">
+                    {fmt(subTotal3Contract)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal3PrecedingUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal3ContractUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-2 text-center font-mono text-indigo-700 dark:text-indigo-300 font-bold">
-                    -
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-indigo-800 dark:text-indigo-200 font-black">
-                    {fmt(subTotal3ThisInvoice)} ETB
+                  <td className="py-3 px-2 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">
+                    {subTotal3Preceding > 0 ? fmt(subTotal3Preceding) : '—'}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal3ThisInvoiceUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal3PrecedingUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
-                    -
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white font-black">
-                    {fmt(subTotal3ToDate)} ETB
+                  <td className="py-3 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-indigo-800 dark:text-indigo-200">
+                    {fmt(subTotal3ThisInvoice)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal3ToDateUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal3ThisInvoiceUsd)}
                     </td>
                   )}
-                  <td className="py-2.5 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400 font-black">
-                    {fmt(subTotal3Remaining)} ETB
+                  <td className="py-3 px-2 text-right border-l border-slate-200 dark:border-slate-700 text-slate-400">—</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 dark:text-white">
+                    {fmt(subTotal3ToDate)}
                   </td>
                   {isUsdModeActive && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
-                      ${fmt(subTotal3RemainingUsd)} USD
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal3ToDateUsd)}
                     </td>
                   )}
-                  <td></td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400">
+                    {fmt(subTotal3Remaining)}
+                  </td>
+                  {isUsdModeActive && (
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                      ${fmt(subTotal3RemainingUsd)}
+                    </td>
+                  )}
                 </tr>
               </tfoot>
             </table>
@@ -5685,522 +5738,441 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
       )}
 
       {/* ========================================================================= */}
-      {/* TABLE 5: CONSOLIDATED SUMMARY & DEDUCTION COMPUTATION                    */}
+      {/* TABLE 5: FINAL INVOICE SUMMARY & NET PAYMENT                              */}
       {/* ========================================================================= */}
       {(activeTableTab === 'all' || activeTableTab === 'summary') && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm space-y-4">
-          <div className="p-4 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-4 py-3.5 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs flex items-center justify-center font-mono">5</span>
-                  Table 5: Consolidated Summary & Net Payment Computation Table
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
-                  <span>🔗 Master Baseline Linked to Contract Amount Table 1</span>
-                </span>
-              </div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-5 h-5 rounded-md bg-emerald-600 text-white text-[11px] flex items-center justify-center font-mono font-bold">{summaryTableNo}</span>
+                <span>Final Invoice Summary & Net Payment</span>
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Totals from Tables {summaryTableNo === 3 ? '2' : `2–${summaryTableNo - 1}`} plus Contingency, VAT, overtime, and deductions
+                {!isReimbursableEnabled ? ' · Table B removed' : ''}
+                {!isProjectInDlp ? ' · DLP inactive' : ''}.
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-1 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold rounded-xl text-xs">
-                Net Claim: {fmt(netDueThisInvoice)} ETB
+            <div className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
+              Net payable:{' '}
+              <span className="font-mono tabular-nums font-bold text-sm">
+                {fmt(netDueThisInvoice)} ETB
               </span>
             </div>
           </div>
 
-          <div className="px-4 pb-4 space-y-4">
-            {/* The Main Computation Table */}
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+          <div className="p-4 space-y-4">
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300 uppercase tracking-wider font-black border-b border-slate-200 dark:border-slate-700">
-                    <th className="py-2.5 px-3 w-12 text-center">Item</th>
-                    <th className="py-2.5 px-4 min-w-[280px]">Summary Claim Component</th>
-                    <th className="py-2.5 px-4 text-right min-w-[130px]">Contract Baseline (ETB)</th>
-                    {isUsdModeActive && <th className="py-2.5 px-4 text-right min-w-[130px] text-purple-700 dark:text-purple-300 bg-purple-50/40">Contract Baseline (USD)</th>}
-                    <th className="py-2.5 px-4 text-right min-w-[140px] font-black text-blue-600 dark:text-blue-400 bg-blue-50/30 dark:bg-blue-950/20">
-                      This Month Claim (ETB)
-                    </th>
-                    {isUsdModeActive && <th className="py-2.5 px-4 text-right min-w-[140px] font-black text-purple-700 dark:text-purple-300 bg-purple-50/40">This Month Claim (USD)</th>}
-                    <th className="py-2.5 px-4 text-right min-w-[130px]">Preceding Claim (ETB)</th>
-                    {isUsdModeActive && <th className="py-2.5 px-4 text-right min-w-[130px] text-purple-700 dark:text-purple-300 bg-purple-50/40">Preceding Claim (USD)</th>}
-                    <th className="py-2.5 px-4 text-right min-w-[130px] font-bold">To-Date Claim (ETB)</th>
-                    {isUsdModeActive && <th className="py-2.5 px-4 text-right min-w-[130px] font-bold text-purple-700 dark:text-purple-300 bg-purple-50/40">To-Date Claim (USD)</th>}
-                    <th className="py-2.5 px-4 text-right min-w-[130px] font-bold text-slate-600 dark:text-slate-400">Remaining Balance (ETB)</th>
-                    {isUsdModeActive && <th className="py-2.5 px-4 text-right min-w-[130px] font-bold text-purple-700 dark:text-purple-300 bg-purple-50/40">Remaining Balance (USD)</th>}
-                  </tr>
+                <thead className="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                  {isUsdModeActive ? (
+                    <>
+                      <tr className="border-b border-slate-200/80 dark:border-slate-700/80">
+                        <th rowSpan={2} className="py-2 px-3 w-12 text-center font-semibold">#</th>
+                        <th rowSpan={2} className="py-2 px-4 min-w-[260px] font-semibold text-slate-700 dark:text-slate-200">Item</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center font-semibold border-l border-slate-200 dark:border-slate-700">Contract Total</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center font-semibold border-l border-slate-200 dark:border-slate-700 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300">This Invoice</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center font-semibold border-l border-slate-200 dark:border-slate-700">Previous Months</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center font-semibold border-l border-slate-200 dark:border-slate-700">Total to Date</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center font-semibold border-l border-slate-200 dark:border-slate-700">Remaining</th>
+                      </tr>
+                      <tr className="text-[10px] uppercase tracking-wider font-semibold">
+                        <th className="py-1.5 px-3 text-right min-w-[115px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                        <th className="py-1.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300">USD</th>
+                        <th className="py-1.5 px-3 text-right min-w-[125px] border-l border-slate-200 dark:border-slate-700 bg-blue-50/50 dark:bg-blue-950/20 text-blue-700 dark:text-blue-300">ETB</th>
+                        <th className="py-1.5 px-3 text-right min-w-[115px] bg-blue-50/50 dark:bg-blue-950/20 text-purple-700 dark:text-purple-300">USD</th>
+                        <th className="py-1.5 px-3 text-right min-w-[115px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                        <th className="py-1.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300">USD</th>
+                        <th className="py-1.5 px-3 text-right min-w-[125px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                        <th className="py-1.5 px-3 text-right min-w-[115px] text-purple-700 dark:text-purple-300">USD</th>
+                        <th className="py-1.5 px-3 text-right min-w-[115px] border-l border-slate-200 dark:border-slate-700">ETB</th>
+                        <th className="py-1.5 px-3 text-right min-w-[105px] text-purple-700 dark:text-purple-300">USD</th>
+                      </tr>
+                    </>
+                  ) : (
+                    <tr className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <th className="py-2.5 px-3 w-12 text-center">#</th>
+                      <th className="py-2.5 px-4 min-w-[260px]">Item</th>
+                      <th className="py-2.5 px-4 text-right min-w-[130px] border-l border-slate-200 dark:border-slate-700">Contract Total (ETB)</th>
+                      <th className="py-2.5 px-4 text-right min-w-[140px] border-l border-slate-200 dark:border-slate-700 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300">This Invoice (ETB)</th>
+                      <th className="py-2.5 px-4 text-right min-w-[130px] border-l border-slate-200 dark:border-slate-700">Previous (ETB)</th>
+                      <th className="py-2.5 px-4 text-right min-w-[140px] border-l border-slate-200 dark:border-slate-700">To Date (ETB)</th>
+                      <th className="py-2.5 px-4 text-right min-w-[130px] border-l border-slate-200 dark:border-slate-700">Remaining (ETB)</th>
+                    </tr>
+                  )}
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans text-xs">
-                  {/* Row 1: Sub Total 1 */}
-                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">1</td>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {/* 1. Staff Fees */}
+                  <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 px-3 text-center font-mono text-slate-400">1</td>
                     <td className="py-2.5 px-4">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        Sub Total 1 (Remuneration of Construction Supervisory Staff)
-                      </div>
-                      <span className="text-[10px] text-slate-400 block font-mono">Linked to Contract Table 2 (Construction Schedule)</span>
+                      <div className="font-medium text-slate-900 dark:text-slate-100">Construction Staff Fees</div>
+                      <span className="text-[11px] text-slate-400">From Table 2</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono font-semibold">{fmt(linkedFeesContract)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-semibold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(linkedFeesContractUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-blue-600 dark:text-blue-400 bg-blue-50/20 dark:bg-blue-950/10">
-                      {fmt(subTotal1ThisInvoice)}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal1ThisInvoiceUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-600 dark:text-slate-400">{fmt(subTotal1Preceding)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal1PrecedingUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold">{fmt(subTotal1ToDate)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal1ToDateUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                      {fmt(Math.max(0, linkedFeesContract - subTotal1ToDate))}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-semibold text-purple-600 dark:text-purple-400 bg-purple-50/20">${fmt(subTotal1RemainingUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-100 dark:border-slate-800">{fmt(linkedFeesContract)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(linkedFeesContractUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/10">{fmt(subTotal1ThisInvoice)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300 bg-blue-50/20 dark:bg-blue-950/10">${fmt(subTotal1ThisInvoiceUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(subTotal1Preceding)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(subTotal1PrecedingUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold border-l border-slate-100 dark:border-slate-800">{fmt(subTotal1ToDate)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">${fmt(subTotal1ToDateUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(Math.max(0, linkedFeesContract - subTotal1ToDate))}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">${fmt(subTotal1RemainingUsd)}</td>}
                   </tr>
 
-                  {/* Row 2: Sub Total 2 */}
-                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">2</td>
-                    <td className="py-2.5 px-4">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        Sub Total 2 (Reimbursable Operating Direct Costs)
-                      </div>
-                      <span className="text-[10px] text-slate-400 block font-mono">Linked to Contract Table 1 Item B</span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono font-semibold">{fmt(linkedReimbContract)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-semibold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(linkedReimbContractUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-blue-50/20 dark:bg-blue-950/10">
-                      {fmt(subTotal2ThisInvoice)}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal2ThisInvoiceUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-600 dark:text-slate-400">{fmt(subTotal2Preceding)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal2PrecedingUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold">{fmt(subTotal2ToDate)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal2ToDateUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                      {fmt(Math.max(0, linkedReimbContract - subTotal2ToDate))}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-semibold text-purple-600 dark:text-purple-400 bg-purple-50/20">${fmt(subTotal2RemainingUsd)}</td>}
-                  </tr>
+                  {/* 2. Reimbursable Expenses (omitted when Table B is removed) */}
+                  {isReimbursableEnabled && (
+                    <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 text-center font-mono text-slate-400">2</td>
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">Reimbursable Expenses</div>
+                        <span className="text-[11px] text-slate-400">From Table 3</span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-100 dark:border-slate-800">{fmt(linkedReimbContract)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(linkedReimbContractUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/10">{fmt(subTotal2ThisInvoice)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300 bg-blue-50/20 dark:bg-blue-950/10">${fmt(subTotal2ThisInvoiceUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(subTotal2Preceding)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(subTotal2PrecedingUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold border-l border-slate-100 dark:border-slate-800">{fmt(subTotal2ToDate)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">${fmt(subTotal2ToDateUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(Math.max(0, linkedReimbContract - subTotal2ToDate))}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">${fmt(subTotal2RemainingUsd)}</td>}
+                    </tr>
+                  )}
 
-                  {/* Row 3: Sub Total 3 Defect */}
-                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">3</td>
-                    <td className="py-2.5 px-4">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        Sub Total 3 (Defect Liability Personnel Allocation)
-                      </div>
-                      <span className="text-[10px] text-indigo-600 dark:text-indigo-400 block font-mono">Linked to Contract Table 3 (DLP Remuneration Schedule)</span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono font-semibold">{fmt(subTotal3Contract)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-semibold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal3ContractUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-blue-50/20 dark:bg-blue-950/10">
-                      {fmt(subTotal3ThisInvoice)}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal3ThisInvoiceUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-600 dark:text-slate-400">{subTotal3Preceding > 0 ? fmt(subTotal3Preceding) : '-'}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal3PrecedingUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">{fmt(subTotal3ToDate)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(subTotal3ToDateUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                      {fmt(subTotal3Remaining)}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-semibold text-purple-600 dark:text-purple-400 bg-purple-50/20">${fmt(subTotal3RemainingUsd)}</td>}
-                  </tr>
+                  {/* DLP Staff Fees (shown only when project is on DLP) */}
+                  {isProjectInDlp && (
+                    <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 text-center font-mono text-slate-400">{dlpSummaryItemNo}</td>
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">DLP Staff Fees</div>
+                        <span className="text-[11px] text-slate-400">From Table {dlpTableNo}</span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-100 dark:border-slate-800">{fmt(subTotal3Contract)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(subTotal3ContractUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/10">{fmt(subTotal3ThisInvoice)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300 bg-blue-50/20 dark:bg-blue-950/10">${fmt(subTotal3ThisInvoiceUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{subTotal3Preceding > 0 ? fmt(subTotal3Preceding) : '—'}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(subTotal3PrecedingUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold border-l border-slate-100 dark:border-slate-800">{fmt(subTotal3ToDate)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">${fmt(subTotal3ToDateUsd)}</td>}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(subTotal3Remaining)}</td>
+                      {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">${fmt(subTotal3RemainingUsd)}</td>}
+                    </tr>
+                  )}
 
-                  {/* Direct Sum (1 + 2 + 3) */}
-                  <tr className="bg-slate-50/60 dark:bg-slate-800/60 font-bold border-t border-b border-slate-300 dark:border-slate-700">
-                    <td className="py-2.5 px-3 text-center font-mono text-slate-500"></td>
-                    <td className="py-2.5 px-4 uppercase text-slate-700 dark:text-slate-300">
-                      Subtotal Direct Services & Expenses (1 + 2 + 3)
+                  {/* Subtotal */}
+                  <tr className="bg-slate-50 dark:bg-slate-800/60 font-semibold border-t border-b border-slate-200 dark:border-slate-700">
+                    <td className="py-2.5 px-3"></td>
+                    <td className="py-2.5 px-4 text-slate-800 dark:text-slate-200">
+                      Subtotal ({subtotalFormulaLabel})
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono">{fmt(totalBaseContract)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(totalBaseContractUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-black text-slate-900 dark:text-white bg-blue-50/30 dark:bg-blue-950/20">
-                      {fmt(totalSubtotalThisInvoice)}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(totalSubtotalThisInvoiceUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono">{fmt(totalSubtotalPreceding)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(totalSubtotalPrecedingUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-black">{fmt(totalSubtotalToDate)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(totalSubtotalToDateUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700 dark:text-emerald-300">
-                      {fmt(Math.max(0, totalBaseContract - totalSubtotalToDate))}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(totalSubtotalRemainingUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{fmt(totalBaseContract)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(totalBaseContractUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white border-l border-slate-200 dark:border-slate-700 bg-blue-50/30 dark:bg-blue-950/20">{fmt(totalSubtotalThisInvoice)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-purple-700 dark:text-purple-300 bg-blue-50/30 dark:bg-blue-950/20">${fmt(totalSubtotalThisInvoiceUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{fmt(totalSubtotalPreceding)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(totalSubtotalPrecedingUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold border-l border-slate-200 dark:border-slate-700">{fmt(totalSubtotalToDate)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-purple-700 dark:text-purple-300">${fmt(totalSubtotalToDateUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400">{fmt(Math.max(0, totalBaseContract - totalSubtotalToDate))}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(totalSubtotalRemainingUsd)}</td>}
                   </tr>
 
                   {/* Contingency */}
-                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">4</td>
+                  <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 px-3 text-center font-mono text-slate-400">{contingencySummaryItemNo}</td>
                     <td className="py-2.5 px-4">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">Contingency Provision</span>
-                          <span className="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 font-bold px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-800">
-                            User-Assigned Claim
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap">
-                          <span>Contract Provision Baseline:</span>
-                          <span className="px-2 py-0.5 rounded-md font-mono font-bold text-xs bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center gap-1" title="Contingency % is set on Contract Amount Schedule and locked">
-                            <Lock className="w-2.5 h-2.5" />
-                            <span>{contingencyRatePct}% of Direct Services (A+B)</span>
-                          </span>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">({fmt(contingencyContract)} ETB Contract Total)</span>
-                        </div>
-                      </div>
+                      <div className="font-medium text-slate-900 dark:text-slate-100">Contingency</div>
+                      <span className="text-[11px] text-slate-400">
+                        {contingencyRatePct}% contract baseline · manual claim
+                      </span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-500">{fmt(contingencyContract)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(contingencyContractUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right bg-blue-50/20 dark:bg-blue-950/10">
-                      <div className="flex flex-col items-end gap-1">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 border-l border-slate-100 dark:border-slate-800">{fmt(contingencyContract)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(contingencyContractUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/10">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={contingencyThisInvoiceClaim}
+                        disabled={isPaymentLocked}
+                        onChange={(e) => setContingencyThisInvoiceClaim(parseFloat(e.target.value) || 0)}
+                        placeholder="0.00"
+                        title="Enter this month's contingency claim (ETB)"
+                        className={`w-28 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                          isPaymentLocked
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                            : 'border-slate-300 dark:border-slate-600 text-blue-700 dark:text-blue-300 bg-white dark:bg-slate-900 focus:border-blue-500'
+                        }`}
+                      />
+                    </td>
+                    {isUsdModeActive && (
+                      <td className="py-2.5 px-3 text-right bg-blue-50/20 dark:bg-blue-950/10">
                         <input
                           type="number"
                           step="0.01"
-                          value={contingencyThisInvoiceClaim}
+                          value={contingencyThisInvoiceClaimUsd}
                           disabled={isPaymentLocked}
-                          onChange={(e) => setContingencyThisInvoiceClaim(parseFloat(e.target.value) || 0)}
+                          onChange={(e) => setContingencyThisInvoiceClaimUsd(parseFloat(e.target.value) || 0)}
                           placeholder="0.00"
-                          title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted)" : "Assign this month's contingency claim (ETB)"}
-                          className={`w-32 text-right px-2 py-1 rounded-lg border font-mono font-bold text-xs ${
-                            isPaymentLocked 
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                              : 'border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-white dark:bg-slate-900 focus:ring-1 focus:ring-blue-500 shadow-xs'
+                          title="Enter this month's contingency claim (USD)"
+                          className={`w-24 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                            isPaymentLocked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                              : 'border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 bg-white dark:bg-slate-900 focus:border-purple-500'
                           }`}
                         />
-                        <span className="text-[9px] text-blue-600 dark:text-blue-400 font-semibold">ETB Claim</span>
-                      </div>
-                    </td>
-                    {isUsdModeActive && (
-                      <td className="py-2.5 px-4 text-right bg-purple-50/20 dark:bg-purple-950/10">
-                        <div className="flex flex-col items-end gap-1">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={contingencyThisInvoiceClaimUsd}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => setContingencyThisInvoiceClaimUsd(parseFloat(e.target.value) || 0)}
-                            placeholder="0.00"
-                            title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted)" : "Assign this month's contingency claim (USD)"}
-                            className={`w-28 text-right px-2 py-1 rounded-lg border font-mono font-bold text-xs ${
-                              isPaymentLocked 
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                                : 'border-purple-300 dark:border-purple-800 text-purple-700 dark:text-purple-300 bg-white dark:bg-slate-900 focus:ring-1 focus:ring-purple-500 shadow-xs'
-                            }`}
-                          />
-                          <span className="text-[9px] text-purple-600 dark:text-purple-400 font-semibold">USD Claim</span>
-                        </div>
                       </td>
                     )}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-700 dark:text-slate-300 font-bold">
-                      {fmt(contingencyPrecedingClaim)}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(contingencyPrecedingClaim)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(contingencyPrecedingClaimUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right border-l border-slate-100 dark:border-slate-800">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={contingencyToDate}
+                        disabled={isPaymentLocked}
+                        onChange={(e) => setContingencyToDateEtb(parseFloat(e.target.value) || 0)}
+                        placeholder="0.00"
+                        title="Total to-date contingency claim (ETB)"
+                        className={`w-28 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                          isPaymentLocked
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                            : 'border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white bg-white dark:bg-slate-900 focus:border-blue-500'
+                        }`}
+                      />
                     </td>
                     {isUsdModeActive && (
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">
-                        ${fmt(contingencyPrecedingClaimUsd)}
-                      </td>
-                    )}
-                    <td className="py-2.5 px-4 text-right bg-slate-50/50 dark:bg-slate-800/40">
-                      <div className="flex flex-col items-end gap-1">
+                      <td className="py-2.5 px-3 text-right">
                         <input
                           type="number"
                           step="0.01"
-                          value={contingencyToDate}
+                          value={contingencyToDateUsdValue}
                           disabled={isPaymentLocked}
-                          onChange={(e) => setContingencyToDateEtb(parseFloat(e.target.value) || 0)}
+                          onChange={(e) => setContingencyToDateUsd(parseFloat(e.target.value) || 0)}
                           placeholder="0.00"
-                          title={isPaymentLocked ? "Payment amount is saved and locked" : "Assign total to-date contingency claim (ETB)"}
-                          className={`w-32 text-right px-2 py-1 rounded-lg border font-mono font-bold text-xs ${
-                            isPaymentLocked 
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                              : 'border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white bg-white dark:bg-slate-900 focus:ring-1 focus:ring-emerald-500 shadow-xs'
+                          title="Total to-date contingency claim (USD)"
+                          className={`w-24 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                            isPaymentLocked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                              : 'border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 bg-white dark:bg-slate-900 focus:border-purple-500'
                           }`}
                         />
-                        <span className="text-[9px] text-slate-500 font-semibold uppercase tracking-tight">To-Date (ETB)</span>
-                      </div>
-                    </td>
-                    {isUsdModeActive && (
-                      <td className="py-2.5 px-4 text-right bg-purple-50/10 dark:bg-purple-900/10">
-                        <div className="flex flex-col items-end gap-1">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={contingencyToDateUsdValue}
-                            disabled={isPaymentLocked}
-                            onChange={(e) => setContingencyToDateUsd(parseFloat(e.target.value) || 0)}
-                            placeholder="0.00"
-                            title={isPaymentLocked ? "Payment amount is saved and locked" : "Assign total to-date contingency claim (USD)"}
-                            className={`w-28 text-right px-2 py-1 rounded-lg border font-mono font-bold text-xs ${
-                              isPaymentLocked 
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                                : 'border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 bg-white dark:bg-slate-900 focus:ring-1 focus:ring-purple-500 shadow-xs'
-                            }`}
-                          />
-                          <span className="text-[9px] text-purple-600 dark:text-purple-400 font-semibold uppercase tracking-tight">To-Date (USD)</span>
-                        </div>
                       </td>
                     )}
-                    <td className="py-2.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                      {fmt(Math.max(0, contingencyContract - contingencyToDate))}
-                    </td>
-                    {isUsdModeActive && (
-                      <td className="py-2.5 px-4 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold bg-purple-50/20">
-                        ${fmt(Math.max(0, contingencyContractUsd - contingencyToDateUsdValue))}
-                      </td>
-                    )}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(Math.max(0, contingencyContract - contingencyToDate))}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">${fmt(Math.max(0, contingencyContractUsd - contingencyToDateUsdValue))}</td>}
                   </tr>
 
-                  {/* 15% VAT */}
-                  <tr className="bg-purple-50/30 dark:bg-purple-950/10">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-purple-600">5</td>
+                  {/* VAT */}
+                  <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 px-3 text-center font-mono text-slate-400">{vatSummaryItemNo}</td>
                     <td className="py-2.5 px-4">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-purple-900 dark:text-purple-300">Value Added Tax (15% VAT)</span>
-                        <div className="flex items-center gap-1 font-mono text-xs bg-purple-100 dark:bg-purple-900/50 px-2 py-0.5 rounded border border-purple-200 dark:border-purple-800 text-purple-800 dark:text-purple-200">
+                        <span className="font-medium text-slate-900 dark:text-slate-100">VAT</span>
+                        <label className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-mono">
                           <input
                             type="number"
                             step="0.5"
                             value={vatRatePct}
                             disabled={isPaymentLocked}
                             onChange={(e) => setVatRatePct(parseFloat(e.target.value) || 0)}
-                            className="w-10 text-center bg-transparent focus:outline-none font-bold disabled:opacity-70 disabled:cursor-not-allowed"
+                            className="w-9 text-right bg-transparent focus:outline-none font-semibold disabled:opacity-60"
                           />
-                          <span>%</span>
-                        </div>
-                      </div>
-                      <span className="text-[10px] text-purple-600/80 block font-mono">Linked to Contract Table 1 Item D</span>
-                      <div className="mt-1 text-[11px] font-semibold text-purple-900 dark:text-purple-200 bg-purple-100/70 dark:bg-purple-900/50 p-1.5 rounded-lg border border-purple-200 dark:border-purple-800">
-                        <span className="font-bold">VAT Amount in Words:</span> "{numberToWordsCurrency(vatThisInvoice, 'ETB')}"
-                        {isUsdModeActive && vatThisInvoiceUsd > 0 && (
-                          <span className="ml-1.5 text-purple-700 dark:text-purple-300 font-bold">
-                            • USD Portion: "{numberToWordsCurrency(vatThisInvoiceUsd, 'USD')}"
-                          </span>
-                        )}
+                          <span className="text-slate-400">%</span>
+                        </label>
                       </div>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300">{fmt(vatContract)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(vatContractUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-100/40 dark:bg-purple-950/30">
-                      {fmt(vatThisInvoice)}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(vatThisInvoiceUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-purple-600/80">{fmt(vatPreceding)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(vatPrecedingUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300">{fmt(vatToDate)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(vatToDateUsd)}</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold">
-                      {fmt(Math.max(0, vatContract - vatToDate))}
-                    </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold bg-purple-50/20">${fmt(vatRemainingUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums border-l border-slate-100 dark:border-slate-800">{fmt(vatContract)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(vatContractUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300 border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/10">{fmt(vatThisInvoice)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300 bg-blue-50/20 dark:bg-blue-950/10">${fmt(vatThisInvoiceUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(vatPreceding)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(vatPrecedingUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold border-l border-slate-100 dark:border-slate-800">{fmt(vatToDate)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-purple-700 dark:text-purple-300">${fmt(vatToDateUsd)}</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 border-l border-slate-100 dark:border-slate-800">{fmt(Math.max(0, vatContract - vatToDate))}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400">${fmt(vatRemainingUsd)}</td>}
                   </tr>
 
-                  {/* GROSS CLAIM TOTAL */}
-                  <tr className="bg-slate-100 dark:bg-slate-800/90 font-black text-sm border-t-2 border-slate-300 dark:border-slate-700">
-                    <td className="py-3 px-3 text-center font-mono">6</td>
-                    <td className="py-3 px-4 uppercase text-slate-900 dark:text-white">
-                      GROSS INVOICE CLAIM AMOUNT (Birr)
-                      <span className="text-[10px] text-slate-400 lowercase font-normal block">Total contract price ceiling (mirrors Table 1 Item E)</span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono text-slate-900 dark:text-white font-black">{fmt(totalContractDue)}</td>
-                    {isUsdModeActive && <td className="py-3 px-4 text-right font-mono text-purple-700 dark:text-purple-300 font-black bg-purple-50/20">${fmt(totalContractDueUsd)}</td>}
-                    <td className="py-3 px-4 text-right font-mono text-blue-600 dark:text-blue-400 bg-blue-100/40 dark:bg-blue-950/40">
-                      {fmt(grossPayableBase)}
-                    </td>
-                    {isUsdModeActive && <td className="py-3 px-4 text-right font-mono text-purple-700 dark:text-purple-300 font-black bg-purple-50/20">${fmt(grossPayableBaseUsd)}</td>}
-                    <td className="py-3 px-4 text-right font-mono text-slate-700 dark:text-slate-300">{fmt(grossPreceding)}</td>
-                    {isUsdModeActive && <td className="py-3 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-bold">${fmt(grossPrecedingUsd)}</td>}
-                    <td className="py-3 px-4 text-right font-mono text-slate-900 dark:text-white">{fmt(grossToDate)}</td>
-                    {isUsdModeActive && <td className="py-3 px-4 text-right font-mono text-purple-700 dark:text-purple-300 font-black bg-purple-50/20">${fmt(grossToDateUsd)}</td>}
-                    <td className="py-3 px-4 text-right font-mono font-black text-emerald-700 dark:text-emerald-300">
-                      {fmt(Math.max(0, totalContractDue - grossToDate))}
-                    </td>
-                    {isUsdModeActive && <td className="py-3 px-4 text-right font-mono font-black text-purple-700 dark:text-purple-300 bg-purple-50/20">${fmt(grossRemainingUsd)}</td>}
+                  {/* Gross Invoice Total */}
+                  <tr className="bg-slate-100 dark:bg-slate-800/90 font-bold border-t-2 border-b border-slate-300 dark:border-slate-600">
+                    <td className="py-3 px-3"></td>
+                    <td className="py-3 px-4 text-slate-900 dark:text-white">Gross Invoice Total (incl. VAT)</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{fmt(totalContractDue)}</td>
+                    {isUsdModeActive && <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(totalContractDueUsd)}</td>}
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-blue-700 dark:text-blue-400 border-l border-slate-200 dark:border-slate-700 bg-blue-50/40 dark:bg-blue-950/20">{fmt(grossPayableBase)}</td>
+                    {isUsdModeActive && <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300 bg-blue-50/40 dark:bg-blue-950/20">${fmt(grossPayableBaseUsd)}</td>}
+                    <td className="py-3 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{fmt(grossPreceding)}</td>
+                    {isUsdModeActive && <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(grossPrecedingUsd)}</td>}
+                    <td className="py-3 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700">{fmt(grossToDate)}</td>
+                    {isUsdModeActive && <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(grossToDateUsd)}</td>}
+                    <td className="py-3 px-4 text-right font-mono tabular-nums border-l border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400">{fmt(Math.max(0, totalContractDue - grossToDate))}</td>
+                    {isUsdModeActive && <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">${fmt(grossRemainingUsd)}</td>}
                   </tr>
 
-                  {/* Overtime Row */}
-                  <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">5a</td>
-                    <td className="py-2.5 px-4 font-semibold text-slate-800 dark:text-slate-200">Overtime</td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right bg-blue-50/20 dark:bg-blue-950/10">
+                  {/* Adjustments: Overtime & Deductions */}
+                  <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 px-3 text-center font-mono text-slate-400">A</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">Add: Overtime</td>
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right border-l border-slate-100 dark:border-slate-800 bg-blue-50/20 dark:bg-blue-950/10">
                       <input
                         type="number"
                         value={overtimeEtb}
                         disabled={isPaymentLocked}
                         onChange={(e) => setOvertimeEtb(parseFloat(e.target.value) || 0)}
-                        title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted)" : "Overtime amount"}
-                        className={`w-28 text-right px-2 py-0.5 rounded border font-mono font-bold text-xs ${
-                          isPaymentLocked 
-                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                            : 'border-blue-300 dark:border-blue-800 text-blue-600 bg-white dark:bg-slate-900'
+                        className={`w-28 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                          isPaymentLocked
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                            : 'border-slate-300 dark:border-slate-600 text-blue-700 dark:text-blue-300 bg-white dark:bg-slate-900 focus:border-blue-500'
                         }`}
                       />
                     </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-blue-600">{fmt(overtimeEtb)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400 bg-blue-50/20 dark:bg-blue-950/10">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 border-l border-slate-100 dark:border-slate-800">{fmt(overtimeEtb)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
                   </tr>
 
-                  {/* DEDUCTIONS SECTION */}
-                  <tr className="bg-rose-50/40 dark:bg-rose-950/10">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-rose-600">7a</td>
-                    <td className="py-2.5 px-4">
-                      <span className="font-semibold text-rose-900 dark:text-rose-300">Less: Advance Payment Recovery (Birr)</span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right bg-rose-50/50 dark:bg-rose-950/20">
+                  <tr className="hover:bg-rose-50/30 dark:hover:bg-rose-950/10">
+                    <td className="py-2.5 px-3 text-center font-mono text-rose-500">B</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">Less: Advance Payment Recovery</td>
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right border-l border-slate-100 dark:border-slate-800 bg-rose-50/20 dark:bg-rose-950/10">
                       <input
                         type="number"
                         value={advanceDeductionEtb}
                         disabled={isPaymentLocked}
                         onChange={(e) => setAdvanceDeductionEtb(parseFloat(e.target.value) || 0)}
-                        title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted)" : "Advance payment recovery"}
-                        className={`w-28 text-right px-2 py-0.5 rounded border font-mono font-bold text-xs ${
-                          isPaymentLocked 
-                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                            : 'border-rose-300 dark:border-rose-800 text-rose-600 bg-white dark:bg-slate-900'
+                        className={`w-28 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                          isPaymentLocked
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                            : 'border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 bg-white dark:bg-slate-900 focus:border-rose-500'
                         }`}
                       />
                     </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">-{fmt(advanceDeductionEtb)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400 bg-rose-50/20 dark:bg-rose-950/10">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400 border-l border-slate-100 dark:border-slate-800">-{fmt(advanceDeductionEtb)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
                   </tr>
 
-                  <tr className="bg-rose-50/40 dark:bg-rose-950/10">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-rose-600">7b</td>
-                    <td className="py-2.5 px-4">
-                      <span className="font-semibold text-rose-900 dark:text-rose-300">Less: Withholding / Statutory Tax Deduction (2%)</span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right bg-rose-50/50 dark:bg-rose-950/20">
+                  <tr className="hover:bg-rose-50/30 dark:hover:bg-rose-950/10">
+                    <td className="py-2.5 px-3 text-center font-mono text-rose-500">C</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">Less: Withholding Tax (2%)</td>
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right border-l border-slate-100 dark:border-slate-800 bg-rose-50/20 dark:bg-rose-950/10">
                       <input
                         type="number"
                         value={taxDeductionEtb}
                         disabled={isPaymentLocked}
                         onChange={(e) => setTaxDeductionEtb(parseFloat(e.target.value) || 0)}
-                        title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted)" : "Statutory tax deduction"}
-                        className={`w-28 text-right px-2 py-0.5 rounded border font-mono font-bold text-xs ${
-                          isPaymentLocked 
-                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                            : 'border-rose-300 dark:border-rose-800 text-rose-600 bg-white dark:bg-slate-900'
+                        className={`w-28 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                          isPaymentLocked
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                            : 'border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 bg-white dark:bg-slate-900 focus:border-rose-500'
                         }`}
                       />
                     </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">-{fmt(taxDeductionEtb)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400 bg-rose-50/20 dark:bg-rose-950/10">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400 border-l border-slate-100 dark:border-slate-800">-{fmt(taxDeductionEtb)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
                   </tr>
 
-                  <tr className="bg-rose-50/40 dark:bg-rose-950/10">
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-rose-600">7c</td>
-                    <td className="py-2.5 px-4">
-                      <span className="font-semibold text-rose-900 dark:text-rose-300">Less: Overtime Deduction from Contractor</span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right bg-rose-50/50 dark:bg-rose-950/20">
+                  <tr className="hover:bg-rose-50/30 dark:hover:bg-rose-950/10">
+                    <td className="py-2.5 px-3 text-center font-mono text-rose-500">D</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">Less: Overtime Deduction</td>
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right border-l border-slate-100 dark:border-slate-800 bg-rose-50/20 dark:bg-rose-950/10">
                       <input
                         type="number"
                         value={overtimeDeductionEtb}
                         disabled={isPaymentLocked}
                         onChange={(e) => setOvertimeDeductionEtb(parseFloat(e.target.value) || 0)}
-                        title={isPaymentLocked ? "Payment amount is saved and locked (no change permitted)" : "Overtime deduction"}
-                        className={`w-28 text-right px-2 py-0.5 rounded border font-mono font-bold text-xs ${
-                          isPaymentLocked 
-                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70' 
-                            : 'border-rose-300 dark:border-rose-800 text-rose-600 bg-white dark:bg-slate-900'
+                        className={`w-28 text-right px-2 py-1 rounded-md border font-mono tabular-nums font-semibold text-xs focus:outline-none ${
+                          isPaymentLocked
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                            : 'border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 bg-white dark:bg-slate-900 focus:border-rose-500'
                         }`}
                       />
                     </td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">-{fmt(overtimeDeductionEtb)}</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>
-                    {isUsdModeActive && <td className="py-2.5 px-4 text-right font-mono text-slate-400">-</td>}
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400 bg-rose-50/20 dark:bg-rose-950/10">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400 border-l border-slate-100 dark:border-slate-800">-{fmt(overtimeDeductionEtb)}</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
+                    <td className="py-2.5 px-4 text-right text-slate-400 border-l border-slate-100 dark:border-slate-800">—</td>
+                    {isUsdModeActive && <td className="py-2.5 px-3 text-right text-slate-400">—</td>}
                   </tr>
 
-
-
-                  {/* FINAL NET PAYABLE */}
-                  <tr className="bg-emerald-100 dark:bg-emerald-950/60 font-black text-sm border-t-2 border-emerald-500">
-                    <td className="py-3.5 px-3 text-center font-mono text-emerald-800 dark:text-emerald-300">8</td>
+                  {/* Final Net Payable (aligned across every column) */}
+                  <tr className="bg-emerald-50 dark:bg-emerald-950/40 font-bold border-t-2 border-emerald-500">
+                    <td className="py-3.5 px-3 text-center font-mono text-emerald-700 dark:text-emerald-300">Net</td>
                     <td className="py-3.5 px-4">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="uppercase text-emerald-950 dark:text-emerald-100 font-black">
-                            TOTAL NET AMOUNT PAYABLE TO CONSULTANT (ETB)
-                          </span>
-                          <span className="text-[10px] bg-emerald-200 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200 font-black px-2 py-0.5 rounded-full">
-                            MINUS VAT
-                          </span>
-                          {isPaymentLocked && (
-                            <span className="text-[10px] bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200 font-black px-2 py-0.5 rounded-full border border-amber-300 dark:border-amber-700 flex items-center gap-1 shadow-2xs">
-                              <Lock className="w-2.5 h-2.5" />
-                              PAYMENT SAVED & LOCKED (NO CHANGE)
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-[11px] text-emerald-800 dark:text-emerald-300 font-normal block">
-                          Official ERA Net Payment Certificate: Gross Invoice Claim minus 15% VAT, minus contractual deductions, plus overtime.
-                        </span>
-                        <div className="mt-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 bg-emerald-200/60 dark:bg-emerald-900/60 p-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700">
-                          <span className="font-bold">Net Payable Amount in Words:</span> "{numberToWordsCurrency(netDueThisInvoice, 'ETB')}"
-                          {isUsdModeActive && Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd) > 0 && (
-                            <span className="ml-1.5 text-purple-700 dark:text-purple-300 font-bold">
-                              • USD Portion: "{numberToWordsCurrency(Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd), 'USD')}"
-                            </span>
-                          )}
-                        </div>
+                      <div className="text-sm font-bold text-emerald-950 dark:text-emerald-100">
+                        Net Payable to Consultant
                       </div>
+                      <span className="text-[11px] font-normal text-emerald-800/80 dark:text-emerald-300/80">
+                        Gross minus VAT minus deductions, plus overtime
+                        {isPaymentLocked ? ' · Locked' : ''}
+                      </span>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono text-slate-700 dark:text-slate-300 font-bold">{fmt(contractNetAmount)}</td>
-                    {isUsdModeActive && <td className="py-3.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 font-bold bg-purple-50/20">${fmt(grandContractWithContingencyUsd)}</td>}
-                    <td className="py-3.5 px-4 text-right font-mono text-base text-emerald-700 dark:text-emerald-300 bg-emerald-200/50 dark:bg-emerald-900/40">
-                      <div className="flex flex-col items-end">
-                        <span className="font-mono font-black text-lg">
-                          {fmt(netDueThisInvoice)} ETB
-                        </span>
-                        {isPaymentLocked && (
-                          <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1">
-                            <Lock className="w-2.5 h-2.5" /> Amount Locked
-                          </span>
-                        )}
-                      </div>
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-emerald-200 dark:border-emerald-900">
+                      {fmt(contractNetAmount)}
                     </td>
                     {isUsdModeActive && (
-                      <td className="py-3.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-black text-base">
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                        ${fmt(grandContractWithContingencyUsd)}
+                      </td>
+                    )}
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-base text-emerald-700 dark:text-emerald-300 border-l border-emerald-200 dark:border-emerald-900 bg-emerald-100/60 dark:bg-emerald-900/30">
+                      {fmt(netDueThisInvoice)}
+                    </td>
+                    {isUsdModeActive && (
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-sm text-purple-700 dark:text-purple-300 bg-emerald-100/60 dark:bg-emerald-900/30">
                         ${fmt(Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd))}
                       </td>
                     )}
-                    <td className="py-3.5 px-4 text-right font-mono text-slate-700 dark:text-slate-300 font-bold">{fmt(netPreceding)}</td>
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-emerald-200 dark:border-emerald-900">
+                      {fmt(netPreceding)}
+                    </td>
                     {isUsdModeActive && (
-                      <td className="py-3.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-black text-base">
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                         ${fmt(Math.max(0, grossPrecedingUsd - vatPrecedingUsd))}
                       </td>
                     )}
-                    <td className="py-3.5 px-4 text-right font-mono text-base text-emerald-800 dark:text-emerald-200 font-black">
-                      {fmt(netToDate)} ETB
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-800 dark:text-emerald-200 border-l border-emerald-200 dark:border-emerald-900">
+                      {fmt(netToDate)}
                     </td>
                     {isUsdModeActive && (
-                      <td className="py-3.5 px-4 text-right font-mono text-purple-700 dark:text-purple-300 bg-purple-50/20 font-black text-base">
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                         ${fmt(Math.max(0, grossToDateUsd - vatToDateUsd))}
+                      </td>
+                    )}
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-emerald-200 dark:border-emerald-900">
+                      {fmt(Math.max(0, contractNetAmount - netToDate))}
+                    </td>
+                    {isUsdModeActive && (
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                        ${fmt(Math.max(0, grandContractWithContingencyUsd - Math.max(0, grossToDateUsd - vatToDateUsd)))}
                       </td>
                     )}
                   </tr>
@@ -6210,256 +6182,201 @@ export const MonthlyInvoiceCalculationTable: React.FC<MonthlyInvoiceCalculationT
 
             {/* Payment Saved & Locked Status Control Bar */}
             {isPaymentSaved && (
-              <div className="p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/60 animate-in fade-in">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <Lock className="w-4 h-4" />
-                  </div>
+              <div className="px-4 py-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/60">
+                <div className="flex items-start gap-2.5">
+                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <div>
-                    <h5 className="font-black text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                      <span>Payment Amount Saved & Locked: {fmt(savedPaymentAmount || netDueThisInvoice)} ETB (Minus VAT)</span>
-                      {isPaymentLocked && (
-                        <span className="text-[10px] bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-200 px-1.5 py-0.5 rounded font-bold">
-                          Fixed
-                        </span>
-                      )}
+                    <h5 className="font-semibold text-amber-900 dark:text-amber-200">
+                      Payment locked at {fmt(savedPaymentAmount || netDueThisInvoice)} ETB (excl. VAT)
                     </h5>
-                    <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                      Once saved, no change is allowed on the payment amount. All financial records and attendance inputs for this invoice are locked.
+                    <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                      Inputs are read-only while locked. An admin can unlock this invoice to recalculate.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {allowAdminUnlock ? (
-                    <button
-                      type="button"
-                      onClick={() => setAllowAdminUnlock(false)}
-                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      Re-Lock Payment
-                    </button>
-                  ) : (
+                {allowAdminUnlock ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAllowAdminUnlock(false);
+                      setConfirmUnlockPayment(false);
+                    }}
+                    className="min-h-[34px] px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                  >
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Re-Lock Payment</span>
+                  </button>
+                ) : confirmUnlockPayment ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                      Unlock to recalculate?
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
-                        if (window.confirm("Directorate Admin: Are you sure you want to unlock this saved payment and permit recalculation of the amount?")) {
-                          setAllowAdminUnlock(true);
-                        }
+                        setAllowAdminUnlock(true);
+                        setConfirmUnlockPayment(false);
                       }}
-                      className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
-                      title="Directorate Admin override: allow recalculation of saved payment"
+                      className="min-h-[32px] px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md font-semibold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
                     >
-                      <Unlock className="w-3.5 h-3.5" />
-                      Unlock Payment (Admin)
+                      Confirm
                     </button>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmUnlockPayment(false)}
+                      className="min-h-[32px] px-2.5 py-1 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-md font-medium text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmUnlockPayment(true)}
+                    className="min-h-[34px] px-3 py-1.5 bg-white dark:bg-slate-900 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg font-semibold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                    title="Directorate Admin override: allow recalculation of saved payment"
+                  >
+                    <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Unlock Payment</span>
+                  </button>
+                )}
               </div>
             )}
 
-            {/* Net Amount in Words Box */}
-            <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1.5">
-              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                {isUsdModeActive && Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd) > 0
-                  ? 'Net Payable Amount in Birr & US Dollar Words:'
-                  : 'Net Payable Amount in Ethiopian Birr Words:'}
-              </span>
-              <div className="text-sm font-serif italic text-slate-900 dark:text-white font-semibold flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span>"{numberToWordsCurrency(netDueThisInvoice, 'ETB')}"</span>
-                {isUsdModeActive && Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd) > 0 && (
-                  <span className="text-purple-700 dark:text-purple-300 font-bold not-italic font-sans text-xs">
-                    • USD Portion: "{numberToWordsCurrency(Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd), 'USD')}"
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* VAT Amount in Words Box (Written below Net Payable Amount in Words) */}
-            <div className="bg-purple-50/60 dark:bg-purple-950/40 p-4 rounded-2xl border border-purple-200 dark:border-purple-800/60 space-y-1.5">
-              <span className="text-[11px] font-bold text-purple-700 dark:text-purple-300 uppercase tracking-wider block">
-                {isUsdModeActive && vatThisInvoiceUsd > 0
-                  ? 'VAT Amount in Birr & US Dollar Words:'
-                  : 'VAT Amount in Ethiopian Birr Words:'}
-              </span>
-              <div className="text-sm font-serif italic text-purple-950 dark:text-purple-100 font-semibold flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span>"{numberToWordsCurrency(vatThisInvoice, 'ETB')}"</span>
-                {isUsdModeActive && vatThisInvoiceUsd > 0 && (
-                  <span className="text-purple-700 dark:text-purple-300 font-bold not-italic font-sans text-xs">
-                    • USD Portion: "{numberToWordsCurrency(vatThisInvoiceUsd, 'USD')}"
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Consultant Bank Account Details */}
-            <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 pb-2">
-                <Landmark className="w-4 h-4 text-blue-500" />
-                <span>Consultant Electronic Wire Transfer & Bank Details (Editable)</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div>
-                  <label className="block text-[10px] text-slate-400 uppercase font-bold mb-1">Bank Name</label>
-                  <input
-                    type="text"
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400 uppercase font-bold mb-1">Branch</label>
-                  <input
-                    type="text"
-                    value={bankBranch}
-                    onChange={(e) => setBankBranch(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400 uppercase font-bold mb-1">Account Number</label>
-                  <input
-                    type="text"
-                    value={bankAccountNo}
-                    onChange={(e) => setBankAccountNo(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-blue-600 dark:text-blue-400"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Project Verification & Certification Sign-Offs (Table 5) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs pt-1">
-              <div className="bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1.5">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Prepared By:</span>
-                <input
-                  type="text"
-                  value={preparedBy}
-                  disabled={isPaymentLocked}
-                  onChange={(e) => setPreparedBy(e.target.value)}
-                  className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-bold text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800"
-                />
-                <span className="text-[10px] text-slate-500 block">Resident Engineer / Team Leader</span>
-              </div>
-
-              <div className="bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1.5">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Checked By:</span>
-                <input
-                  type="text"
-                  value={checkedBy}
-                  disabled={isPaymentLocked}
-                  onChange={(e) => setCheckedBy(e.target.value)}
-                  className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-bold text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800"
-                />
-                <span className="text-[10px] text-slate-500 block">Payment & Valuation Officer</span>
-              </div>
-
-              <div className="bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1.5">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Reviewed By:</span>
-                <input
-                  type="text"
-                  value={reviewedBy}
-                  disabled={isPaymentLocked}
-                  onChange={(e) => setReviewedBy(e.target.value)}
-                  className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-bold text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800"
-                />
-                <span className="text-[10px] text-slate-500 block">Lead Supervision Engineer</span>
-              </div>
-
-              <div className="bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1.5">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Recommended By:</span>
-                <input
-                  type="text"
-                  value={recommendedBy}
-                  disabled={isPaymentLocked}
-                  onChange={(e) => setRecommendedBy(e.target.value)}
-                  className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-bold text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800"
-                />
-                <span className="text-[10px] text-slate-500 block">Supervision Directorate Director / Team Leader</span>
-              </div>
-
-              <div className="bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1.5">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Certified & Approved By:</span>
-                <input
-                  type="text"
-                  value={approvedBy}
-                  disabled={isPaymentLocked}
-                  onChange={(e) => setApprovedBy(e.target.value)}
-                  className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-bold text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800"
-                />
-                <span className="text-[10px] text-slate-500 block">Director General / Project Director (ERA)</span>
-              </div>
-            </div>
-
-            {/* Bottom Save Action Bar */}
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                <Info className="w-4 h-4 text-blue-500 shrink-0" />
-                <span>
-                  {isPreviousInvoiceFrozen 
-                    ? "This previous month invoice is synchronized with the ledger and permanently frozen (no modifications permitted)."
-                    : "Saving updates the project's Supervision Invoices register and synchronizes with the financial ledger."}
+            {/* Amount in Words (Single Clean Card) */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+                  Net Payable in Words
                 </span>
+                <p className="text-xs font-serif italic text-slate-900 dark:text-white leading-relaxed">
+                  &ldquo;{numberToWordsCurrency(netDueThisInvoice, 'ETB')}&rdquo;
+                </p>
+                {isUsdModeActive && Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd) > 0 && (
+                  <p className="text-[11px] text-purple-700 dark:text-purple-300">
+                    USD: &ldquo;{numberToWordsCurrency(Math.max(0, grossPayableBaseUsd - vatThisInvoiceUsd), 'USD')}&rdquo;
+                  </p>
+                )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+                  VAT ({vatRatePct}%) in Words
+                </span>
+                <p className="text-xs font-serif italic text-slate-900 dark:text-white leading-relaxed">
+                  &ldquo;{numberToWordsCurrency(vatThisInvoice, 'ETB')}&rdquo;
+                </p>
+                {isUsdModeActive && vatThisInvoiceUsd > 0 && (
+                  <p className="text-[11px] text-purple-700 dark:text-purple-300">
+                    USD: &ldquo;{numberToWordsCurrency(vatThisInvoiceUsd, 'USD')}&rdquo;
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Compact Bank Account Reference (Edits live in the single top panel) */}
+            <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600 dark:text-slate-300">
+                <Landmark className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="font-medium text-slate-900 dark:text-white">{bankName}</span>
+                <span className="text-slate-300 dark:text-slate-600">·</span>
+                <span>{bankBranch}</span>
+                <span className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{bankAccountNo}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowContractDetails(true);
+                  const el = document.getElementById('invoice-setup-top');
+                  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+              >
+                Edit bank details
+              </button>
+            </div>
+
+            {/* Approval Sign-Offs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+              {[
+                { label: 'Prepared By', role: 'Resident Engineer / Team Leader', value: preparedBy, setter: setPreparedBy },
+                { label: 'Checked By', role: 'Payment & Valuation Officer', value: checkedBy, setter: setCheckedBy },
+                { label: 'Reviewed By', role: 'Lead Supervision Engineer', value: reviewedBy, setter: setReviewedBy },
+                { label: 'Recommended By', role: 'Supervision Directorate Director', value: recommendedBy, setter: setRecommendedBy },
+                { label: 'Approved By', role: 'Director General / Project Director', value: approvedBy, setter: setApprovedBy }
+              ].map((sig) => (
+                <div key={sig.label} className="bg-slate-50/70 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">{sig.label}</span>
+                  <input
+                    type="text"
+                    value={sig.value}
+                    disabled={isPaymentLocked}
+                    onChange={(e) => sig.setter(e.target.value)}
+                    className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md font-medium text-xs text-slate-900 dark:text-white disabled:opacity-70 disabled:bg-slate-100 dark:disabled:bg-slate-800 focus:outline-none focus:border-blue-500"
+                  />
+                  <span className="text-[10px] text-slate-400 block">{sig.role}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Bottom Action Bar */}
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isPreviousInvoiceFrozen
+                  ? 'This previous month invoice is frozen and read-only.'
+                  : 'Saving updates the invoices list and syncs totals across the project.'}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
                 {onBackToLedger && (
                   <button
                     type="button"
                     onClick={onBackToLedger}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                    className="px-3 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium transition cursor-pointer"
                   >
-                    Back to Invoices Ledger
+                    All Invoices
                   </button>
                 )}
 
-                {isPreviousInvoiceFrozen ? (
-                  <span className="px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl text-xs font-semibold flex items-center gap-1.5 border border-slate-200 dark:border-slate-700">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                    Preceding Month (Rolled Forward)
-                  </span>
-                ) : (
+                {!isPreviousInvoiceFrozen && (
                   <button
                     type="button"
                     onClick={handleProceedToNextMonth}
-                    className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md cursor-pointer"
-                    title="Proceed to next month, carry forward cumulative inputs into preceding totals, and preserve predecessor records"
+                    className="px-3 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <FastForward className="w-4 h-4" />
-                    Proceed to Next Month
+                    <FastForward className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Next Month</span>
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={handleExportMonthlyInvoicePDF}
-                  className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md cursor-pointer"
-                  title="Export Tables 1 & 5 as an official formatted Ethiopian Roads Administration monthly certificate PDF report"
+                  className="px-3 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <FileDown className="w-4 h-4" />
-                  Export Invoice PDF
+                  <FileDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Export PDF</span>
                 </button>
 
                 {isPreviousInvoiceFrozen ? (
                   <button
                     type="button"
                     disabled
-                    className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-not-allowed border border-slate-300 dark:border-slate-700"
-                    title="Previous month invoice is frozen and synchronized with the ledger. Audit policy prohibits changes to preceding billing periods."
+                    className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-not-allowed border border-slate-200 dark:border-slate-700"
                   >
-                    <ShieldCheck className="w-4 h-4 text-amber-500" />
-                    Previous Month Locked (Read-Only)
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Read-Only</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={handleSaveAndSync}
-                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-md cursor-pointer"
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Save className="w-4 h-4" />
-                    Save & Synchronize Invoice with Ledger
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Invoice</span>
                   </button>
                 )}
               </div>

@@ -47,6 +47,7 @@ import {
   DEFAULT_CONDITION_1_DATA,
   DEFAULT_CONDITION_1_STAFF
 } from '../data/defaultContractAmount';
+import { getProjectDlpInfo } from '../lib/dlpUtils';
 import WorkloadReportModal from './WorkloadReportModal';
 import { DuplicatePersonnelModal } from './DuplicatePersonnelModal';
 import ConsultantPerformanceKpiWidget, {
@@ -124,8 +125,24 @@ const getAssignmentDuration = (assignmentDateStr: string, demobDateStr?: string)
 };
 
 const syncTable11SummaryAndSubTables = (scheduleData: ContractCondition1Data): ContractCondition1Data => {
-  const fees = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.totalEtb) || 0), 0);
-  const reimb = scheduleData.reimbursableTotal ?? 9246789.75;
+  const constrFees = (scheduleData.staffFees || []).reduce(
+    (sum, r) => sum + ((Number(r.mmConstr) || 0) * (Number(r.rateEtb) || 0)),
+    0
+  );
+  const dlpList = (scheduleData.dlpStaffFees || []).filter(
+    (s) => s.category !== 'Head Office' && !s.position?.toLowerCase().includes('project coordinator')
+  );
+  const dlpFees = dlpList.reduce(
+    (sum, r) => sum + ((Number(r.mmDlp) || 0) * (Number(r.rateEtb) || 0)),
+    0
+  );
+  const fees = constrFees + dlpFees;
+  const isReimbEnabled = scheduleData.reimbursableEnabled !== false;
+  const reimb = isReimbEnabled
+    ? (scheduleData.reimbursableList && scheduleData.reimbursableList.length > 0
+      ? scheduleData.reimbursableList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0)
+      : (scheduleData.reimbursableTotal ?? 0))
+    : 0;
   const contingencyPct = Number(scheduleData.contingencyPct ?? 15);
   const vatPct = Number(scheduleData.vatPct ?? 15);
 
@@ -134,24 +151,46 @@ const syncTable11SummaryAndSubTables = (scheduleData: ContractCondition1Data): C
   const vat = baseBeforeVat * (vatPct / 100);
   const grandTotal = baseBeforeVat + vat;
 
-  const feesUsd = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.totalUsd) || 0), 0);
-  const reimbUsd = (scheduleData.reimbursableList || []).reduce((sum, r) => sum + (Number(r.amountUsd) || 0), 0);
+  const constrFeesUsd = (scheduleData.staffFees || []).reduce(
+    (sum, r) => sum + ((Number(r.mmConstr) || 0) * (Number(r.rateUsd) || 0)),
+    0
+  );
+  const dlpFeesUsd = dlpList.reduce(
+    (sum, r) => sum + ((Number(r.mmDlp) || 0) * (Number(r.rateUsd) || 0)),
+    0
+  );
+  const feesUsd = constrFeesUsd + dlpFeesUsd;
+  const reimbUsd = isReimbEnabled
+    ? (scheduleData.reimbursableList || []).reduce((sum, r) => sum + (Number(r.amountUsd) || 0), 0)
+    : 0;
   const contingencyUsd = (feesUsd + reimbUsd) * (contingencyPct / 100);
   const baseBeforeVatUsd = feesUsd + reimbUsd + contingencyUsd;
   const vatUsd = baseBeforeVatUsd * (vatPct / 100);
   const grandTotalUsd = baseBeforeVatUsd + vatUsd;
-  const totalManMonths = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.totalMm) || 0), 0);
+  const totalManMonths =
+    (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.mmConstr) || 0), 0) +
+    dlpList.reduce((sum, r) => sum + (Number(r.mmDlp) || 0), 0);
 
   return {
     ...scheduleData,
+    reimbursableEnabled: isReimbEnabled,
     totalManMonths,
     feesTimeBased: fees,
     reimbursableTotal: reimb,
     summary: {
+      ...(scheduleData.summary || {}),
       fees,
+      feesUsd,
+      feesConstruction: constrFees,
+      feesConstructionUsd: constrFeesUsd,
+      feesDlp: dlpFees,
+      feesDlpUsd: dlpFeesUsd,
       reimbursableExpenses: reimb,
+      reimbursableUsd: reimbUsd,
       contingency,
+      contingencyUsd,
       vat,
+      vatUsd,
       subTotal: grandTotal,
       subTotalUsd: grandTotalUsd
     }
@@ -494,11 +533,20 @@ export default function SupervisionConsultantView({
   const syncSubTableTotalsIfChanged = useCallback(
     (scheduleData: ContractCondition1Data | undefined) => {
       if (!scheduleData) return;
-      const fees = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.totalEtb) || 0), 0);
-      const mm = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.totalMm) || 0), 0);
-      const dlpMm = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.mmDlp) || 0), 0);
-      const reimb = scheduleData.reimbursableTotal ?? 0;
-      const fingerprint = `${fees}|${mm}|${dlpMm}|${reimb}|${scheduleData.contingencyPct}|${scheduleData.vatPct}`;
+      const constrFees = (scheduleData.staffFees || []).reduce((sum, r) => sum + ((Number(r.mmConstr) || 0) * (Number(r.rateEtb) || 0)), 0);
+      const mm = (scheduleData.staffFees || []).reduce((sum, r) => sum + (Number(r.mmConstr) || 0), 0);
+      const dlpList = (scheduleData.dlpStaffFees || []).filter(
+        (s) => s.category !== 'Head Office' && !s.position?.toLowerCase().includes('project coordinator')
+      );
+      const dlpMm = dlpList.reduce((sum, r) => sum + (Number(r.mmDlp) || 0), 0);
+      const dlpFees = dlpList.reduce((sum, r) => sum + ((Number(r.mmDlp) || 0) * (Number(r.rateEtb) || 0)), 0);
+      const isReimbEnabled = scheduleData.reimbursableEnabled !== false;
+      const reimb = isReimbEnabled
+        ? (scheduleData.reimbursableList && scheduleData.reimbursableList.length > 0
+          ? scheduleData.reimbursableList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0)
+          : (scheduleData.reimbursableTotal ?? 0))
+        : 0;
+      const fingerprint = `${constrFees}|${dlpFees}|${mm}|${dlpMm}|${isReimbEnabled}|${reimb}|${scheduleData.reimbursableList?.length ?? 0}|${scheduleData.staffFees?.length ?? 0}|${dlpList.length}|${scheduleData.contingencyPct}|${scheduleData.vatPct}`;
 
       if (fingerprint !== lastSyncedScheduleRef.current) {
         lastSyncedScheduleRef.current = fingerprint;
@@ -604,17 +652,20 @@ export default function SupervisionConsultantView({
       const dlpStaff = (c1.dlpStaffFees || []).filter(
         (s) => s.category !== 'Head Office' && !s.position?.toLowerCase().includes('project coordinator')
       );
-      const reimbList = c1.reimbursableList || [];
+      const isReimbEnabled = c1.reimbursableEnabled !== false;
+      const reimbList = isReimbEnabled ? (c1.reimbursableList || []) : [];
 
       const constrEtb = constrStaff.reduce((s, r) => s + (Number(r.mmConstr) || 0) * (Number(r.rateEtb) || 0), 0);
       const constrUsd = constrStaff.reduce((s, r) => s + (Number(r.mmConstr) || 0) * (Number(r.rateUsd) || 0), 0);
       const dlpEtb = dlpStaff.reduce((s, r) => s + (Number(r.mmDlp) || 0) * (Number(r.rateEtb) || 0), 0);
       const dlpUsd = dlpStaff.reduce((s, r) => s + (Number(r.mmDlp) || 0) * (Number(r.rateUsd) || 0), 0);
 
-      const reimbEtb =
-        c1.reimbursableTotal ??
-        reimbList.reduce((s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
-      const reimbUsd = reimbList.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
+      const reimbEtb = isReimbEnabled
+        ? (reimbList.length > 0
+          ? reimbList.reduce((s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0), 0)
+          : (c1.reimbursableTotal ?? 0))
+        : 0;
+      const reimbUsd = isReimbEnabled ? reimbList.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0) : 0;
 
       const directEtb = constrEtb + dlpEtb + reimbEtb;
       const directUsd = constrUsd + dlpUsd + reimbUsd;
@@ -1979,28 +2030,35 @@ export default function SupervisionConsultantView({
     exportConsultantAuditCSV(project, consultant, hasUsdPayments);
   };
 
+  const projectDlpInfo = useMemo(() => getProjectDlpInfo(project), [project]);
+  const isProjectInDlp = projectDlpInfo.isCountingDown && projectDlpInfo.hasDlp;
+
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-5 pb-12">
       {/* Header Surface */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="space-y-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Supervision Consultant
-            </span>
-            <h1 className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className={isProjectInDlp ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : ''}>
+                {isProjectInDlp ? projectDlpInfo.statusLabel : `Construction Phase (${project.status || 'In Progress'})`}
+              </span>
+            </p>
+            <h1 className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white tracking-tight text-balance">
               {consultant.firmName || 'Supervision Consultant Information'}
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-mono text-slate-700 dark:text-slate-300">{consultant.contractRefNo || 'N/A'}</span>
-              <span>·</span>
+            <p className="text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-mono text-slate-800 dark:text-slate-200">{consultant.contractRefNo || 'N/A'}</span>
+              <span aria-hidden="true">·</span>
               <span>{consultant.associationType || 'Joint Venture'}</span>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <span>{consultant.contractType || 'Time-Based'}</span>
               {consultant.performanceRating && (
                 <>
-                  <span>·</span>
-                  <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-emerald-700 dark:text-emerald-400">
                     {consultant.performanceRating}
                   </span>
                 </>
@@ -2012,9 +2070,10 @@ export default function SupervisionConsultantView({
             <button
               type="button"
               onClick={() => setIsWorkloadReportOpen(true)}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer"
+              aria-label="Open workload report"
+              className="min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             >
-              <Table className="w-3.5 h-3.5" />
+              <Table className="w-3.5 h-3.5" aria-hidden="true" />
               Workload
             </button>
 
@@ -2022,9 +2081,10 @@ export default function SupervisionConsultantView({
               <button
                 type="button"
                 onClick={handleExportPDF}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                aria-label="Export consultant report as PDF"
+                className="min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               >
-                <Printer className="w-3.5 h-3.5" />
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
                 PDF
               </button>
             )}
@@ -2032,9 +2092,10 @@ export default function SupervisionConsultantView({
             <button
               type="button"
               onClick={handleExportCSV}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer"
+              aria-label="Export consultant report as CSV"
+              className="min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
               CSV
             </button>
           </div>
@@ -2042,77 +2103,82 @@ export default function SupervisionConsultantView({
 
         {/* Unboxed 4-Metric Hairline Strip */}
         {!isContractorUser && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:divide-slate-800 pt-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-4">
             <div className="pb-3 lg:pb-0 lg:pr-5">
-              <span className="text-[11px] font-medium text-slate-500 block">
-                Total Contract Price (E) {isUsdColumnsVisible ? '[ETB + USD×Rate]' : ''}
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block">
+                Total Contract Price
               </span>
               <div className="text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
                 {formatAccounting(totalContractPriceE.combinedEtb, 'ETB')}
               </div>
-              {isUsdColumnsVisible && totalContractPriceE.combinedEtb > 0 ? (
-                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  {((totalContractPriceE.etb / totalContractPriceE.combinedEtb) * 100).toFixed(1)}% ETB ·{' '}
-                  {(((totalContractPriceE.usd * activeExchangeRate) / totalContractPriceE.combinedEtb) * 100).toFixed(1)}% USD
-                  {totalContractPriceE.usd > 0 ? ` ($${formatAccounting(totalContractPriceE.usd, '')})` : ''}
-                </div>
-              ) : (
-                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  100.0% Local Currency (ETB)
-                </div>
-              )}
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                {isUsdColumnsVisible && totalContractPriceE.combinedEtb > 0
+                  ? `${((totalContractPriceE.etb / totalContractPriceE.combinedEtb) * 100).toFixed(1)}% ETB · ${(((totalContractPriceE.usd * activeExchangeRate) / totalContractPriceE.combinedEtb) * 100).toFixed(1)}% USD${totalContractPriceE.usd > 0 ? ` ($${formatAccounting(totalContractPriceE.usd, '')})` : ''}`
+                  : 'ETB only'}
+              </div>
             </div>
 
             <div className="py-3 lg:py-0 lg:px-5">
-              <span className="text-[11px] font-medium text-slate-500 block">Invoiced / Paid (ETB)</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block">
+                Invoiced to Date
+              </span>
               <div className="text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
                 {formatAccounting(financialSummary.totalGrossInvoiced, 'ETB')}
               </div>
-              <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                Paid: {formatAccounting(financialSummary.totalPaidEtb, 'ETB')} ({financialSummary.financialUtilizationPct.toFixed(1)}%)
-                {isUsdColumnsVisible && invoiceTotals.combinedGross > 0 && invoiceTotals.totalGrossUsd > 0 && (
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {' '}· {((invoiceTotals.totalGross / invoiceTotals.combinedGross) * 100).toFixed(1)}% ETB /{' '}
-                    {(((invoiceTotals.totalGrossUsd * activeExchangeRate) / invoiceTotals.combinedGross) * 100).toFixed(1)}% USD
-                  </span>
-                )}
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono tabular-nums mt-0.5">
+                Paid {formatAccounting(financialSummary.totalPaidEtb, 'ETB')} · {financialSummary.financialUtilizationPct.toFixed(1)}%
               </div>
             </div>
 
             <div className="pt-3 lg:pt-0 lg:px-5">
-              <span className="text-[11px] font-medium text-slate-500 block">Assigned Staff</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block">
+                Active Staff
+              </span>
               <div className="text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
                 {personnelSummary.activeCount}{' '}
-                <span className="text-xs font-normal text-slate-500">/ {personnelSummary.totalCount} total</span>
+                <span className="text-xs font-normal text-slate-500 dark:text-slate-400">/ {personnelSummary.totalCount}</span>
               </div>
-              <div className="text-[11px] text-slate-500 tabular-nums">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                 {personnelSummary.keyStaffCount} key experts
               </div>
             </div>
 
             <div className="pt-3 lg:pt-0 lg:pl-5">
-              <span className="text-[11px] font-medium text-slate-500 block">Approved Completion</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block">
+                {isProjectInDlp ? 'DLP Window' : 'Completion Date'}
+              </span>
               <div className="text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
-                {scheduleStatus.effectiveCompletionDate || 'Not set'}
+                {isProjectInDlp ? projectDlpInfo.endDateStr : (scheduleStatus.effectiveCompletionDate || 'Not set')}
               </div>
               <div
-                className={`text-[11px] font-mono tabular-nums ${
-                  scheduleStatus.isTimeExpired ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'
+                className={`text-[11px] font-mono tabular-nums mt-0.5 ${
+                  isProjectInDlp
+                    ? projectDlpInfo.isExpired
+                      ? 'text-slate-600 dark:text-slate-400'
+                      : projectDlpInfo.isNearExpiry
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                    : scheduleStatus.isTimeExpired
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {scheduleStatus.effectiveCompletionDate
+                {isProjectInDlp
+                  ? projectDlpInfo.countdownText
+                  : scheduleStatus.effectiveCompletionDate
                   ? scheduleStatus.isTimeExpired
                     ? `${scheduleStatus.daysOverdue}d past completion`
                     : `${scheduleStatus.daysRemaining}d remaining`
-                  : 'Commencement: ' + (consultant.commencementDate || 'N/A')}
+                  : `Started ${consultant.commencementDate || 'N/A'}`}
               </div>
             </div>
           </div>
         )}
 
         {/* Schedule Expiry Notice */}
-        {scheduleStatus.effectiveCompletionDate && (scheduleStatus.isTimeExpired || scheduleStatus.daysRemaining <= 180) && (
+        {!isProjectInDlp && scheduleStatus.effectiveCompletionDate && (scheduleStatus.isTimeExpired || scheduleStatus.daysRemaining <= 180) && (
           <div
+            role="status"
             className={`px-4 py-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
               scheduleStatus.isTimeExpired
                 ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900 text-rose-900 dark:text-rose-200'
@@ -2120,15 +2186,15 @@ export default function SupervisionConsultantView({
             }`}
           >
             <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
                 <span className="font-semibold">
                   {scheduleStatus.isTimeExpired
-                    ? `Supervision contract duration expired (${scheduleStatus.daysOverdue} days past ${scheduleStatus.effectiveCompletionDate}).`
-                    : `Supervision contract concludes in ${scheduleStatus.daysRemaining} days (${scheduleStatus.effectiveCompletionDate}).`}
+                    ? `Contract duration expired (${scheduleStatus.daysOverdue} days past ${scheduleStatus.effectiveCompletionDate}).`
+                    : `Contract concludes in ${scheduleStatus.daysRemaining} days (${scheduleStatus.effectiveCompletionDate}).`}
                 </span>{' '}
-                <span className="opacity-85">
-                  Initiate procurement or assign a continuation consultant to maintain supervision coverage.
+                <span className="opacity-90">
+                  Extend or assign a continuation consultant to keep supervision active.
                 </span>
               </div>
             </div>
@@ -2136,7 +2202,7 @@ export default function SupervisionConsultantView({
               <button
                 type="button"
                 onClick={handleOpenAssignNewConsultant}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap cursor-pointer self-start sm:self-center"
+                className="min-h-[34px] px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
                 Assign Continuation
               </button>
@@ -2144,49 +2210,59 @@ export default function SupervisionConsultantView({
           </div>
         )}
 
-        {/* Segmented Sub-Navigation */}
-        <div className="flex flex-wrap items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
+        {/* Single-Row Accessible Section Navigation */}
+        <nav
+          role="tablist"
+          aria-label="Supervision consultant sections"
+          className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl overflow-x-auto"
+        >
           {!isContractorUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'contract_terms'}
               onClick={() => setActiveTab('contract_terms')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'contract_terms'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Briefcase className="w-3.5 h-3.5" />
-              Agreement & Contract Terms
+              <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />
+              Contract Terms
             </button>
           )}
 
           {!isContractorUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'remuneration'}
               onClick={() => setActiveTab('remuneration')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'remuneration'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Calculator className="w-3.5 h-3.5" />
-              Contract Data Entry & Remuneration
+              <Calculator className="w-3.5 h-3.5" aria-hidden="true" />
+              Contract Schedule
             </button>
           )}
 
           {!isContractorUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'invoices'}
               onClick={() => setActiveTab('invoices')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'invoices'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Receipt className="w-3.5 h-3.5" />
+              <Receipt className="w-3.5 h-3.5" aria-hidden="true" />
               Fee Invoices ({consultant.invoices?.length || 0})
             </button>
           )}
@@ -2194,14 +2270,16 @@ export default function SupervisionConsultantView({
           {!isContractorUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'personnel'}
               onClick={() => setActiveTab('personnel')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'personnel'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5" aria-hidden="true" />
               Personnel ({consultant.personnel?.length || 0})
             </button>
           )}
@@ -2209,30 +2287,34 @@ export default function SupervisionConsultantView({
           {(isAdmin || isEraUser || isContractorUser) && !isConsultantUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'kpis'}
               onClick={() => setActiveTab('kpis')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'kpis'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Clock className="w-3.5 h-3.5" />
-              Evaluation Matrix
+              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+              Evaluations
             </button>
           )}
 
           {!isConsultantUser && !isContractorUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'history'}
               onClick={() => setActiveTab('history')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'history'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <History className="w-3.5 h-3.5" />
-              Service History
+              <History className="w-3.5 h-3.5" aria-hidden="true" />
+              History
               {(consultant.previousConsultants?.length || 0) > 0 && ` (${consultant.previousConsultants?.length})`}
             </button>
           )}
@@ -2240,19 +2322,21 @@ export default function SupervisionConsultantView({
           {isAdmin && !isConsultantUser && !isContractorUser && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'personnel_audit'}
               onClick={() => setActiveTab('personnel_audit')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 activeTab === 'personnel_audit'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
               Audit Log
               {(consultant.personnelAuditLog?.length || 0) > 0 && ` (${consultant.personnelAuditLog?.length})`}
             </button>
           )}
-        </div>
+        </nav>
       </div>
 
       {/* In-App Toast */}
@@ -2477,20 +2561,48 @@ export default function SupervisionConsultantView({
                   </div>
                   {consultant.scopeOfServices && (
                     <div className="sm:col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                      <dt className="text-[11px] font-medium text-slate-500">Scope of Services</dt>
+                      <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Scope of Services</dt>
                       <dd className="text-slate-700 dark:text-slate-300 mt-1 leading-relaxed">
                         {consultant.scopeOfServices}
                       </dd>
                     </div>
                   )}
                 </dl>
+
+                {/* Quick workflow jumps */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('remuneration')}
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+                  >
+                    <span>Open Contract Schedule</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('invoices')}
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+                  >
+                    <span>Open Fee Invoices</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('personnel')}
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+                  >
+                    <span>Manage Personnel</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
               {/* Head Office, Resident Engineer & Continuation */}
               <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
                 <div className="p-5 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Head Office</h4>
+                    <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-300">Head Office</h4>
                     {!isReadonly && !isContractLocked && (
                       <button
                         type="button"
@@ -2503,9 +2615,9 @@ export default function SupervisionConsultantView({
                           });
                           setIsEditHeadOfficeQuickOpen(true);
                         }}
-                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
                       >
-                        <Edit3 className="w-3 h-3" />
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
                         Edit
                       </button>
                     )}
@@ -2514,42 +2626,42 @@ export default function SupervisionConsultantView({
                     <div className="font-semibold text-slate-900 dark:text-white">
                       {consultant.headOfficeContactPerson || 'Corporate Liaison Not Specified'}
                     </div>
-                    <div className="flex items-start gap-1.5 text-slate-500">
-                      <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-400">
+                      <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>{consultant.headOfficeAddress || 'Address not specified'}</span>
                     </div>
-                    <div className="flex items-center gap-1.5 font-mono text-slate-600 dark:text-slate-300">
-                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <div className="flex items-center gap-1.5 font-mono text-slate-700 dark:text-slate-300">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                       <span>{consultant.headOfficePhone || 'N/A'}</span>
                     </div>
-                    <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
-                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 truncate">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                       <span className="truncate">{consultant.headOfficeEmail || 'N/A'}</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="p-5 space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Resident Engineer</h4>
+                  <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-300">Resident Engineer</h4>
                   <div className="font-semibold text-sm text-slate-900 dark:text-white">
                     {consultant.residentEngineerName || 'Not assigned'}
                   </div>
                   <div className="space-y-1 text-slate-600 dark:text-slate-300">
                     {consultant.residentEngineerPhone && (
                       <div className="flex items-center gap-1.5 font-mono">
-                        <Phone className="w-3.5 h-3.5 text-slate-400" />
+                        <Phone className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                         <span>{consultant.residentEngineerPhone}</span>
                       </div>
                     )}
                     {consultant.residentEngineerEmail && (
                       <div className="flex items-center gap-1.5 truncate">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                         <span className="truncate">{consultant.residentEngineerEmail}</span>
                       </div>
                     )}
                     {consultant.siteOfficeLocation && (
                       <div className="flex items-start gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
                         <span>{consultant.siteOfficeLocation}</span>
                       </div>
                     )}
@@ -2558,8 +2670,8 @@ export default function SupervisionConsultantView({
 
                 <div className="p-5 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Service Continuation</h4>
-                    <span className="text-[11px] font-medium text-slate-500">
+                    <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-300">Service Continuation</h4>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
                       Archived: {consultant.previousConsultants?.length || 0}
                     </span>
                   </div>
@@ -2567,18 +2679,18 @@ export default function SupervisionConsultantView({
                     <button
                       type="button"
                       onClick={() => setActiveTab('history')}
-                      className="text-xs font-semibold text-slate-700 dark:text-slate-200 hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-200 hover:underline flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
                     >
-                      <History className="w-3.5 h-3.5" />
-                      Service History
+                      <History className="w-3.5 h-3.5" aria-hidden="true" />
+                      History
                     </button>
                     {!isReadonly && (
                       <button
                         type="button"
                         onClick={handleOpenAssignNewConsultant}
-                        className="ml-auto px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                        className="ml-auto min-h-[34px] px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
                       >
-                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
                         Assign Continuation
                       </button>
                     )}
@@ -2619,43 +2731,53 @@ export default function SupervisionConsultantView({
         <div className="space-y-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
-                <Receipt className="w-4 h-4 text-blue-600" />
-                <span>Fee Invoices & Payment Ledger</span>
-                <span className="text-slate-400 font-mono font-normal">({filteredInvoices.length})</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <Receipt className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                <span className="font-semibold text-slate-900 dark:text-white">Fee Invoices</span>
+                <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">({filteredInvoices.length})</span>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                <span className={isProjectInDlp ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
+                  {isProjectInDlp ? 'DLP billing active' : 'DLP table activates when project is Completed'}
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-medium">
+                <div role="tablist" aria-label="Invoice view mode" className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-medium">
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={invoiceViewMode === 'calculationTables'}
                     onClick={() => setInvoiceViewMode('calculationTables')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       invoiceViewMode === 'calculationTables'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    Calculation Tables
+                    Calculator
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={invoiceViewMode === 'table'}
                     onClick={() => setInvoiceViewMode('table')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       invoiceViewMode === 'table'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    Ledger Table
+                    All Invoices
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={invoiceViewMode === 'cards'}
                     onClick={() => setInvoiceViewMode('cards')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       invoiceViewMode === 'cards'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     Cards
@@ -2666,10 +2788,10 @@ export default function SupervisionConsultantView({
                   <button
                     type="button"
                     onClick={handleOpenAddInvoice}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    Calculate Monthly Invoice
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    New Invoice
                   </button>
                 )}
               </div>
@@ -2678,20 +2800,22 @@ export default function SupervisionConsultantView({
             {invoiceViewMode !== 'calculationTables' && (
               <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <div className="relative flex-1 min-w-[200px]">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                   <input
                     type="text"
+                    aria-label="Search invoices"
                     placeholder="Search invoice #, billing period, payment reference..."
                     value={invoiceSearch}
                     onChange={(e) => setInvoiceSearch(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 dark:text-white"
+                    className="w-full min-h-[36px] pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-900 dark:text-white"
                   />
                 </div>
 
                 <select
+                  aria-label="Filter invoices by status"
                   value={invoiceStatusFilter}
                   onChange={(e) => setInvoiceStatusFilter(e.target.value)}
-                  className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200"
+                  className="min-h-[36px] text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                   <option value="ALL">All Statuses</option>
                   <option value="Submitted">Submitted</option>
@@ -2702,9 +2826,10 @@ export default function SupervisionConsultantView({
                 </select>
 
                 <select
+                  aria-label="Filter invoices by date period"
                   value={invoiceDatePreset}
                   onChange={(e) => handleSelectDatePreset(e.target.value as typeof invoiceDatePreset)}
-                  className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200"
+                  className="min-h-[36px] text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                   <option value="ALL">All Periods</option>
                   <option value="THIS_YEAR">This Year</option>
@@ -2799,6 +2924,7 @@ export default function SupervisionConsultantView({
               }}
               onUpdateContractReimbursables={(reimbursables) => {
                 const c1 = consultant.contractAmountSchedule?.condition1;
+                if (c1?.reimbursableEnabled === false) return;
                 const newTotal = reimbursables.reduce(
                   (s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0),
                   0
@@ -2913,7 +3039,7 @@ export default function SupervisionConsultantView({
                           className="font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
                         >
                           <Calculator className="w-3.5 h-3.5" />
-                          Open Tables
+                          Open Invoice
                         </button>
                         {!isReadonly && (
                           isLocked ? (
@@ -2969,11 +3095,11 @@ export default function SupervisionConsultantView({
                         className="py-3 px-3 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none"
                       >
                         <div className="flex items-center gap-1">
-                          <span>Submission</span>
+                          <span>Submitted</span>
                           <ArrowUpDown className="w-3 h-3" />
                         </div>
                       </th>
-                      <th className="py-3 px-3 text-center">56-Day Status</th>
+                      <th className="py-3 px-3 text-center">Payment Due (56d)</th>
                       <th
                         onClick={() => {
                           if (invoiceSortField === 'grossAmountEtb')
@@ -3211,7 +3337,7 @@ export default function SupervisionConsultantView({
                                   onClick={() => handleOpenEditInvoice(inv)}
                                   className="text-blue-600 hover:underline text-xs font-semibold cursor-pointer"
                                 >
-                                  Tables
+                                  Open
                                 </button>
                               </td>
                             </tr>
@@ -3295,7 +3421,7 @@ export default function SupervisionConsultantView({
                               >
                                 {inv.status === 'Paid' && <CheckCircle2 className="w-3 h-3" />}
                                 {inv.status === 'Certified' && <FileCheck className="w-3 h-3" />}
-                                {isMaturedOverdue ? 'Matured Overdue' : inv.status}
+                                {isMaturedOverdue ? 'Overdue' : inv.status}
                               </span>
                             </td>
                             <td className="py-3 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
@@ -3384,28 +3510,31 @@ export default function SupervisionConsultantView({
               <div className="flex flex-wrap items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-medium">
                 {[
                   { id: 'ALL', label: `All (${personnelSummary.totalCount})`, active: personnelStatusFilter === 'ALL' && personnelCategoryFilter === 'ALL' },
-                  { id: 'Active', label: `Active (${personnelSummary.activeCount})`, active: personnelStatusFilter === 'Active' },
+                  { id: 'Active', label: `Active (${personnelSummary.activeCount})`, active: personnelStatusFilter === 'Active' && personnelCategoryFilter === 'ALL' },
                   { id: 'KEY', label: `Key Experts (${personnelSummary.keyStaffCount})`, active: personnelCategoryFilter === 'Key Personnel' },
-                  { id: 'Demobilized', label: `Demobilized (${personnelSummary.demobilizedCount})`, active: personnelStatusFilter === 'Demobilized' },
-                  { id: 'Replaced', label: `Replaced (${personnelSummary.replacedCount})`, active: personnelStatusFilter === 'Replaced' }
+                  { id: 'Demobilized', label: `Demobilized (${personnelSummary.demobilizedCount})`, active: personnelStatusFilter === 'Demobilized' && personnelCategoryFilter === 'ALL' },
+                  { id: 'Replaced', label: `Replaced (${personnelSummary.replacedCount})`, active: personnelStatusFilter === 'Replaced' && personnelCategoryFilter === 'ALL' }
                 ].map((f) => (
                   <button
                     key={f.id}
                     type="button"
+                    aria-pressed={f.active}
                     onClick={() => {
                       if (f.id === 'ALL') {
                         setPersonnelStatusFilter('ALL');
                         setPersonnelCategoryFilter('ALL');
                       } else if (f.id === 'KEY') {
+                        setPersonnelStatusFilter('ALL');
                         setPersonnelCategoryFilter(personnelCategoryFilter === 'Key Personnel' ? 'ALL' : 'Key Personnel');
                       } else {
+                        setPersonnelCategoryFilter('ALL');
                         setPersonnelStatusFilter(f.id);
                       }
                     }}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       f.active
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {f.label}
@@ -3417,35 +3546,39 @@ export default function SupervisionConsultantView({
                 <button
                   type="button"
                   onClick={handleCrossModuleSyncAll}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                   Sync Rates & MM
                 </button>
 
-                <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-medium">
+                <div role="tablist" aria-label="Personnel view mode" className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-xs font-medium">
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={personnelViewMode === 'table'}
                     onClick={() => setPersonnelViewMode('table')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer flex items-center gap-1 ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       personnelViewMode === 'table'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Table className="w-3.5 h-3.5" />
+                    <Table className="w-3.5 h-3.5" aria-hidden="true" />
                     Table
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={personnelViewMode === 'cards'}
                     onClick={() => setPersonnelViewMode('cards')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer flex items-center gap-1 ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       personnelViewMode === 'cards'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Layers className="w-3.5 h-3.5" />
+                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                     Cards
                   </button>
                 </div>
@@ -3454,9 +3587,9 @@ export default function SupervisionConsultantView({
                   <button
                     type="button"
                     onClick={handleOpenAddPersonnel}
-                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                    className="min-h-[36px] px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     New Staff
                   </button>
                 )}
@@ -3465,19 +3598,21 @@ export default function SupervisionConsultantView({
 
             <div className="flex flex-col sm:flex-row gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
                   type="text"
+                  aria-label="Search personnel"
                   placeholder="Search staff by name, position, qualification, station, or email..."
                   value={personnelSearch}
                   onChange={(e) => setPersonnelSearch(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 dark:text-white"
+                  className="w-full min-h-[36px] pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-900 dark:text-white"
                 />
               </div>
               <select
+                aria-label="Filter personnel by category"
                 value={personnelCategoryFilter}
                 onChange={(e) => setPersonnelCategoryFilter(e.target.value)}
-                className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200"
+                className="min-h-[36px] text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               >
                 <option value="ALL">All Categories</option>
                 <option value="Key Personnel">Key Personnel</option>

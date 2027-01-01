@@ -12,7 +12,12 @@ import {
   AlertTriangle,
   Lock,
   Unlock,
-  ArrowRightLeft
+  ArrowRightLeft,
+  ChevronUp,
+  ChevronDown,
+  Pencil,
+  Check,
+  X
 } from 'lucide-react';
 import { 
   Project, 
@@ -20,6 +25,7 @@ import {
   ContractCondition1Data, 
   ContractStaffRateCondition1, 
   ContractReimbursableCondition1,
+  ContractSubTableDef,
   ConsultantPersonnel,
   User,
   isIctUserAdmin
@@ -31,6 +37,17 @@ import {
   DEFAULT_CONDITION_1_REIMBURSABLES
 } from '../data/defaultContractAmount';
 import { ContractCurrencySplitSettingsPanel } from './ContractCurrencySplitSettingsPanel';
+
+const DEFAULT_STAFF_SUBTABLES: ContractSubTableDef[] = [
+  { id: 'Key Professional', title: '1. Key Professional Staff (Supervision & Management)' },
+  { id: 'Intermediate', title: '2. Intermediate Technical Staff' },
+  { id: 'Support', title: '3. Field & Laboratory Support Personnel' },
+  { id: 'Head Office', title: '4. Head Office Support' }
+];
+
+const DEFAULT_REIMB_SUBTABLES: ContractSubTableDef[] = [
+  { id: 'Direct Operating Expenses', title: '1. Direct Operating Expenses' }
+];
 
 interface Props {
   project: Project;
@@ -89,22 +106,25 @@ const ContractAmountTabInner: React.FC<Props> = ({
     }
 
     if (savedSchedule) {
+      const isReimbEnabled = savedSchedule.reimbursableEnabled !== false;
       const hasOldPlaceholder = savedSchedule.reimbursableList && savedSchedule.reimbursableList.length === 3 && savedSchedule.reimbursableList[0].item === 'Per diem';
-      const reimbList = savedSchedule.reimbursableList && savedSchedule.reimbursableList.length > 0 && !hasOldPlaceholder
-        ? savedSchedule.reimbursableList.map(r => ({
-            ...r,
-            description: r.description || r.item,
-            item: r.item || r.description || '',
-            amountEtb: r.amountEtb ?? r.contractAmount ?? 0,
-            contractAmount: r.amountEtb ?? r.contractAmount ?? 0
-          }))
-        : DEFAULT_CONDITION_1_REIMBURSABLES;
+      const reimbList = !isReimbEnabled
+        ? []
+        : savedSchedule.reimbursableList && savedSchedule.reimbursableList.length > 0 && !hasOldPlaceholder
+          ? savedSchedule.reimbursableList.map(r => ({
+              ...r,
+              description: r.description || r.item,
+              item: r.item || r.description || '',
+              amountEtb: r.amountEtb ?? r.contractAmount ?? 0,
+              contractAmount: r.amountEtb ?? r.contractAmount ?? 0
+            }))
+          : DEFAULT_CONDITION_1_REIMBURSABLES;
       
       const staffList = savedSchedule.staffFees && savedSchedule.staffFees.length > 0
         ? savedSchedule.staffFees
         : DEFAULT_CONDITION_1_STAFF;
 
-      const dlpStaffList = savedSchedule.dlpStaffFees && savedSchedule.dlpStaffFees.length > 0
+      const dlpStaffList = savedSchedule.dlpStaffFees !== undefined
         ? savedSchedule.dlpStaffFees
         : (savedSchedule.staffFees && savedSchedule.staffFees.some(s => (s.mmDlp || 0) > 0))
           ? savedSchedule.staffFees.filter(s => (s.mmDlp || 0) > 0).map(s => ({
@@ -120,6 +140,8 @@ const ContractAmountTabInner: React.FC<Props> = ({
       return {
         ...DEFAULT_CONDITION_1_DATA,
         ...savedSchedule,
+        reimbursableEnabled: isReimbEnabled,
+        reimbursableTotal: isReimbEnabled ? (savedSchedule.reimbursableTotal ?? 0) : 0,
         contingencyPct: savedSchedule.contingencyPct ?? cachedContingency ?? 10,
         reimbursableList: reimbList,
         staffFees: staffList,
@@ -128,6 +150,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
     }
     return {
       ...DEFAULT_CONDITION_1_DATA,
+      reimbursableEnabled: true,
       contingencyPct: cachedContingency ?? DEFAULT_CONDITION_1_DATA.contingencyPct ?? 10,
       reimbursableList: DEFAULT_CONDITION_1_REIMBURSABLES,
       staffFees: DEFAULT_CONDITION_1_STAFF,
@@ -263,7 +286,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
   // Modal state for adding a new staff position (supports independent Table 2 Construction and Table 3 DLP)
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
   const [addStaffTargetTable, setAddStaffTargetTable] = useState<'construction' | 'dlp'>('construction');
-  const [newStaffCategory, setNewStaffCategory] = useState<'Key Professional' | 'Intermediate' | 'Support' | 'Head Office'>('Key Professional');
+  const [newStaffCategory, setNewStaffCategory] = useState<string>('Key Professional');
   const [newStaffNo, setNewStaffNo] = useState('');
   const [newStaffPosition, setNewStaffPosition] = useState('');
   const [newStaffName, setNewStaffName] = useState('To be nominated');
@@ -273,6 +296,17 @@ const ContractAmountTabInner: React.FC<Props> = ({
   const [newStaffRateUsd, setNewStaffRateUsd] = useState<number>(0);
   const [addMode, setAddMode] = useState<'staff' | 'subtable'>('staff');
   const [newSubTableTitle, setNewSubTableTitle] = useState('');
+
+  // Inline sub-table designer state for Table 2 and Table B
+  const [isAddingStaffSubTable, setIsAddingStaffSubTable] = useState(false);
+  const [draftStaffSubTableTitle, setDraftStaffSubTableTitle] = useState('');
+  const [editingStaffSubTableId, setEditingStaffSubTableId] = useState<string | null>(null);
+  const [editingStaffSubTableTitle, setEditingStaffSubTableTitle] = useState('');
+
+  const [isAddingReimbSubTable, setIsAddingReimbSubTable] = useState(false);
+  const [draftReimbSubTableTitle, setDraftReimbSubTableTitle] = useState('');
+  const [editingReimbSubTableId, setEditingReimbSubTableId] = useState<string | null>(null);
+  const [editingReimbSubTableTitle, setEditingReimbSubTableTitle] = useState('');
 
   // USD columns/totals strictly follow the Agreement & Contract Terms USD option
   const isUsdEnabled =
@@ -300,25 +334,37 @@ const ContractAmountTabInner: React.FC<Props> = ({
   }, [effRate]);
 
   // -------------------------------------------------------------
-  // TABLE 2: COMPUTED CONSTRUCTION STAFF BREAKDOWNS & SUB-TOTALS
+  // TABLE 2: EFFECTIVE SUB-TABLES & COMPUTED CONSTRUCTION BREAKDOWNS
   // -------------------------------------------------------------
+  const effectiveStaffSubTables = useMemo<ContractSubTableDef[]>(() => {
+    const list = c1Data.staffFees || [];
+    const base: ContractSubTableDef[] =
+      c1Data.staffSubTables !== undefined
+        ? c1Data.staffSubTables.map(st => ({ id: st.id, title: st.title }))
+        : DEFAULT_STAFF_SUBTABLES.map(st => ({ ...st }));
+    const knownIds = new Set(base.map(st => st.id));
+    list.forEach(s => {
+      if (s.category && !knownIds.has(s.category)) {
+        knownIds.add(s.category);
+        base.push({ id: s.category, title: s.category });
+      }
+    });
+    return base;
+  }, [c1Data.staffSubTables, c1Data.staffFees]);
+
   const constructionSubtotals = useMemo(() => {
     const list = c1Data.staffFees || [];
-    const defaultCats = ['Key Professional', 'Intermediate', 'Support', 'Head Office'];
-    const set = new Set<string>(defaultCats);
-    list.forEach(s => {
-      if (s.category) set.add(s.category);
-    });
 
-    const cats = Array.from(set);
-    const groups = cats.map(cat => {
+    const groups = effectiveStaffSubTables.map((sub) => {
       const rows = list.filter(s => {
-        if (s.category === cat) return true;
+        if (s.category === sub.id) {
+          return true;
+        }
         if (!s.category) {
-          if (cat === 'Key Professional' && s.no?.startsWith('1.')) return true;
-          if (cat === 'Intermediate' && s.no?.startsWith('2.')) return true;
-          if (cat === 'Support' && s.no?.startsWith('3.')) return true;
-          if (cat === 'Head Office' && s.no?.startsWith('4.')) return true;
+          if (sub.id === 'Key Professional' && s.no?.startsWith('1.')) return true;
+          if (sub.id === 'Intermediate' && s.no?.startsWith('2.')) return true;
+          if (sub.id === 'Support' && s.no?.startsWith('3.')) return true;
+          if (sub.id === 'Head Office' && s.no?.startsWith('4.')) return true;
         }
         return false;
       });
@@ -326,21 +372,15 @@ const ContractAmountTabInner: React.FC<Props> = ({
       const constrEtb = rows.reduce((s, r) => s + ((Number(r.mmConstr) || 0) * (Number(r.rateEtb) || 0)), 0);
       const constrUsd = rows.reduce((s, r) => s + ((Number(r.mmConstr) || 0) * (Number(r.rateUsd) || 0)), 0);
 
-      let label = cat;
-      if (cat === 'Key Professional') label = '1. Key Professional Staff (Supervision & Management)';
-      else if (cat === 'Intermediate') label = '2. Intermediate Technical Staff';
-      else if (cat === 'Support') label = '3. Field & Laboratory Support Personnel';
-      else if (cat === 'Head Office') label = '4. Head Office Support';
-
       return {
-        categoryKey: cat,
-        label,
+        categoryKey: sub.id,
+        label: sub.title,
         rows,
         constrMm,
         constrEtb,
         constrUsd
       };
-    }).filter(g => g.rows.length > 0 || defaultCats.includes(g.categoryKey));
+    });
 
     const totalConstrMm = groups.reduce((s, g) => s + g.constrMm, 0);
     const totalConstrEtb = groups.reduce((s, g) => s + g.constrEtb, 0);
@@ -352,7 +392,47 @@ const ContractAmountTabInner: React.FC<Props> = ({
       totalConstrEtb,
       totalConstrUsd
     };
-  }, [c1Data.staffFees]);
+  }, [effectiveStaffSubTables, c1Data.staffFees]);
+
+  // -------------------------------------------------------------
+  // TABLE B: EFFECTIVE SUB-TABLES & GROUPED REIMBURSABLES
+  // -------------------------------------------------------------
+  const effectiveReimbSubTables = useMemo<ContractSubTableDef[]>(() => {
+    const list = c1Data.reimbursableList || [];
+    const base: ContractSubTableDef[] =
+      c1Data.reimbursableSubTables !== undefined
+        ? c1Data.reimbursableSubTables.map(st => ({ id: st.id, title: st.title }))
+        : DEFAULT_REIMB_SUBTABLES.map(st => ({ ...st }));
+    const knownIds = new Set(base.map(st => st.id));
+    list.forEach(r => {
+      if (r.category && !knownIds.has(r.category)) {
+        knownIds.add(r.category);
+        base.push({ id: r.category, title: r.category });
+      }
+    });
+    return base;
+  }, [c1Data.reimbursableSubTables, c1Data.reimbursableList]);
+
+  const reimbursableGroups = useMemo(() => {
+    const list = c1Data.reimbursableList || [];
+    const firstId = effectiveReimbSubTables[0]?.id;
+    return effectiveReimbSubTables.map((sub, subIdx) => {
+      const rows = list.filter(r => {
+        if (r.category === sub.id) return true;
+        if (!r.category && subIdx === 0 && sub.id === firstId) return true;
+        return false;
+      });
+      const totalEtb = rows.reduce((s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+      const totalUsd = rows.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
+      return {
+        categoryKey: sub.id,
+        label: sub.title,
+        rows,
+        totalEtb,
+        totalUsd
+      };
+    });
+  }, [effectiveReimbSubTables, c1Data.reimbursableList]);
 
   // -------------------------------------------------------------
   // TABLE 3: COMPUTED DLP STAFF BREAKDOWNS & SUB-TOTALS
@@ -436,46 +516,65 @@ const ContractAmountTabInner: React.FC<Props> = ({
   }, [constructionSubtotals, dlpSubtotals]);
 
   // -------------------------------------------------------------
-  // COMPUTED REIMBURSABLE EXPENSES TOTAL
+  // COMPUTED REIMBURSABLE EXPENSES TOTAL (TABLE B)
   // -------------------------------------------------------------
+  const isReimbursableEnabled = c1Data.reimbursableEnabled !== false;
+  const isTableBInSummary = isReimbursableEnabled && (c1Data.reimbursableList || []).length > 0;
+
   const reimbursableTotal = useMemo(() => {
+    if (!isReimbursableEnabled) return 0;
     const list = c1Data.reimbursableList;
     if (list && list.length > 0) {
-      return list.reduce((sum, r) => sum + (Number(r.amountEtb) || 0), 0);
+      return list.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
     }
-    return c1Data.reimbursableTotal ?? c1Data.summary?.reimbursableExpenses ?? 9246789.75;
-  }, [c1Data.reimbursableList, c1Data.reimbursableTotal, c1Data.summary?.reimbursableExpenses]);
+    return 0;
+  }, [isReimbursableEnabled, c1Data.reimbursableList]);
 
   const reimbursableTotalUsd = useMemo(() => {
+    if (!isReimbursableEnabled) return 0;
     const list = c1Data.reimbursableList;
     if (list && list.length > 0) {
       return list.reduce((sum, r) => sum + (Number(r.amountUsd) || 0), 0);
     }
     return 0;
-  }, [c1Data.reimbursableList]);
+  }, [isReimbursableEnabled, c1Data.reimbursableList]);
 
   // Real-time synchronization helper to project state with strict validation check
-  const syncReimbursableListToProject = (updatedList: ContractReimbursableCondition1[], newTotal: number): boolean => {
-    // 1. Validation check across all reimbursable rows
-    const invalidRow = updatedList.find(r => 
-      (r.rate !== undefined && (isNaN(r.rate) || r.rate < 0)) ||
-      (r.contractQty !== undefined && (isNaN(r.contractQty) || r.contractQty < 0)) ||
-      (r.rateUsd !== undefined && (isNaN(r.rateUsd) || r.rateUsd < 0)) ||
-      (r.amountEtb !== undefined && (isNaN(r.amountEtb) || r.amountEtb < 0)) ||
-      !(r.item || r.description)?.trim()
-    );
+  const syncReimbursableListToProject = (
+    updatedList: ContractReimbursableCondition1[],
+    newTotal: number,
+    options?: {
+      reimbursableEnabled?: boolean;
+      reimbursableListBackup?: ContractReimbursableCondition1[];
+      reimbursableSubTables?: ContractSubTableDef[];
+    }
+  ): boolean => {
+    const nextEnabled = options?.reimbursableEnabled ?? (c1Data.reimbursableEnabled !== false);
+    const nextBackup = options?.reimbursableListBackup !== undefined ? options.reimbursableListBackup : c1Data.reimbursableListBackup;
+    const nextReimbSubTables = options?.reimbursableSubTables !== undefined ? options.reimbursableSubTables : c1Data.reimbursableSubTables;
 
-    if (invalidRow) {
-      const reason = !(invalidRow.item || invalidRow.description)?.trim()
-        ? 'Item description cannot be blank'
-        : 'Unit Rate, Contract Quantity, and Amount must be valid non-negative numbers';
-      
-      setReimbSyncStatus({
-        status: 'error',
-        message: `Validation Error on Item #${invalidRow.no || '?'}: ${reason}. Sub Total 2 synchronization halted.`,
-        invalidRowId: invalidRow.id
-      });
-      return false;
+    // 1. Validation check across all reimbursable rows (when enabled)
+    if (nextEnabled) {
+      const invalidRow = updatedList.find(r => 
+        (r.rate !== undefined && (isNaN(r.rate) || r.rate < 0)) ||
+        (r.contractQty !== undefined && (isNaN(r.contractQty) || r.contractQty < 0)) ||
+        (r.rateUsd !== undefined && (isNaN(r.rateUsd) || r.rateUsd < 0)) ||
+        (r.amountEtb !== undefined && (isNaN(r.amountEtb) || r.amountEtb < 0)) ||
+        !(r.item || r.description)?.trim()
+      );
+
+      if (invalidRow) {
+        const reason = !(invalidRow.item || invalidRow.description)?.trim()
+          ? 'Item description cannot be blank'
+          : 'Unit Rate, Contract Quantity, and Amount must be valid non-negative numbers';
+        
+        setReimbSyncStatus({
+          status: 'error',
+          message: `Validation Error on Item #${invalidRow.no || '?'}: ${reason}. Sub Total 2 synchronization halted.`,
+          invalidRowId: invalidRow.id
+        });
+        return false;
+      }
     }
 
     if (!onUpdateProject) {
@@ -489,34 +588,74 @@ const ContractAmountTabInner: React.FC<Props> = ({
 
     try {
       const currentSchedule = consultant.contractAmountSchedule?.condition1 || DEFAULT_CONDITION_1_DATA;
+      const effectiveReimbEtb = nextEnabled ? newTotal : 0;
+      const effectiveReimbUsd = nextEnabled
+        ? updatedList.reduce((sum, r) => sum + (Number(r.amountUsd) || 0), 0)
+        : 0;
+      const feesConstruction = constructionSubtotals.totalConstrEtb;
+      const feesConstructionUsd = constructionSubtotals.totalConstrUsd;
+      const feesDlp = dlpSubtotals.totalDlpEtb;
+      const feesDlpUsd = dlpSubtotals.totalDlpUsd;
+      const fees = feesConstruction + feesDlp;
+      const feesUsd = feesConstructionUsd + feesDlpUsd;
+      const directEtb = fees + effectiveReimbEtb;
+      const directUsd = feesUsd + effectiveReimbUsd;
+      const contingencyPct = Number(c1Data.contingencyPct ?? 15);
+      const vatPct = Number(c1Data.vatPct ?? 15);
+      const contingency = directEtb * (contingencyPct / 100);
+      const contingencyUsd = directUsd * (contingencyPct / 100);
+      const vat = (directEtb + contingency) * (vatPct / 100);
+      const vatUsd = (directUsd + contingencyUsd) * (vatPct / 100);
+      const grandTotal = directEtb + contingency + vat;
+      const grandTotalUsd = directUsd + contingencyUsd + vatUsd;
+
       const updatedCondition1: ContractCondition1Data = {
         ...currentSchedule,
         ...c1Data,
-        reimbursableList: updatedList,
-        reimbursableTotal: newTotal,
+        reimbursableEnabled: nextEnabled,
+        reimbursableList: nextEnabled ? updatedList : [],
+        reimbursableListBackup: nextBackup,
+        reimbursableSubTables: nextReimbSubTables,
+        reimbursableTotal: effectiveReimbEtb,
+        feesTimeBased: fees,
         summary: {
-          fees: currentSchedule.summary?.fees ?? 0,
-          contingency: currentSchedule.summary?.contingency ?? 0,
-          vat: currentSchedule.summary?.vat ?? 0,
-          subTotal: currentSchedule.summary?.subTotal ?? 0,
           ...(currentSchedule.summary || {}),
-          reimbursableExpenses: newTotal
+          fees,
+          feesUsd,
+          feesConstruction,
+          feesConstructionUsd,
+          feesDlp,
+          feesDlpUsd,
+          reimbursableExpenses: effectiveReimbEtb,
+          reimbursableUsd: effectiveReimbUsd,
+          contingency,
+          contingencyUsd,
+          vat,
+          vatUsd,
+          subTotal: grandTotal,
+          subTotalUsd: grandTotalUsd
         }
       };
 
       onUpdateProject({
         supervisionConsultant: {
           ...consultant,
+          originalFeeEtb: grandTotal,
+          revisedFeeEtb: grandTotal,
+          originalFeeUsd: grandTotalUsd || consultant.originalFeeUsd || 0,
+          revisedFeeUsd: grandTotalUsd || consultant.revisedFeeUsd || 0,
           contractAmountSchedule: {
             ...consultant.contractAmountSchedule,
             condition1: updatedCondition1
           }
         }
-      }, 'contract_amount');
+      }, nextEnabled ? 'contract_amount' : 'removed_table_b_reimbursables');
 
       setReimbSyncStatus({
         status: 'synced',
-        message: `Sub Total 2 recalculated (${fmt(newTotal)} ETB) and synchronized with Fee Invoices.`,
+        message: nextEnabled
+          ? `Sub Total 2 recalculated (${fmt(effectiveReimbEtb)} ETB) and synchronized with Fee Invoices.`
+          : 'Table B removed (Sub Total 2 = 0.00 ETB) and synchronized with Fee Invoices.',
         lastRecalculatedAt: new Date().toLocaleTimeString(),
         invalidRowId: undefined
       });
@@ -600,29 +739,126 @@ const ContractAmountTabInner: React.FC<Props> = ({
     }
   };
 
-  const handleAddReimbursableItem = () => {
+  const handleAddReimbursableItem = (targetCategoryId?: string) => {
     const list = c1Data.reimbursableList || [];
-    const newNo = String(list.length + 1);
+    const nextSubTables = effectiveReimbSubTables.length > 0
+      ? effectiveReimbSubTables
+      : DEFAULT_REIMB_SUBTABLES.map(st => ({ ...st }));
+    const categoryId = targetCategoryId || nextSubTables[0].id;
+    const itemsInCategory = list.filter(r => r.category === categoryId || (!r.category && categoryId === nextSubTables[0].id));
+    const subIdx = Math.max(0, nextSubTables.findIndex(st => st.id === categoryId));
+    const newNo = nextSubTables.length > 1 ? `${subIdx + 1}.${itemsInCategory.length + 1}` : String(list.length + 1);
     const newItem: ContractReimbursableCondition1 = {
-      id: `reimb_${Date.now()}`,
+      id: `reimb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       no: newNo,
-      item: 'New Reimbursable Direct Expense Sub-Item',
-      description: 'New Reimbursable Direct Expense Sub-Item',
+      category: categoryId,
+      item: 'New Reimbursable Expense Item',
+      description: 'New Reimbursable Expense Item',
       basis: 'Actual site expenditure & approved vouchers',
       unit: 'Month',
-      rate: 15000,
-      contractQty: 12,
-      amountEtb: 180000,
-      contractAmount: 180000
+      rate: 0,
+      contractQty: 1,
+      amountEtb: 0,
+      contractAmount: 0
     };
     const updatedList = [...list, newItem];
     const newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
     setC1Data(prev => ({
       ...prev,
+      reimbursableEnabled: true,
+      reimbursableSubTables: prev.reimbursableSubTables !== undefined ? prev.reimbursableSubTables : nextSubTables,
       reimbursableList: updatedList,
       reimbursableTotal: newTotal
     }));
-    syncReimbursableListToProject(updatedList, newTotal);
+    syncReimbursableListToProject(updatedList, newTotal, {
+      reimbursableEnabled: true,
+      reimbursableSubTables: c1Data.reimbursableSubTables !== undefined ? c1Data.reimbursableSubTables : nextSubTables
+    });
+  };
+
+  const handleAddReimbSubTable = () => {
+    const title = draftReimbSubTableTitle.trim();
+    if (!title || effectiveReadonly) return;
+    const currentSubs = effectiveReimbSubTables;
+    const existingList = (c1Data.reimbursableList || []).map(r =>
+      r.category ? r : { ...r, category: currentSubs[0]?.id || 'Direct Operating Expenses' }
+    );
+    const newId = `reimb_sub_${Date.now()}`;
+    const nextSubs: ContractSubTableDef[] = [...currentSubs, { id: newId, title }];
+    const newTotal = existingList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    setC1Data(prev => ({
+      ...prev,
+      reimbursableEnabled: true,
+      reimbursableSubTables: nextSubs,
+      reimbursableList: existingList,
+      reimbursableTotal: newTotal
+    }));
+    syncReimbursableListToProject(existingList, newTotal, {
+      reimbursableEnabled: true,
+      reimbursableSubTables: nextSubs
+    });
+    setDraftReimbSubTableTitle('');
+    setIsAddingReimbSubTable(false);
+    setSaveSuccessMessage(`Added sub-table "${title}" to Table B.`);
+    setTimeout(() => setSaveSuccessMessage(null), 3500);
+  };
+
+  const handleRenameReimbSubTable = (id: string, newTitle: string) => {
+    const trimmed = newTitle.trim();
+    setEditingReimbSubTableId(null);
+    if (!trimmed || effectiveReadonly) return;
+    const nextSubs = effectiveReimbSubTables.map(st => st.id === id ? { ...st, title: trimmed } : st);
+    const currentList = (c1Data.reimbursableList || []).map(r =>
+      r.category ? r : { ...r, category: effectiveReimbSubTables[0]?.id || 'Direct Operating Expenses' }
+    );
+    const newTotal = currentList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    setC1Data(prev => ({ ...prev, reimbursableSubTables: nextSubs, reimbursableList: currentList }));
+    syncReimbursableListToProject(currentList, newTotal, { reimbursableSubTables: nextSubs });
+  };
+
+  const handleMoveReimbSubTable = (id: string, dir: -1 | 1) => {
+    if (effectiveReadonly) return;
+    const idx = effectiveReimbSubTables.findIndex(st => st.id === id);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= effectiveReimbSubTables.length) return;
+    const nextSubs = [...effectiveReimbSubTables];
+    const [moved] = nextSubs.splice(idx, 1);
+    nextSubs.splice(targetIdx, 0, moved);
+    const currentList = (c1Data.reimbursableList || []).map(r =>
+      r.category ? r : { ...r, category: effectiveReimbSubTables[0]?.id || 'Direct Operating Expenses' }
+    );
+    const newTotal = currentList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    setC1Data(prev => ({ ...prev, reimbursableSubTables: nextSubs, reimbursableList: currentList }));
+    syncReimbursableListToProject(currentList, newTotal, { reimbursableSubTables: nextSubs });
+  };
+
+  const handleRemoveReimbSubTable = (sub: ContractSubTableDef, rowCount: number) => {
+    if (effectiveReadonly) return;
+    const msg = rowCount > 0
+      ? `Remove sub-table "${sub.title}" and its ${rowCount} expense row(s) from Table B? Sub Total 2 will recalculate immediately.`
+      : `Remove empty sub-table "${sub.title}" from Table B?`;
+    setPendingConfirmAction({
+      message: msg,
+      confirmLabel: 'Remove Sub-Table',
+      onConfirm: () => {
+        const firstId = effectiveReimbSubTables[0]?.id;
+        const nextSubs = effectiveReimbSubTables.filter(st => st.id !== sub.id);
+        const updatedList = (c1Data.reimbursableList || []).filter(r => {
+          const cat = r.category || firstId;
+          return cat !== sub.id;
+        });
+        const newTotal = updatedList.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+        setC1Data(prev => ({
+          ...prev,
+          reimbursableSubTables: nextSubs,
+          reimbursableList: updatedList,
+          reimbursableTotal: newTotal
+        }));
+        syncReimbursableListToProject(updatedList, newTotal, { reimbursableSubTables: nextSubs });
+        setSaveSuccessMessage(`Removed sub-table "${sub.title}" from Table B.`);
+        setTimeout(() => setSaveSuccessMessage(null), 3500);
+      }
+    });
   };
 
   const handleDeleteReimbursableItem = (id: string) => {
@@ -641,18 +877,66 @@ const ContractAmountTabInner: React.FC<Props> = ({
       message: 'Reset Table B back to the standard 10 reimbursable direct operating cost items?',
       confirmLabel: 'Reset Table B',
       onConfirm: () => {
-        const officialRows = DEFAULT_CONDITION_1_REIMBURSABLES;
+        const defaultSubs = DEFAULT_REIMB_SUBTABLES.map(st => ({ ...st }));
+        const officialRows = DEFAULT_CONDITION_1_REIMBURSABLES.map(r => ({ ...r, category: defaultSubs[0].id }));
         const newTotal = officialRows.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
         setC1Data(prev => ({
           ...prev,
+          reimbursableEnabled: true,
+          reimbursableSubTables: defaultSubs,
           reimbursableList: officialRows,
           reimbursableTotal: newTotal
         }));
         setTimeout(() => {
-          syncReimbursableListToProject(officialRows, newTotal);
+          syncReimbursableListToProject(officialRows, newTotal, { reimbursableEnabled: true, reimbursableSubTables: defaultSubs });
         }, 0);
       }
     });
+  };
+
+  const handleRemoveTableB = () => {
+    if (effectiveReadonly) return;
+    setPendingConfirmAction({
+      message: 'Totally remove Table B — Reimbursable Direct Expenses Schedule (Sub Total 2)? Sub Total 2 will be set to 0 across the contract summary and Fee Invoices. You can add Table B back at any time.',
+      confirmLabel: 'Remove Table B',
+      onConfirm: () => {
+        const backup = (c1Data.reimbursableList && c1Data.reimbursableList.length > 0)
+          ? c1Data.reimbursableList
+          : (c1Data.reimbursableListBackup || []);
+        setC1Data(prev => ({
+          ...prev,
+          reimbursableEnabled: false,
+          reimbursableListBackup: backup,
+          reimbursableList: [],
+          reimbursableTotal: 0
+        }));
+        setTimeout(() => {
+          syncReimbursableListToProject([], 0, { reimbursableEnabled: false, reimbursableListBackup: backup });
+        }, 0);
+        setSaveSuccessMessage('Table B (Reimbursable Direct Expenses) removed and synced with Fee Invoices.');
+        setTimeout(() => setSaveSuccessMessage(null), 4000);
+      }
+    });
+  };
+
+  const handleAddTableB = () => {
+    if (effectiveReadonly) return;
+    const restoredRows = (c1Data.reimbursableListBackup && c1Data.reimbursableListBackup.length > 0)
+      ? c1Data.reimbursableListBackup
+      : DEFAULT_CONDITION_1_REIMBURSABLES;
+    const newTotal = restoredRows.reduce((sum, r) => sum + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    setC1Data(prev => ({
+      ...prev,
+      reimbursableEnabled: true,
+      reimbursableList: restoredRows,
+      reimbursableTotal: newTotal
+    }));
+    setTimeout(() => {
+      syncReimbursableListToProject(restoredRows, newTotal, { reimbursableEnabled: true, reimbursableListBackup: restoredRows });
+    }, 0);
+    setActiveTableTab('reimbursable');
+    setSaveSuccessMessage('Table B (Reimbursable Direct Expenses) added and synced with Fee Invoices.');
+    setTimeout(() => setSaveSuccessMessage(null), 4000);
   };
 
   // -------------------------------------------------------------
@@ -827,15 +1111,173 @@ const ContractAmountTabInner: React.FC<Props> = ({
     });
   };
 
+  const syncStaffScheduleToProject = (
+    nextStaffFees: ContractStaffRateCondition1[],
+    nextStaffSubTables: ContractSubTableDef[]
+  ) => {
+    if (!onUpdateProject) return;
+    const currentSchedule = consultant.contractAmountSchedule?.condition1 || DEFAULT_CONDITION_1_DATA;
+    const feesConstruction = nextStaffFees.reduce((s, r) => s + ((Number(r.mmConstr) || 0) * (Number(r.rateEtb) || 0)), 0);
+    const feesConstructionUsd = nextStaffFees.reduce((s, r) => s + ((Number(r.mmConstr) || 0) * (Number(r.rateUsd) || 0)), 0);
+    const feesDlp = dlpSubtotals.totalDlpEtb;
+    const feesDlpUsd = dlpSubtotals.totalDlpUsd;
+    const fees = feesConstruction + feesDlp;
+    const feesUsd = feesConstructionUsd + feesDlpUsd;
+    const reimbEtb = isReimbursableEnabled ? reimbursableTotal : 0;
+    const reimbUsd = isReimbursableEnabled ? reimbursableTotalUsd : 0;
+    const directEtb = fees + reimbEtb;
+    const directUsd = feesUsd + reimbUsd;
+    const contPct = Number(c1Data.contingencyPct ?? 15);
+    const vatPct = Number(c1Data.vatPct ?? 15);
+    const contingency = directEtb * (contPct / 100);
+    const contingencyUsd = directUsd * (contPct / 100);
+    const vat = (directEtb + contingency) * (vatPct / 100);
+    const vatUsd = (directUsd + contingencyUsd) * (vatPct / 100);
+    const grandTotal = directEtb + contingency + vat;
+    const grandTotalUsd = directUsd + contingencyUsd + vatUsd;
+
+    const updatedCondition1: ContractCondition1Data = {
+      ...currentSchedule,
+      ...c1Data,
+      staffFees: nextStaffFees,
+      staffSubTables: nextStaffSubTables,
+      feesTimeBased: fees,
+      totalManMonths: nextStaffFees.reduce((s, r) => s + (Number(r.mmConstr) || 0), 0) + dlpSubtotals.totalDlpMm,
+      summary: {
+        ...(currentSchedule.summary || {}),
+        fees,
+        feesUsd,
+        feesConstruction,
+        feesConstructionUsd,
+        feesDlp,
+        feesDlpUsd,
+        reimbursableExpenses: reimbEtb,
+        reimbursableUsd: reimbUsd,
+        contingency,
+        contingencyUsd,
+        vat,
+        vatUsd,
+        subTotal: grandTotal,
+        subTotalUsd: grandTotalUsd
+      }
+    };
+
+    onUpdateProject({
+      supervisionConsultant: {
+        ...consultant,
+        originalFeeEtb: grandTotal,
+        revisedFeeEtb: grandTotal,
+        originalFeeUsd: grandTotalUsd || consultant.originalFeeUsd || 0,
+        revisedFeeUsd: grandTotalUsd || consultant.revisedFeeUsd || 0,
+        contractAmountSchedule: {
+          ...consultant.contractAmountSchedule,
+          condition1: updatedCondition1
+        }
+      }
+    }, 'contract_amount');
+  };
+
+  const handleAddStaffSubTable = () => {
+    const title = draftStaffSubTableTitle.trim();
+    if (!title || effectiveReadonly) return;
+    const newId = `staff_sub_${Date.now()}`;
+    const nextSubs: ContractSubTableDef[] = [...effectiveStaffSubTables, { id: newId, title }];
+    const currentFees = c1Data.staffFees || [];
+    setC1Data(prev => ({ ...prev, staffSubTables: nextSubs }));
+    syncStaffScheduleToProject(currentFees, nextSubs);
+    setDraftStaffSubTableTitle('');
+    setIsAddingStaffSubTable(false);
+    setSaveSuccessMessage(`Added sub-table "${title}" to Table 2.`);
+    setTimeout(() => setSaveSuccessMessage(null), 3500);
+  };
+
+  const handleRenameStaffSubTable = (id: string, newTitle: string) => {
+    const trimmed = newTitle.trim();
+    setEditingStaffSubTableId(null);
+    if (!trimmed || effectiveReadonly) return;
+    const nextSubs = effectiveStaffSubTables.map(st => st.id === id ? { ...st, title: trimmed } : st);
+    const currentFees = c1Data.staffFees || [];
+    setC1Data(prev => ({ ...prev, staffSubTables: nextSubs }));
+    syncStaffScheduleToProject(currentFees, nextSubs);
+  };
+
+  const handleMoveStaffSubTable = (id: string, dir: -1 | 1) => {
+    if (effectiveReadonly) return;
+    const idx = effectiveStaffSubTables.findIndex(st => st.id === id);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= effectiveStaffSubTables.length) return;
+    const nextSubs = [...effectiveStaffSubTables];
+    const [moved] = nextSubs.splice(idx, 1);
+    nextSubs.splice(targetIdx, 0, moved);
+    setC1Data(prev => ({ ...prev, staffSubTables: nextSubs }));
+    syncStaffScheduleToProject(c1Data.staffFees || [], nextSubs);
+  };
+
+  const handleRemoveStaffSubTable = (sub: ContractSubTableDef, rowCount: number) => {
+    if (effectiveReadonly) return;
+    const msg = rowCount > 0
+      ? `Remove sub-table "${sub.title}" and its ${rowCount} staff row(s) from Table 2? Totals and Fee Invoices will update immediately.`
+      : `Remove empty sub-table "${sub.title}" from Table 2?`;
+    setPendingConfirmAction({
+      message: msg,
+      confirmLabel: 'Remove Sub-Table',
+      onConfirm: () => {
+        const nextSubs = effectiveStaffSubTables.filter(st => st.id !== sub.id);
+        const nextFees = (c1Data.staffFees || []).filter(s => {
+          if (s.category === sub.id) return false;
+          if (!s.category) {
+            if (sub.id === 'Key Professional' && s.no?.startsWith('1.')) return false;
+            if (sub.id === 'Intermediate' && s.no?.startsWith('2.')) return false;
+            if (sub.id === 'Support' && s.no?.startsWith('3.')) return false;
+            if (sub.id === 'Head Office' && s.no?.startsWith('4.')) return false;
+          }
+          return true;
+        });
+        setC1Data(prev => ({ ...prev, staffSubTables: nextSubs, staffFees: nextFees }));
+        syncStaffScheduleToProject(nextFees, nextSubs);
+        setSaveSuccessMessage(`Removed sub-table "${sub.title}" from Table 2.`);
+        setTimeout(() => setSaveSuccessMessage(null), 3500);
+      }
+    });
+  };
+
+  const handleQuickAddStaffRow = (categoryId: string) => {
+    if (effectiveReadonly) return;
+    const existing = c1Data.staffFees || [];
+    const subIdx = Math.max(0, effectiveStaffSubTables.findIndex(st => st.id === categoryId));
+    const countInGroup = existing.filter(s => s.category === categoryId).length;
+    const newRow: ContractStaffRateCondition1 = {
+      id: `c1_constr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      no: `${subIdx + 1}.${countInGroup + 1}`,
+      position: 'New Position Title',
+      name: 'To be nominated',
+      category: categoryId,
+      unit: 'Month',
+      mmConstr: 12,
+      mmDlp: 0,
+      totalMm: 12,
+      rateEtb: 0,
+      rateUsd: 0,
+      totalEtb: 0,
+      totalUsd: 0
+    };
+    const nextFees = [...existing, newRow];
+    const nextSubs = c1Data.staffSubTables !== undefined ? c1Data.staffSubTables : effectiveStaffSubTables;
+    setC1Data(prev => ({ ...prev, staffSubTables: nextSubs, staffFees: nextFees }));
+    syncStaffScheduleToProject(nextFees, nextSubs);
+  };
+
   const handleDeleteConstructionStaffRow = (id: string, positionName: string) => {
     setPendingConfirmAction({
       message: `Remove "${positionName}" from Construction Staff Remuneration (Table 2)?`,
       confirmLabel: 'Remove Row',
       onConfirm: () => {
+        const nextFees = (c1Data.staffFees || []).filter(row => row.id !== id);
         setC1Data(prev => ({
           ...prev,
-          staffFees: (prev.staffFees || []).filter(row => row.id !== id)
+          staffFees: nextFees
         }));
+        syncStaffScheduleToProject(nextFees, effectiveStaffSubTables);
       }
     });
   };
@@ -887,7 +1329,9 @@ const ContractAmountTabInner: React.FC<Props> = ({
 
     const rateNum = Number(newStaffRateEtb);
     const rateUsdNum = Number(newStaffRateUsd) || 0;
-    const categoryName = addMode === 'subtable' ? (newSubTableTitle.trim() || 'Custom Sub-Table') : newStaffCategory;
+    const categoryName = addMode === 'subtable'
+      ? (newSubTableTitle.trim() || 'Custom Sub-Table')
+      : newStaffCategory;
 
     if (addStaffTargetTable === 'construction') {
       const constrNum = Number(newStaffMmConstr);
@@ -895,9 +1339,12 @@ const ContractAmountTabInner: React.FC<Props> = ({
         setSaveValidationWarning('Construction Man-Months and Rate (ETB) must be valid non-negative numbers.');
         return;
       }
+      const nextSubs = effectiveStaffSubTables.some(st => st.id === categoryName)
+        ? effectiveStaffSubTables
+        : [...effectiveStaffSubTables, { id: categoryName, title: categoryName }];
       const newRow: ContractStaffRateCondition1 = {
         id: `c1_constr_${Date.now()}`,
-        no: newStaffNo.trim() || (addMode === 'subtable' ? '5.1' : '1.X'),
+        no: newStaffNo.trim() || `${Math.max(1, nextSubs.findIndex(st => st.id === categoryName) + 1)}.X`,
         position: newStaffPosition.trim(),
         name: newStaffName.trim() || 'To be nominated',
         category: categoryName,
@@ -909,11 +1356,14 @@ const ContractAmountTabInner: React.FC<Props> = ({
         totalEtb: constrNum * rateNum,
         totalUsd: constrNum * rateUsdNum
       };
+      const nextFees = [...(c1Data.staffFees || []), newRow];
 
       setC1Data(prev => ({
         ...prev,
-        staffFees: [...(prev.staffFees || []), newRow]
+        staffSubTables: nextSubs,
+        staffFees: nextFees
       }));
+      syncStaffScheduleToProject(nextFees, nextSubs);
     } else {
       const dlpNum = Number(newStaffMmDlp);
       if (isNaN(dlpNum) || dlpNum < 0 || isNaN(rateNum) || rateNum < 0) {
@@ -1009,8 +1459,10 @@ const ContractAmountTabInner: React.FC<Props> = ({
         ...consultant.contractAmountSchedule,
         condition1: {
           ...c1Data,
+          reimbursableEnabled: isReimbursableEnabled,
           totalManMonths: staffSubtotals.grandTotalMm,
           feesTimeBased: summaryPrice.fees,
+          reimbursableList: isReimbursableEnabled ? (c1Data.reimbursableList || []) : [],
           reimbursableTotal: summaryPrice.reimb,
           summary: {
             fees: summaryPrice.fees,
@@ -1029,6 +1481,8 @@ const ContractAmountTabInner: React.FC<Props> = ({
             subTotalUsd: summaryPrice.grandTotalUsd
           },
           staffFees: c1Data.staffFees,
+          staffSubTables: c1Data.staffSubTables ?? effectiveStaffSubTables,
+          reimbursableSubTables: c1Data.reimbursableSubTables ?? effectiveReimbSubTables,
           dlpStaffFees: c1Data.dlpStaffFees
         }
       }
@@ -1053,10 +1507,11 @@ const ContractAmountTabInner: React.FC<Props> = ({
       setSaveValidationWarning('Contract data is locked. Currency split settings cannot be modified.');
       return;
     }
-    const newReimbTotalEtb = updatedReimbursables.reduce((s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
+    const effectiveReimbList = isReimbursableEnabled ? updatedReimbursables : [];
+    const newReimbTotalEtb = effectiveReimbList.reduce((s, r) => s + (Number(r.amountEtb ?? r.contractAmount) || 0), 0);
     const newStaffFeesEtb = updatedStaff.reduce((s, r) => s + (Number(r.totalEtb) || 0), 0);
     const newStaffFeesUsd = updatedStaff.reduce((s, r) => s + (Number(r.totalUsd) || 0), 0);
-    const newReimbTotalUsd = updatedReimbursables.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
+    const newReimbTotalUsd = effectiveReimbList.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
 
     const dlpFeesEtb = dlpSubtotals.totalDlpEtb;
     const dlpFeesUsd = dlpSubtotals.totalDlpUsd;
@@ -1076,8 +1531,9 @@ const ContractAmountTabInner: React.FC<Props> = ({
 
     const updatedC1: ContractCondition1Data = {
       ...c1Data,
+      reimbursableEnabled: isReimbursableEnabled,
       staffFees: updatedStaff,
-      reimbursableList: updatedReimbursables,
+      reimbursableList: effectiveReimbList,
       reimbursableTotal: newReimbTotalEtb,
       feesTimeBased: totalFeesEtb,
       summary: {
@@ -1373,7 +1829,9 @@ const ContractAmountTabInner: React.FC<Props> = ({
           </div>
 
           <div className="py-3 sm:py-0 sm:px-4">
-            <span className="text-[11px] font-medium text-slate-500 block">Reimbursables, Cont. & VAT (B+C+D)</span>
+            <span className="text-[11px] font-medium text-slate-500 block">
+              {isTableBInSummary ? 'Reimbursables, Cont. & VAT (B+C+D)' : 'Contingency & VAT (B+C)'}
+            </span>
             <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
               {fmt(
                 (isUsdEnabled ? activeSummaryPrice.combinedReimb : activeSummaryPrice.reimb) +
@@ -1382,7 +1840,10 @@ const ContractAmountTabInner: React.FC<Props> = ({
               )} ETB
             </div>
             <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
-              Reimb: {fmt(isUsdEnabled ? activeSummaryPrice.combinedReimb : activeSummaryPrice.reimb)} · Cont {c1Data.contingencyPct ?? 10}% · VAT {c1Data.vatPct ?? 15}%
+              {isTableBInSummary
+                ? `Reimb: ${fmt(isUsdEnabled ? activeSummaryPrice.combinedReimb : activeSummaryPrice.reimb)} · `
+                : ''}
+              Cont {c1Data.contingencyPct ?? 10}% · VAT {c1Data.vatPct ?? 15}%
             </div>
           </div>
 
@@ -1453,10 +1914,12 @@ const ContractAmountTabInner: React.FC<Props> = ({
             className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${
               activeTableTab === 'reimbursable'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs font-semibold'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                : isReimbursableEnabled
+                  ? 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
-            Table B: Reimbursables
+            {isReimbursableEnabled ? 'Table B: Reimbursables' : 'Table B (Removed)'}
           </button>
 
           <button
@@ -1521,7 +1984,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
         <ContractCurrencySplitSettingsPanel
           staffFees={c1Data.staffFees || []}
           dlpStaffFees={c1Data.dlpStaffFees || []}
-          reimbursableList={c1Data.reimbursableList || []}
+          reimbursableList={isReimbursableEnabled ? (c1Data.reimbursableList || []) : []}
           contingencyPct={Number(c1Data.contingencyPct ?? 15)}
           vatPct={Number(c1Data.vatPct ?? 15)}
           initialExchangeRate={effRate}
@@ -1547,6 +2010,16 @@ const ContractAmountTabInner: React.FC<Props> = ({
                 Mirrors Monthly Invoice Table 5 · {isUsdEnabled ? `1 USD = ${effRate.toFixed(2)} ETB` : 'Local currency only'}
               </p>
             </div>
+            {!isReimbursableEnabled && !effectiveReadonly && (
+              <button
+                type="button"
+                onClick={handleAddTableB}
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Table B</span>
+              </button>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -1644,54 +2117,58 @@ const ContractAmountTabInner: React.FC<Props> = ({
                   )}
                 </tr>
 
-                {/* Item B: Reimbursable Direct Operating Expenses */}
-                <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                  <td className="py-2.5 px-3.5 pl-6 text-slate-500 font-bold">B.</td>
-                  <td className="py-2.5 px-3.5 pl-6 font-sans text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                    <span>Reimbursable Direct Operating Expenses (Table B)</span>
-                    <span className="text-xs text-slate-400 font-mono">
-                      ({(c1Data.reimbursableList || []).length} approved sub-items)
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3.5 text-right font-bold text-amber-600 dark:text-amber-400">
-                    {fmt(activeSummaryPrice.reimb)} ETB
-                  </td>
-                  {isUsdEnabled && (
-                    <>
-                      <td className="py-2.5 px-3.5 text-right font-bold text-purple-700 dark:text-purple-300">
-                        ${fmt(activeSummaryPrice.reimbUsd)} USD
+                {/* Item B: Reimbursable Direct Operating Expenses (omitted when Table B is inactive/removed) */}
+                {isTableBInSummary && (
+                  <>
+                    <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
+                      <td className="py-2.5 px-3.5 pl-6 text-slate-500 font-bold">B.</td>
+                      <td className="py-2.5 px-3.5 pl-6 font-sans text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                        <span>Reimbursable Direct Operating Expenses (Table B)</span>
+                        <span className="text-xs text-slate-400 font-mono">
+                          ({(c1Data.reimbursableList || []).length} approved sub-items)
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right font-bold text-amber-600 dark:text-amber-400">
+                        {fmt(activeSummaryPrice.reimb)} ETB
+                      </td>
+                      {isUsdEnabled && (
+                        <>
+                          <td className="py-2.5 px-3.5 text-right font-bold text-purple-700 dark:text-purple-300">
+                            ${fmt(activeSummaryPrice.reimbUsd)} USD
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-bold text-slate-900 dark:text-white">
+                            {fmt(activeSummaryPrice.combinedReimb)} ETB
+                          </td>
+                        </>
+                      )}
+                    </tr>
+
+                    {/* Direct Subtotal (A + B) */}
+                    <tr className="bg-slate-100/80 dark:bg-slate-800/80 font-bold border-b border-slate-300 dark:border-slate-700">
+                      <td className="py-2.5 px-3.5"></td>
+                      <td className="py-2.5 px-3.5 uppercase font-sans text-xs text-slate-700 dark:text-slate-300">
+                        Sub-Total Direct Services & Expenses (A + B)
                       </td>
                       <td className="py-2.5 px-3.5 text-right font-bold text-slate-900 dark:text-white">
-                        {fmt(activeSummaryPrice.combinedReimb)} ETB
+                        {fmt(activeSummaryPrice.directSubTotal)} ETB
                       </td>
-                    </>
-                  )}
-                </tr>
+                      {isUsdEnabled && (
+                        <>
+                          <td className="py-2.5 px-3.5 text-right font-bold text-purple-700 dark:text-purple-300">
+                            ${fmt(activeSummaryPrice.directSubTotalUsd)} USD
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-bold text-slate-900 dark:text-white">
+                            {fmt(activeSummaryPrice.combinedDirectSubTotal)} ETB
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  </>
+                )}
 
-                {/* Direct Subtotal (A + B) */}
-                <tr className="bg-slate-100/80 dark:bg-slate-800/80 font-bold border-b border-slate-300 dark:border-slate-700">
-                  <td className="py-2.5 px-3.5"></td>
-                  <td className="py-2.5 px-3.5 uppercase font-sans text-xs text-slate-700 dark:text-slate-300">
-                    Sub-Total Direct Services & Expenses (A + B)
-                  </td>
-                  <td className="py-2.5 px-3.5 text-right font-bold text-slate-900 dark:text-white">
-                    {fmt(activeSummaryPrice.directSubTotal)} ETB
-                  </td>
-                  {isUsdEnabled && (
-                    <>
-                      <td className="py-2.5 px-3.5 text-right font-bold text-purple-700 dark:text-purple-300">
-                        ${fmt(activeSummaryPrice.directSubTotalUsd)} USD
-                      </td>
-                      <td className="py-2.5 px-3.5 text-right font-bold text-slate-900 dark:text-white">
-                        {fmt(activeSummaryPrice.combinedDirectSubTotal)} ETB
-                      </td>
-                    </>
-                  )}
-                </tr>
-
-                {/* Item C: Contingency */}
+                {/* Contingency */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">C.</td>
+                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{isTableBInSummary ? 'C.' : 'B.'}</td>
                   <td className="p-3.5 font-sans font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <span>Contingency Provision (</span>
                     <input
@@ -1724,7 +2201,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
                       }}
                       className="w-14 text-center font-mono font-bold bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-1 py-0.5 outline-none focus:ring-1 focus:ring-emerald-500"
                     />
-                    <span>% of A+B)</span>
+                    <span>% of {isTableBInSummary ? 'A+B' : 'A'})</span>
                   </td>
                   <td className="p-3.5 text-right font-bold text-amber-600 dark:text-amber-400">
                     {fmt(activeSummaryPrice.contingency)} ETB
@@ -1745,7 +2222,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
                 <tr className="bg-slate-50/50 dark:bg-slate-800/50 text-xs font-semibold text-slate-600 dark:text-slate-400">
                   <td className="py-2 px-3.5"></td>
                   <td className="py-2 px-3.5 font-sans">
-                    Base Amount Before VAT (A + B + C)
+                    Base Amount Before VAT ({isTableBInSummary ? 'A + B + C' : 'A + B'})
                   </td>
                   <td className="py-2 px-3.5 text-right font-mono font-bold text-slate-800 dark:text-slate-200">
                     {fmt(activeSummaryPrice.baseBeforeVat)} ETB
@@ -1762,9 +2239,9 @@ const ContractAmountTabInner: React.FC<Props> = ({
                   )}
                 </tr>
 
-                {/* Item D: VAT */}
+                {/* VAT */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">D.</td>
+                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{isTableBInSummary ? 'D.' : 'C.'}</td>
                   <td className="p-3.5 font-sans font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <span>Value Added Tax (</span>
                     <input
@@ -1775,7 +2252,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
                       onChange={(e) => setC1Data(prev => ({ ...prev, vatPct: parseFloat(e.target.value) || 0 }))}
                       className="w-12 text-center font-mono font-bold bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-1 py-0.5 outline-none"
                     />
-                    <span>% VAT on A+B+C)</span>
+                    <span>% VAT on {isTableBInSummary ? 'A+B+C' : 'A+B'})</span>
                   </td>
                   <td className="p-3.5 text-right font-bold text-indigo-600 dark:text-indigo-400">
                     {fmt(activeSummaryPrice.vat)} ETB
@@ -1792,9 +2269,9 @@ const ContractAmountTabInner: React.FC<Props> = ({
                   )}
                 </tr>
 
-                {/* Item E: Total */}
+                {/* Total */}
                 <tr className="bg-emerald-50/75 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 font-bold border-t-2 border-emerald-300 dark:border-emerald-700">
-                  <td className="p-3.5 text-base">E.</td>
+                  <td className="p-3.5 text-base">{isTableBInSummary ? 'E.' : 'D.'}</td>
                   <td className="p-3.5 font-sans text-base">
                     Sub-total (Total Planned Contract Price)
                   </td>
@@ -1833,19 +2310,70 @@ const ContractAmountTabInner: React.FC<Props> = ({
             </div>
 
             {!effectiveReadonly && (
-              <button
-                type="button"
-                onClick={() => {
-                  setAddStaffTargetTable('construction');
-                  setIsAddStaffOpen(true);
-                }}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Staff Position
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingStaffSubTable(v => !v);
+                    setDraftStaffSubTableTitle('');
+                  }}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Sub-Table
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddStaffTargetTable('construction');
+                    setAddMode('staff');
+                    if (effectiveStaffSubTables.length > 0) {
+                      setNewStaffCategory(effectiveStaffSubTables[0].id);
+                    }
+                    setIsAddStaffOpen(true);
+                  }}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Staff Position
+                </button>
+              </div>
             )}
           </div>
+
+          {!effectiveReadonly && isAddingStaffSubTable && (
+            <div className="px-5 py-3 bg-emerald-50/50 dark:bg-emerald-950/20 border-b border-emerald-200 dark:border-emerald-900 flex flex-col sm:flex-row sm:items-center gap-2">
+              <input
+                type="text"
+                autoFocus
+                placeholder="Sub-table title (e.g. 5. Environmental & Social Team)"
+                value={draftStaffSubTableTitle}
+                onChange={(e) => setDraftStaffSubTableTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddStaffSubTable();
+                  if (e.key === 'Escape') setIsAddingStaffSubTable(false);
+                }}
+                className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleAddStaffSubTable}
+                  disabled={!draftStaffSubTableTitle.trim()}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  Create
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAddingStaffSubTable(false)}
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -1863,14 +2391,143 @@ const ContractAmountTabInner: React.FC<Props> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans text-xs">
-                {staffSubtotals.groups.map((group) => (
+                {staffSubtotals.groups.length === 0 ? (
+                  <tr>
+                    <td colSpan={isUsdEnabled ? 9 : 8} className="py-10 text-center text-slate-500 dark:text-slate-400">
+                      <div className="space-y-2">
+                        <p className="text-xs font-medium">No sub-tables configured for Table 2 yet.</p>
+                        {!effectiveReadonly && (
+                          <button
+                            type="button"
+                            onClick={() => setIsAddingStaffSubTable(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add Sub-Table
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ) : staffSubtotals.groups.map((group, groupIdx) => {
+                  const subDef = effectiveStaffSubTables[groupIdx] || { id: group.categoryKey, title: group.label };
+                  const isEditingThis = editingStaffSubTableId === group.categoryKey;
+                  return (
                   <React.Fragment key={group.categoryKey}>
-                    <tr className="bg-slate-50/80 dark:bg-slate-800/80 font-bold text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700">
+                    <tr className="bg-slate-50/90 dark:bg-slate-800/80 font-bold text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700">
                       <td className="py-2 px-3 text-left" colSpan={isUsdEnabled ? 9 : 8}>
-                        {group.label}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            {isEditingThis ? (
+                              <div className="flex items-center gap-1.5 flex-1 max-w-md">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingStaffSubTableTitle}
+                                  onChange={(e) => setEditingStaffSubTableTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') handleRenameStaffSubTable(group.categoryKey, editingStaffSubTableTitle);
+                                    if (e.key === 'Escape') setEditingStaffSubTableId(null);
+                                  }}
+                                  className="flex-1 bg-white dark:bg-slate-900 border border-emerald-400 rounded px-2 py-0.5 text-xs font-bold focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRenameStaffSubTable(group.categoryKey, editingStaffSubTableTitle)}
+                                  className="p-1 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded cursor-pointer"
+                                  title="Save title"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingStaffSubTableId(null)}
+                                  className="p-1 text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 rounded cursor-pointer"
+                                  title="Cancel"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="truncate">{group.label}</span>
+                                <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                                  · {group.rows.length} {group.rows.length === 1 ? 'row' : 'rows'}
+                                </span>
+                                {!effectiveReadonly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingStaffSubTableId(group.categoryKey);
+                                      setEditingStaffSubTableTitle(group.label);
+                                    }}
+                                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded cursor-pointer"
+                                    title="Rename sub-table"
+                                    aria-label={`Rename sub-table ${group.label}`}
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          {!effectiveReadonly && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              {effectiveStaffSubTables.length > 1 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={groupIdx === 0}
+                                    onClick={() => handleMoveStaffSubTable(group.categoryKey, -1)}
+                                    className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                                    title="Move sub-table up"
+                                    aria-label={`Move ${group.label} up`}
+                                  >
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={groupIdx === effectiveStaffSubTables.length - 1}
+                                    onClick={() => handleMoveStaffSubTable(group.categoryKey, 1)}
+                                    className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                                    title="Move sub-table down"
+                                    aria-label={`Move ${group.label} down`}
+                                  >
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAddStaffRow(group.categoryKey)}
+                                className="px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                title={`Add a row inside ${group.label}`}
+                              >
+                                <Plus className="w-3 h-3" />
+                                Row
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveStaffSubTable(subDef, group.rows.length)}
+                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer"
+                                title="Remove sub-table"
+                                aria-label={`Remove sub-table ${group.label}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </td>
                     </tr>
-                    {group.rows.map((row, idx) => {
+                    {group.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={isUsdEnabled ? 9 : 8} className="py-4 px-4 text-center text-[11px] text-slate-400 italic">
+                          No rows in this sub-table yet. Click &ldquo;+ Row&rdquo; above to add a staff position.
+                        </td>
+                      </tr>
+                    ) : group.rows.map((row, idx) => {
                       const totalAmount = (Number(row.rateEtb) || 0) * (Number(row.mmConstr) || 0);
                       const totalAmountUsd = (Number(row.rateUsd) || 0) * (Number(row.mmConstr) || 0);
                       return (
@@ -1946,7 +2603,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteConstructionStaffRow(row.id!, row.position)}
-                                className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"
+                                className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition cursor-pointer"
                                 title="Delete Row"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1959,30 +2616,31 @@ const ContractAmountTabInner: React.FC<Props> = ({
                       );
                     })}
                     <tr className="bg-emerald-50/40 dark:bg-emerald-950/20 font-bold text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700 text-[10px]">
-                      <td className="py-2 px-3" colSpan={3}>Sub-total ({group.categoryKey})</td>
+                      <td className="py-2 px-3" colSpan={3}>Sub-total ({group.label})</td>
                       <td className="py-2 px-2 text-right">—</td>
                       {isUsdEnabled && <td className="py-2 px-2 text-right">—</td>}
-                      <td className="py-2 px-2 text-right font-mono">{fmt(group.constrMm, 1)}</td>
-                      <td className="py-2 px-3 text-right font-mono">{fmt(group.constrEtb)}</td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums">{fmt(group.constrMm, 1)}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">{fmt(group.constrEtb)}</td>
                       {isUsdEnabled && (
-                        <td className="py-2 px-3 text-right font-mono text-purple-700 dark:text-purple-300">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
                           ${fmt(group.constrUsd)}
                         </td>
                       )}
                       <td></td>
                     </tr>
                   </React.Fragment>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-bold bg-slate-50 dark:bg-slate-800 text-[10px]">
                 <tr className="uppercase tracking-tight">
                   <td colSpan={3} className="py-2.5 px-3">Sub-Total 1 Construction Fees:</td>
                   <td className="py-2.5 px-2 text-right">—</td>
                   {isUsdEnabled && <td className="py-2.5 px-2 text-right">—</td>}
-                  <td className="py-2.5 px-2 text-right font-mono">{fmt(staffSubtotals.totalConstrMm, 1)}</td>
-                  <td className="py-2.5 px-3 text-right font-mono font-black">{fmt(staffSubtotals.totalConstrEtb)} ETB</td>
+                  <td className="py-2.5 px-2 text-right font-mono tabular-nums">{fmt(staffSubtotals.totalConstrMm, 1)}</td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums font-black">{fmt(staffSubtotals.totalConstrEtb)} ETB</td>
                   {isUsdEnabled && (
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-purple-700 dark:text-purple-300">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-black text-purple-700 dark:text-purple-300">
                       ${fmt(staffSubtotals.totalConstrUsd)} USD
                     </td>
                   )}
@@ -1993,7 +2651,7 @@ const ContractAmountTabInner: React.FC<Props> = ({
                     <td colSpan={6} className="py-2 px-3 text-purple-900 dark:text-purple-200 font-bold">
                       Combined Construction Fees (ETB + USD × {effRate.toFixed(2)}):
                     </td>
-                    <td colSpan={2} className="py-2 px-3 text-right font-mono font-black text-slate-900 dark:text-white">
+                    <td colSpan={2} className="py-2 px-3 text-right font-mono tabular-nums font-black text-slate-900 dark:text-white">
                       {fmt(staffSubtotals.totalConstrEtb + staffSubtotals.totalConstrUsd * effRate)} ETB
                     </td>
                     <td></td>
@@ -2006,7 +2664,30 @@ const ContractAmountTabInner: React.FC<Props> = ({
       )}
 
       {/* TABLE B — REIMBURSABLE DIRECT EXPENSES SCHEDULE */}
-      {(activeTableTab === 'all' || activeTableTab === 'reimbursable') && (
+      {(activeTableTab === 'all' || activeTableTab === 'reimbursable') && !isReimbursableEnabled && (
+        <div className="bg-slate-50/70 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl px-5 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+              Table B — Reimbursable Direct Expenses Schedule (Sub Total 2) is removed
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Excluded from Contract Summary totals and hidden from Fee Invoices (Sub Total 2 = 0.00 ETB).
+            </p>
+          </div>
+          {!effectiveReadonly && (
+            <button
+              type="button"
+              onClick={handleAddTableB}
+              className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap self-start sm:self-center"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Table B (Reimbursable Expenses)</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {(activeTableTab === 'all' || activeTableTab === 'reimbursable') && isReimbursableEnabled && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -2023,6 +2704,15 @@ const ContractAmountTabInner: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={handleRemoveTableB}
+                  className="px-3 py-1.5 bg-white hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 border border-rose-200 dark:border-rose-800 cursor-pointer whitespace-nowrap"
+                  title="Totally remove Table B from Contract Data and Fee Invoices"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove Table B</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleResetToOfficialReimbursables}
                   className="px-3 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 cursor-pointer whitespace-nowrap"
                   title="Reset to the 10 standard reimbursable rows"
@@ -2032,7 +2722,18 @@ const ContractAmountTabInner: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleAddReimbursableItem}
+                  onClick={() => {
+                    setIsAddingReimbSubTable(v => !v);
+                    setDraftReimbSubTableTitle('');
+                  }}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Sub-Table
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddReimbursableItem()}
                   className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -2041,6 +2742,40 @@ const ContractAmountTabInner: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {!effectiveReadonly && isAddingReimbSubTable && (
+            <div className="px-5 py-3 bg-amber-50/50 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900 flex flex-col sm:flex-row sm:items-center gap-2">
+              <input
+                type="text"
+                autoFocus
+                placeholder="Sub-table title (e.g. 2. Vehicles & Field Logistics)"
+                value={draftReimbSubTableTitle}
+                onChange={(e) => setDraftReimbSubTableTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddReimbSubTable();
+                  if (e.key === 'Escape') setIsAddingReimbSubTable(false);
+                }}
+                className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleAddReimbSubTable}
+                  disabled={!draftReimbSubTableTitle.trim()}
+                  className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  Create
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAddingReimbSubTable(false)}
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           {reimbSyncStatus.status === 'error' && (
             <div className="mx-5 mt-3 p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
@@ -2080,134 +2815,281 @@ const ContractAmountTabInner: React.FC<Props> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-sans text-xs text-slate-800 dark:text-slate-200">
-                {(c1Data.reimbursableList || []).length === 0 ? (
+                {reimbursableGroups.length === 0 ? (
                   <tr>
-                    <td colSpan={isUsdEnabled ? 9 : 8} className="py-8 text-center text-slate-400">
-                      No reimbursable operating expenses defined. Click "+ Add Expense Item" to add.
+                    <td colSpan={isUsdEnabled ? 9 : 8} className="py-10 text-center text-slate-500 dark:text-slate-400">
+                      <div className="space-y-2">
+                        <p className="text-xs font-medium">No sub-tables configured for Table B yet.</p>
+                        {!effectiveReadonly && (
+                          <button
+                            type="button"
+                            onClick={() => setIsAddingReimbSubTable(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add Sub-Table
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ) : (
-                  (c1Data.reimbursableList || []).map((row, idx) => {
-                    const contractAmount = (Number(row.amountEtb ?? row.contractAmount) || 0);
-                    const contractAmountUsd = (Number(row.amountUsd) || 0);
-                    const isRowInError = reimbSyncStatus.invalidRowId === row.id ||
-                      (row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)) ||
-                      (row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)) ||
-                      !(row.item || row.description)?.trim();
-
+                  reimbursableGroups.map((group, groupIdx) => {
+                    const subDef = effectiveReimbSubTables[groupIdx] || { id: group.categoryKey, title: group.label };
+                    const isEditingThis = editingReimbSubTableId === group.categoryKey;
                     return (
-                      <tr
-                        key={row.id}
-                        className={`transition ${
-                          isRowInError
-                            ? 'bg-rose-50/70 dark:bg-rose-950/40'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                        }`}
-                      >
-                        <td className="py-2 px-3 text-center font-mono text-slate-400 font-bold">
-                          <input
-                            type="text"
-                            value={row.no || String(idx + 1)}
-                            disabled={effectiveReadonly}
-                            onChange={(e) => handleUpdateReimbursableItem(row.id, 'no', e.target.value)}
-                            className="w-10 text-center bg-transparent border-b border-transparent hover:border-amber-300 focus:border-amber-500 focus:outline-none text-xs font-mono font-bold"
-                          />
-                        </td>
-                        <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                          <div className="flex flex-col gap-0.5">
-                            <input
-                              type="text"
-                              value={row.item || row.description || ''}
-                              disabled={effectiveReadonly}
-                              onChange={(e) => handleUpdateReimbursableItem(row.id, 'item', e.target.value)}
-                              className={`w-full bg-transparent border-b text-xs font-bold focus:outline-none ${
-                                !row.item?.trim() 
-                                  ? 'border-rose-500 bg-rose-100/50 text-rose-800' 
-                                  : 'border-transparent hover:border-slate-300 focus:border-amber-500'
-                              }`}
-                            />
-                            <input
-                              type="text"
-                              placeholder="Contractual basis / justification"
-                              value={row.basis || ''}
-                              disabled={effectiveReadonly}
-                              onChange={(e) => handleUpdateReimbursableItem(row.id, 'basis', e.target.value)}
-                              className="w-full bg-transparent border-b border-transparent hover:border-slate-200 focus:border-amber-400 focus:outline-none text-[10px] text-slate-400 italic"
-                            />
-                          </div>
-                        </td>
-                        <td className="py-2 px-2 text-center font-mono text-slate-500">
-                          <input
-                            type="text"
-                            value={row.unit || 'Month'}
-                            disabled={effectiveReadonly}
-                            onChange={(e) => handleUpdateReimbursableItem(row.id, 'unit', e.target.value)}
-                            className="w-12 text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-xs font-mono"
-                          />
-                        </td>
-                        <td className="py-2 px-2 text-right font-mono">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.rate || 0}
-                            disabled={effectiveReadonly}
-                            onChange={(e) => handleUpdateReimbursableItem(row.id, 'rate', parseFloat(e.target.value))}
-                            className={`w-24 text-right bg-transparent border-b text-xs font-mono focus:outline-none ${
-                              row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)
-                                ? 'border-rose-500 bg-rose-100/50 text-rose-800 font-bold'
-                                : 'border-transparent hover:border-slate-300 focus:border-amber-500'
-                            }`}
-                          />
-                        </td>
-                        {isUsdEnabled && (
-                          <td className="py-2 px-2 text-right font-mono text-purple-700 dark:text-purple-300">
-                            <input
-                              type="number"
-                              step="any"
-                              value={row.rateUsd || (row.contractQty ? Number(((row.amountUsd || 0) / row.contractQty).toFixed(2)) : 0)}
-                              disabled={effectiveReadonly}
-                              onChange={(e) => handleUpdateReimbursableItem(row.id, 'rateUsd', parseFloat(e.target.value))}
-                              className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-purple-500 focus:outline-none text-xs font-mono"
-                            />
+                      <React.Fragment key={group.categoryKey}>
+                        <tr className="bg-slate-50/90 dark:bg-slate-800/80 font-bold text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700">
+                          <td className="py-2 px-3 text-left" colSpan={isUsdEnabled ? 9 : 8}>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                {isEditingThis ? (
+                                  <div className="flex items-center gap-1.5 flex-1 max-w-md">
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={editingReimbSubTableTitle}
+                                      onChange={(e) => setEditingReimbSubTableTitle(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') handleRenameReimbSubTable(group.categoryKey, editingReimbSubTableTitle);
+                                        if (e.key === 'Escape') setEditingReimbSubTableId(null);
+                                      }}
+                                      className="flex-1 bg-white dark:bg-slate-900 border border-amber-400 rounded px-2 py-0.5 text-xs font-bold focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRenameReimbSubTable(group.categoryKey, editingReimbSubTableTitle)}
+                                      className="p-1 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded cursor-pointer"
+                                      title="Save title"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingReimbSubTableId(null)}
+                                      className="p-1 text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 rounded cursor-pointer"
+                                      title="Cancel"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <span className="truncate">{group.label}</span>
+                                    <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                                      · {group.rows.length} {group.rows.length === 1 ? 'item' : 'items'}
+                                    </span>
+                                    {!effectiveReadonly && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingReimbSubTableId(group.categoryKey);
+                                          setEditingReimbSubTableTitle(group.label);
+                                        }}
+                                        className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded cursor-pointer"
+                                        title="Rename sub-table"
+                                        aria-label={`Rename sub-table ${group.label}`}
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+
+                              {!effectiveReadonly && (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {effectiveReimbSubTables.length > 1 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={groupIdx === 0}
+                                        onClick={() => handleMoveReimbSubTable(group.categoryKey, -1)}
+                                        className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                                        title="Move sub-table up"
+                                        aria-label={`Move ${group.label} up`}
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={groupIdx === effectiveReimbSubTables.length - 1}
+                                        onClick={() => handleMoveReimbSubTable(group.categoryKey, 1)}
+                                        className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                                        title="Move sub-table down"
+                                        aria-label={`Move ${group.label} down`}
+                                      >
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddReimbursableItem(group.categoryKey)}
+                                    className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    title={`Add an expense row inside ${group.label}`}
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    Row
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveReimbSubTable(subDef, group.rows.length)}
+                                    className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer"
+                                    title="Remove sub-table"
+                                    aria-label={`Remove sub-table ${group.label}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </td>
+                        </tr>
+                        {group.rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={isUsdEnabled ? 9 : 8} className="py-4 px-4 text-center text-[11px] text-slate-400 italic">
+                              No expense rows in this sub-table yet. Click &ldquo;+ Row&rdquo; above to add an item.
+                            </td>
+                          </tr>
+                        ) : (
+                          group.rows.map((row, idx) => {
+                            const contractAmount = (Number(row.amountEtb ?? row.contractAmount) || 0);
+                            const contractAmountUsd = (Number(row.amountUsd) || 0);
+                            const isRowInError = reimbSyncStatus.invalidRowId === row.id ||
+                              (row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)) ||
+                              (row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)) ||
+                              !(row.item || row.description)?.trim();
+
+                            return (
+                              <tr
+                                key={row.id}
+                                className={`transition ${
+                                  isRowInError
+                                    ? 'bg-rose-50/70 dark:bg-rose-950/40'
+                                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                                }`}
+                              >
+                                <td className="py-2 px-3 text-center font-mono text-slate-400 font-bold">
+                                  <input
+                                    type="text"
+                                    value={row.no || String(idx + 1)}
+                                    disabled={effectiveReadonly}
+                                    onChange={(e) => handleUpdateReimbursableItem(row.id, 'no', e.target.value)}
+                                    className="w-10 text-center bg-transparent border-b border-transparent hover:border-amber-300 focus:border-amber-500 focus:outline-none text-xs font-mono font-bold"
+                                  />
+                                </td>
+                                <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200">
+                                  <div className="flex flex-col gap-0.5">
+                                    <input
+                                      type="text"
+                                      value={row.item || row.description || ''}
+                                      disabled={effectiveReadonly}
+                                      onChange={(e) => handleUpdateReimbursableItem(row.id, 'item', e.target.value)}
+                                      className={`w-full bg-transparent border-b text-xs font-bold focus:outline-none ${
+                                        !row.item?.trim()
+                                          ? 'border-rose-500 bg-rose-100/50 text-rose-800'
+                                          : 'border-transparent hover:border-slate-300 focus:border-amber-500'
+                                      }`}
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="Contractual basis / justification"
+                                      value={row.basis || ''}
+                                      disabled={effectiveReadonly}
+                                      onChange={(e) => handleUpdateReimbursableItem(row.id, 'basis', e.target.value)}
+                                      className="w-full bg-transparent border-b border-transparent hover:border-slate-200 focus:border-amber-400 focus:outline-none text-[10px] text-slate-400 italic"
+                                    />
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 text-center font-mono text-slate-500">
+                                  <input
+                                    type="text"
+                                    value={row.unit || 'Month'}
+                                    disabled={effectiveReadonly}
+                                    onChange={(e) => handleUpdateReimbursableItem(row.id, 'unit', e.target.value)}
+                                    className="w-12 text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none text-xs font-mono"
+                                  />
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={row.rate || 0}
+                                    disabled={effectiveReadonly}
+                                    onChange={(e) => handleUpdateReimbursableItem(row.id, 'rate', parseFloat(e.target.value))}
+                                    className={`w-24 text-right bg-transparent border-b text-xs font-mono focus:outline-none ${
+                                      row.rate !== undefined && (isNaN(row.rate) || row.rate < 0)
+                                        ? 'border-rose-500 bg-rose-100/50 text-rose-800 font-bold'
+                                        : 'border-transparent hover:border-slate-300 focus:border-amber-500'
+                                    }`}
+                                  />
+                                </td>
+                                {isUsdEnabled && (
+                                  <td className="py-2 px-2 text-right font-mono text-purple-700 dark:text-purple-300">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={row.rateUsd || (row.contractQty ? Number(((row.amountUsd || 0) / row.contractQty).toFixed(2)) : 0)}
+                                      disabled={effectiveReadonly}
+                                      onChange={(e) => handleUpdateReimbursableItem(row.id, 'rateUsd', parseFloat(e.target.value))}
+                                      className="w-20 text-right bg-transparent border-b border-transparent hover:border-slate-300 focus:border-purple-500 focus:outline-none text-xs font-mono"
+                                    />
+                                  </td>
+                                )}
+                                <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={row.contractQty || 1}
+                                    disabled={effectiveReadonly}
+                                    onChange={(e) => handleUpdateReimbursableItem(row.id, 'contractQty', parseFloat(e.target.value))}
+                                    className={`w-16 text-right bg-transparent border-b text-xs font-mono focus:outline-none ${
+                                      row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)
+                                        ? 'border-rose-500 bg-rose-100/50 text-rose-800 font-bold'
+                                        : 'border-transparent hover:border-slate-300 focus:border-amber-500'
+                                    }`}
+                                  />
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                                  {fmt(contractAmount)}
+                                </td>
+                                {isUsdEnabled && (
+                                  <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300 tabular-nums">
+                                    ${fmt(contractAmountUsd)}
+                                  </td>
+                                )}
+                                <td className="py-2 px-2 text-center">
+                                  {!effectiveReadonly ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteReimbursableItem(row.id)}
+                                      className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition cursor-pointer"
+                                      title="Delete Row"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  ) : (
+                                    <span className="text-slate-300 dark:text-slate-600 font-mono text-xs">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
-                        <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
-                          <input
-                            type="number"
-                            step="any"
-                            value={row.contractQty || 1}
-                            disabled={effectiveReadonly}
-                            onChange={(e) => handleUpdateReimbursableItem(row.id, 'contractQty', parseFloat(e.target.value))}
-                            className={`w-16 text-right bg-transparent border-b text-xs font-mono focus:outline-none ${
-                              row.contractQty !== undefined && (isNaN(row.contractQty) || row.contractQty < 0)
-                                ? 'border-rose-500 bg-rose-100/50 text-rose-800 font-bold'
-                                : 'border-transparent hover:border-slate-300 focus:border-amber-500'
-                            }`}
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono font-bold text-slate-800 dark:text-slate-200">
-                          {fmt(contractAmount)}
-                        </td>
-                        {isUsdEnabled && (
-                          <td className="py-2 px-3 text-right font-mono font-bold text-purple-700 dark:text-purple-300">
-                            ${fmt(contractAmountUsd)}
-                          </td>
+                        {effectiveReimbSubTables.length > 1 && (
+                          <tr className="bg-amber-50/40 dark:bg-amber-950/20 font-bold text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700 text-[10px]">
+                            <td className="py-2 px-3" colSpan={isUsdEnabled ? 6 : 5}>Sub-total ({group.label})</td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums">{fmt(group.totalEtb)}</td>
+                            {isUsdEnabled && (
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-purple-700 dark:text-purple-300">
+                                ${fmt(group.totalUsd)}
+                              </td>
+                            )}
+                            <td></td>
+                          </tr>
                         )}
-                        <td className="py-2 px-2 text-center">
-                          {!effectiveReadonly ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteReimbursableItem(row.id)}
-                              className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"
-                              title="Delete Row"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <span className="text-slate-300 dark:text-slate-600 font-mono text-xs">—</span>
-                          )}
-                        </td>
-                      </tr>
+                      </React.Fragment>
                     );
                   })
                 )}
@@ -2438,21 +3320,48 @@ const ContractAmountTabInner: React.FC<Props> = ({
 
             <form onSubmit={handleAddStaffRowSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Target Category / Group
-                </label>
-                <select
-                  value={newStaffCategory}
-                  onChange={(e) => setNewStaffCategory(e.target.value as any)}
-                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-xs font-semibold"
-                >
-                  <option value="Key Professional">1. Key Professional Staff</option>
-                  <option value="Intermediate">2. Intermediate Technical Staff</option>
-                  <option value="Support">3. Field & Laboratory Support Personnel</option>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Target Sub-Table / Group
+                  </label>
                   {addStaffTargetTable === 'construction' && (
-                    <option value="Head Office">4. Head Office Support</option>
+                    <button
+                      type="button"
+                      onClick={() => setAddMode(m => m === 'subtable' ? 'staff' : 'subtable')}
+                      className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      {addMode === 'subtable' ? 'Use existing sub-table' : '+ New sub-table'}
+                    </button>
                   )}
-                </select>
+                </div>
+                {addStaffTargetTable === 'construction' && addMode === 'subtable' ? (
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 5. Environmental & Social Team"
+                    value={newSubTableTitle}
+                    onChange={(e) => setNewSubTableTitle(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-800 border border-emerald-400 rounded-xl p-2.5 text-xs font-semibold"
+                  />
+                ) : (
+                  <select
+                    value={newStaffCategory}
+                    onChange={(e) => setNewStaffCategory(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-xs font-semibold"
+                  >
+                    {addStaffTargetTable === 'construction' ? (
+                      effectiveStaffSubTables.map(sub => (
+                        <option key={sub.id} value={sub.id}>{sub.title}</option>
+                      ))
+                    ) : (
+                      <>
+                        <option value="Key Professional">1. Key Professional Staff</option>
+                        <option value="Intermediate">2. Intermediate Technical Staff</option>
+                        <option value="Support">3. Field & Laboratory Support Personnel</option>
+                      </>
+                    )}
+                  </select>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
