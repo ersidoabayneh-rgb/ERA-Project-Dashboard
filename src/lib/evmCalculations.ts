@@ -131,10 +131,13 @@ export function calculateProjectEvm(
         trackerIpcs.some(i => (i.certifiedUsd || 0) > 0 || (i.grossBillUsd || 0) > 0)
       );
 
-  // Certified total + 15% VAT from IPC Tracker (ETB + USD converted to ETB, honoring manual vatEtb overrides if present)
+  // Certified total + manually entered 15% VAT from IPC Tracker (ETB + USD converted to ETB)
   const trackerCertifiedWithVat = trackerIpcs.reduce((sum, item) => {
-    const rowCertified = (item.certifiedEtb || 0) + (isUsdEnabled ? ((item.certifiedUsd || 0) * rateIpc) : 0);
-    const rowVat = item.vatEtb !== undefined && item.vatEtb !== null ? item.vatEtb : rowCertified * 0.15;
+    const certEtb = Number.isFinite(Number(item.certifiedEtb)) ? Number(item.certifiedEtb) : 0;
+    const certUsd = isUsdEnabled && Number.isFinite(Number(item.certifiedUsd)) ? Number(item.certifiedUsd) : 0;
+    const rowCertified = certEtb + certUsd * rateIpc;
+    const rawVat = item.vatEtb !== undefined && item.vatEtb !== null ? Number(item.vatEtb) : 0;
+    const rowVat = Number.isFinite(rawVat) ? rawVat : 0;
     return sum + rowCertified + rowVat;
   }, 0);
 

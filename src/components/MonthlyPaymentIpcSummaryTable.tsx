@@ -29,60 +29,88 @@ interface AmountInputProps {
   readOnly?: boolean;
   className?: string;
   placeholder?: string;
+  ariaLabel?: string;
 }
 
-function AmountInput({ value, onChange, readOnly = false, className = '', placeholder = '0.00' }: AmountInputProps) {
+function AmountInput({ value, onChange, readOnly = false, className = '', placeholder = '0.00', ariaLabel }: AmountInputProps) {
   const [isFocused, setIsFocused] = useState(false);
   const [localVal, setLocalVal] = useState('');
+  const skipCommitRef = React.useRef(false);
 
   const numVal = typeof value === 'number' ? value : parseFloat(value as any) || 0;
 
   React.useEffect(() => {
     if (!isFocused) {
-      setLocalVal(numVal === 0 ? '' : numVal.toFixed(2));
+      setLocalVal(numVal === 0 ? '' : formatAccounting(numVal, ''));
     }
   }, [numVal, isFocused]);
 
-  const handleBlur = () => {
-    setIsFocused(false);
-    const parsed = parseFloat(localVal);
-    onChange(isNaN(parsed) ? 0 : Number(parsed.toFixed(2)));
+  const commitValue = (raw: string) => {
+    const cleaned = raw.replace(/,/g, '').trim();
+    if (!cleaned) {
+      onChange(0);
+      return;
+    }
+    const parsed = parseFloat(cleaned);
+    onChange(Number.isFinite(parsed) ? Number(parsed.toFixed(2)) : 0);
   };
 
-  const handleFocus = () => {
+  const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
     if (readOnly) return;
+    skipCommitRef.current = false;
     setIsFocused(true);
-    setLocalVal(numVal === 0 ? '' : numVal.toFixed(2));
+    setLocalVal(numVal === 0 ? '' : String(numVal));
+    const inputEl = e.currentTarget;
+    requestAnimationFrame(() => {
+      if (document.activeElement === inputEl) {
+        inputEl.select();
+      }
+    });
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (readOnly) return;
     setLocalVal(e.target.value);
-    const parsed = parseFloat(e.target.value);
-    onChange(isNaN(parsed) ? 0 : parsed);
   };
 
-  if (!isFocused) {
-    return (
-      <input
-        type="text"
-        value={numVal === 0 ? '-' : formatAccounting(numVal, '')}
-        onFocus={handleFocus}
-        readOnly
-        placeholder={placeholder}
-        className={`${className} cursor-pointer hover:bg-slate-100/60 dark:hover:bg-slate-700/50 rounded px-1.5 py-0.5 transition outline-none`}
-      />
-    );
-  }
+  const handleBlur = () => {
+    if (readOnly) return;
+    setIsFocused(false);
+    if (skipCommitRef.current) {
+      skipCommitRef.current = false;
+      setLocalVal(numVal === 0 ? '' : formatAccounting(numVal, ''));
+      return;
+    }
+    commitValue(localVal);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.currentTarget.blur();
+    } else if (e.key === 'Escape') {
+      skipCommitRef.current = true;
+      setLocalVal(numVal === 0 ? '' : formatAccounting(numVal, ''));
+      e.currentTarget.blur();
+    }
+  };
 
   return (
     <input
-      type="number"
-      step="0.01"
-      autoFocus
-      value={localVal}
+      type="text"
+      inputMode="decimal"
+      value={isFocused ? localVal : (numVal === 0 ? '' : formatAccounting(numVal, ''))}
+      onFocus={handleFocus}
       onChange={handleChange}
       onBlur={handleBlur}
-      className={`${className} focus:ring-1 focus:ring-blue-500 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-0.5 outline-none`}
+      onKeyDown={handleKeyDown}
+      readOnly={readOnly}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      className={`${className} ${
+        readOnly
+          ? 'cursor-default'
+          : 'cursor-text hover:bg-slate-100/60 dark:hover:bg-slate-700/50 focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-400'
+      } rounded px-1.5 py-0.5 transition outline-none`}
     />
   );
 }
@@ -174,6 +202,7 @@ export default function MonthlyPaymentIpcSummaryTable({
       retentionEtb: 0,
       certifiedEtb: 0,
       certifiedUsd: 0,
+      vatEtb: 0,
       status: 'Unpaid',
       statusEtb: 'Unpaid',
       statusUsd: 'Unpaid',
@@ -203,11 +232,7 @@ export default function MonthlyPaymentIpcSummaryTable({
   const totalRetentionEtb = ipcTracker.reduce((sum, item) => sum + (item.retentionEtb || 0), 0);
   const totalCertifiedEtb = ipcTracker.reduce((sum, item) => sum + (item.certifiedEtb || 0), 0);
   const totalCertifiedUsd = isUsdEnabled ? ipcTracker.reduce((sum, item) => sum + (item.certifiedUsd || 0), 0) : 0;
-  const totalVatEtb = ipcTracker.reduce((sum, item) => {
-    const rowCertifiedEqv = (item.certifiedEtb || 0) + (isUsdEnabled ? ((item.certifiedUsd || 0) * exchangeRate) : 0);
-    const rowVat = item.vatEtb !== undefined && item.vatEtb !== null ? item.vatEtb : rowCertifiedEqv * 0.15;
-    return sum + rowVat;
-  }, 0);
+  const totalVatEtb = ipcTracker.reduce((sum, item) => sum + (Number(item.vatEtb) || 0), 0);
 
   // Computed maturation summary
   const summary = calculateProjectIpcSummary(project);
@@ -518,7 +543,14 @@ export default function MonthlyPaymentIpcSummaryTable({
               )}
               <th className="py-3 px-2 text-right font-extrabold text-amber-700 dark:text-amber-400">Delay Interest</th>
               <th className="py-3 px-2 text-right font-extrabold text-slate-800 dark:text-zinc-100">Total Todate Certified IPC</th>
-              <th className="py-3 px-2 text-right font-extrabold text-teal-700 dark:text-teal-400">15% VAT</th>
+              <th className="py-3 px-2 text-right font-extrabold text-teal-700 dark:text-teal-400 min-w-[132px]" title="Enter 15% VAT amount manually (ETB)">
+                <div className="flex flex-col items-end">
+                  <span>15% VAT</span>
+                  <span className="text-[9px] font-semibold text-teal-600/80 dark:text-teal-400/80 normal-case mt-0.5">
+                    Manual (ETB)
+                  </span>
+                </div>
+              </th>
               <th className="py-3 px-2 text-center w-14">Details</th>
             </tr>
           </thead>
@@ -577,6 +609,9 @@ export default function MonthlyPaymentIpcSummaryTable({
                         {item.certificationDate && item.submissionDate ? (() => {
                           const subTime = new Date(item.submissionDate).getTime();
                           const certTime = new Date(item.certificationDate).getTime();
+                          if (!Number.isFinite(subTime) || !Number.isFinite(certTime)) {
+                            return <span className="text-slate-400 text-[9px]">Invalid date</span>;
+                          }
                           const diff = Math.round((certTime - subTime) / (1000 * 60 * 60 * 24));
                           const onTime = diff <= 7;
                           return (
@@ -771,52 +806,15 @@ export default function MonthlyPaymentIpcSummaryTable({
                       </div>
                     </td>
 
-                    {/* 15% VAT (Auto-calculated 15% with Manual Override & Reset) */}
-                    <td className="py-2.5 px-2 text-right font-mono font-bold">
-                      {(() => {
-                        const rowCertifiedEqv = (item.certifiedEtb || 0) + (isUsdEnabled ? ((item.certifiedUsd || 0) * exchangeRate) : 0);
-                        const autoVatEtb = rowCertifiedEqv * 0.15;
-                        const isManualVat = item.vatEtb !== undefined && item.vatEtb !== null;
-                        const displayVatEtb = isManualVat ? item.vatEtb! : autoVatEtb;
-                        return (
-                          <div className="flex flex-col items-end">
-                            <div className="flex items-center justify-end gap-1 w-full">
-                              {isManualVat && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleFieldChange(realIdx, 'vatEtb', undefined)}
-                                  title={`Manual entry. Click to reset to auto-calculated 15% VAT (${formatMoney(autoVatEtb, 'Br.')})`}
-                                  className="text-[9px] text-teal-600 hover:text-teal-800 dark:text-teal-400 dark:hover:text-teal-200 p-0.5 rounded hover:bg-teal-100/50 dark:hover:bg-teal-900/30 transition shrink-0"
-                                >
-                                  <RotateCcw className="w-2.5 h-2.5" />
-                                </button>
-                              )}
-                              <AmountInput
-                                value={displayVatEtb}
-                                onChange={(val) => {
-                                  if (!isManualVat && Math.abs(val - Number(autoVatEtb.toFixed(2))) < 0.005) {
-                                    return;
-                                  }
-                                  handleFieldChange(realIdx, 'vatEtb', val);
-                                }}
-                                className="bg-transparent text-right font-mono font-bold text-teal-700 dark:text-teal-400 border-none w-full outline-none"
-                                placeholder="0.00"
-                              />
-                            </div>
-                            <div className="text-[9px] text-teal-700/80 dark:text-teal-400/80 font-normal flex items-center gap-1 justify-end mt-0.5">
-                              {isManualVat ? (
-                                <span className="text-[8px] px-1 py-0.2 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-extrabold border border-teal-200 dark:border-teal-800">
-                                  Manual
-                                </span>
-                              ) : (
-                                <span className="text-slate-400 dark:text-slate-500 font-normal">
-                                  Auto (15%)
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })()}
+                    {/* 15% VAT (Manual Entry Only — not auto-calculated) */}
+                    <td className="py-2.5 px-2 text-right font-mono font-bold min-w-[132px]">
+                      <AmountInput
+                        value={item.vatEtb !== undefined && item.vatEtb !== null ? Number(item.vatEtb) : 0}
+                        onChange={(val) => handleFieldChange(realIdx, 'vatEtb', val)}
+                        ariaLabel={`15% VAT in ETB for ${item.paymentNo || 'IPC'}`}
+                        className="bg-teal-50/40 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/60 text-right font-mono font-bold text-teal-700 dark:text-teal-300 w-full outline-none tabular-nums"
+                        placeholder="0.00"
+                      />
                     </td>
 
                     {/* Toggle expand & action buttons */}

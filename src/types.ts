@@ -221,6 +221,11 @@ export interface WorkProgramActivity {
   lft?: number;
   manualStart?: boolean;
   manualFinish?: boolean;
+  baselineEst?: number;
+  baselineEft?: number;
+  baselineDuration?: number;
+  baselineStart?: string;
+  baselineFinish?: string;
 }
 
 export interface FinancialInstitute {

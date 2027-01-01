@@ -91,7 +91,8 @@ export function calculateIpcMaturation(
       const dueTime = new Date(subDate.getTime() + 56 * 24 * 60 * 60 * 1000);
       dueDate = dueTime.toISOString().split('T')[0];
 
-      const endDate = ipc.paymentDate && isFullyPaid ? new Date(ipc.paymentDate) : referenceDate;
+      const parsedPaymentDate = ipc.paymentDate && isFullyPaid ? new Date(ipc.paymentDate) : null;
+      const endDate = parsedPaymentDate && !isNaN(parsedPaymentDate.getTime()) ? parsedPaymentDate : referenceDate;
       daysElapsed = Math.max(0, Math.floor((endDate.getTime() - subDate.getTime()) / (1000 * 60 * 60 * 24)));
     }
   }
@@ -100,9 +101,12 @@ export function calculateIpcMaturation(
   const isOverdue = isMatured && !isFullyPaid;
   const overdueDays = isOverdue ? Math.max(0, daysElapsed - 56) : 0;
 
-  const annualInterestRate = ipc.customAnnualInterestRate !== undefined && ipc.customAnnualInterestRate > 0
-    ? ipc.customAnnualInterestRate
-    : defaultAnnualRate;
+  const annualInterestRate =
+    ipc.customAnnualInterestRate !== undefined &&
+    Number.isFinite(ipc.customAnnualInterestRate) &&
+    ipc.customAnnualInterestRate >= 0
+      ? ipc.customAnnualInterestRate
+      : defaultAnnualRate;
 
   const dailyRate = (annualInterestRate / 100) / 365;
 

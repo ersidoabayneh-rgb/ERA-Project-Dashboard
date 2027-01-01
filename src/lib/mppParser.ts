@@ -800,42 +800,207 @@ export async function parseWorkProgramFile(file: File): Promise<ParseResult> {
   };
 }
 
-/**
- * Calculates Critical Path Method (CPM) metrics with 100% date and duration fidelity:
- * - Forward Pass: Early Start (est), Early Finish (eft)
- * - Backward Pass: Late Start (lst), Late Finish (lft)
- * - Float calculation: float = lst - est
- * - Critical path flagging: critical = float === 0
- * - Retains exact uploaded dates and activities verbatim without fabrication
- */
-export function calculateCPM(acts: WorkProgramActivity[], projectStartDate?: string | Date): WorkProgramActivity[] {
-  if (!acts || acts.length === 0) return [];
-  const list = acts.map(a => ({ ...a }));
+export interface PredecessorLink {
+  id: string;
+  depType: 'FS' | 'SS' | 'FF' | 'SF';
+  lag: number;
+}
 
-  // Detect earliest valid start date among uploaded activities
-  let earliestDate: Date | null = null;
-  for (const a of list) {
+/** Normalize a Date to local midnight to avoid DST and timezone hour drift. */
+export function toLocalMidnight(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+/** Add an integer number of calendar days without DST off-by-one errors. */
+export function addCalendarDays(base: Date, offsetDays: number): Date {
+  const rounded = Math.round(offsetDays);
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + rounded);
+}
+
+/** Exact integer calendar day difference (target - base), DST-safe via UTC midnight. */
+export function diffCalendarDays(target: Date, base: Date): number {
+  const tUtc = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
+  const bUtc = Date.UTC(base.getFullYear(), base.getMonth(), base.getDate());
+  return Math.round((tUtc - bUtc) / 86400000);
+}
+
+/** Canonical human-readable schedule date string shared by Table, Gantt, and Inspector. */
+export function formatScheduleDate(date: Date): string {
+  return toLocalMidnight(date).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
+}
+
+/**
+ * Resolve the single deterministic Day-0 anchor date shared by CPM math, Activity Table, and Gantt Chart.
+ * - Prefers projectStartDate (normalized to local midnight) so repeated recalculations never drift forward.
+ * - Pulls anchor earlier only if an explicitly pinned manualStart date precedes projectStartDate.
+ * - Falls back to earliest valid activity start date, then today.
+ */
+export function resolveScheduleStartDate(
+  acts: WorkProgramActivity[],
+  projectStartDate?: string | Date
+): Date {
+  const parsedProject = projectStartDate ? parseAnyDate(projectStartDate) : null;
+  const projectMidnight =
+    parsedProject && !isNaN(parsedProject.getTime()) ? toLocalMidnight(parsedProject) : null;
+
+  if (projectMidnight) {
+    let earliestPinned = projectMidnight;
+    for (const a of acts || []) {
+      if (a.manualStart && a.start) {
+        const d = parseAnyDate(a.start);
+        if (d && !isNaN(d.getTime())) {
+          const dm = toLocalMidnight(d);
+          if (dm.getTime() < earliestPinned.getTime()) {
+            earliestPinned = dm;
+          }
+        }
+      }
+    }
+    return earliestPinned;
+  }
+
+  let earliestAct: Date | null = null;
+  for (const a of acts || []) {
     if (a.start) {
       const d = parseAnyDate(a.start);
       if (d && !isNaN(d.getTime())) {
-        if (!earliestDate || d.getTime() < earliestDate.getTime()) {
-          earliestDate = d;
+        const dm = toLocalMidnight(d);
+        if (!earliestAct || dm.getTime() < earliestAct.getTime()) {
+          earliestAct = dm;
         }
       }
     }
   }
 
-  // Fallback to project.startDate if none in activities
-  if (!earliestDate && projectStartDate) {
-    const projD = parseAnyDate(projectStartDate);
-    if (projD && !isNaN(projD.getTime())) {
-      earliestDate = projD;
+  return earliestAct || toLocalMidnight(new Date());
+}
+
+/**
+ * Single canonical predecessor link parser shared across CPM engine, Activity Table link rows, and Gantt arrows.
+ * Deduplicates IDs, ignores self-references, and applies activity-level depType/lag only to the first predecessor
+ * when per-link predDetails is missing.
+ */
+export function getPredecessorLinks(activity: WorkProgramActivity): PredecessorLink[] {
+  if (!activity.predecessors) return [];
+  const seen = new Set<string>();
+  const rawIds = activity.predecessors
+    .split(',')
+    .map(s => s.trim())
+    .filter(pid => {
+      if (!pid || pid === activity.id || seen.has(pid)) return false;
+      seen.add(pid);
+      return true;
+    });
+
+  return rawIds.map((pid, idx) => {
+    const detail = activity.predDetails?.[pid];
+    const rawType = detail?.depType ?? (idx === 0 ? activity.depType : 'FS') ?? 'FS';
+    const depType: 'FS' | 'SS' | 'FF' | 'SF' =
+      rawType === 'SS' || rawType === 'FF' || rawType === 'SF' ? rawType : 'FS';
+    const rawLag = detail?.lag ?? (idx === 0 ? activity.lag : 0) ?? 0;
+    const lag = Number.isFinite(Number(rawLag)) ? Math.max(0, Math.round(Number(rawLag))) : 0;
+    return { id: pid, depType, lag };
+  });
+}
+
+/**
+ * Computes topological execution order using Kahn's algorithm (cycle-safe).
+ * Returns ordered array indices plus any indices involved in a dependency cycle.
+ */
+function buildTopologicalOrder(list: WorkProgramActivity[]): {
+  topoOrder: number[];
+  cycleIds: string[];
+  predsByIdx: Array<Array<{ predIdx: number; depType: 'FS' | 'SS' | 'FF' | 'SF'; lag: number }>>;
+  succsByIdx: Array<Array<{ succIdx: number; depType: 'FS' | 'SS' | 'FF' | 'SF'; lag: number }>>;
+} {
+  const n = list.length;
+  const idxById = new Map<string, number>();
+  list.forEach((a, i) => {
+    const id = (a.id || '').trim();
+    if (id && !idxById.has(id)) idxById.set(id, i);
+  });
+
+  const predsByIdx: Array<Array<{ predIdx: number; depType: 'FS' | 'SS' | 'FF' | 'SF'; lag: number }>> =
+    Array.from({ length: n }, () => []);
+  const succsByIdx: Array<Array<{ succIdx: number; depType: 'FS' | 'SS' | 'FF' | 'SF'; lag: number }>> =
+    Array.from({ length: n }, () => []);
+  const inDegree = new Array<number>(n).fill(0);
+
+  list.forEach((a, succIdx) => {
+    const links = getPredecessorLinks(a);
+    links.forEach(link => {
+      const predIdx = idxById.get(link.id);
+      if (predIdx === undefined || predIdx === succIdx) return;
+      predsByIdx[succIdx].push({ predIdx, depType: link.depType, lag: link.lag });
+      succsByIdx[predIdx].push({ succIdx, depType: link.depType, lag: link.lag });
+      inDegree[succIdx]++;
+    });
+  });
+
+  const queue: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (inDegree[i] === 0) queue.push(i);
+  }
+
+  const topoOrder: number[] = [];
+  const visited = new Set<number>();
+  let head = 0;
+  while (head < queue.length) {
+    const u = queue[head++];
+    if (visited.has(u)) continue;
+    visited.add(u);
+    topoOrder.push(u);
+    for (const edge of succsByIdx[u]) {
+      inDegree[edge.succIdx]--;
+      if (inDegree[edge.succIdx] === 0) {
+        queue.push(edge.succIdx);
+      }
     }
   }
-  const startDate = earliestDate || new Date();
 
-  // 1. Reset metrics
+  const cycleIds: string[] = [];
+  if (topoOrder.length < n) {
+    for (let i = 0; i < n; i++) {
+      if (!visited.has(i)) {
+        topoOrder.push(i);
+        if (list[i].id) cycleIds.push(list[i].id);
+      }
+    }
+  }
+
+  return { topoOrder, cycleIds, predsByIdx, succsByIdx };
+}
+
+/** Detect activity IDs participating in circular dependency loops. */
+export function findScheduleCycles(acts: WorkProgramActivity[]): string[] {
+  if (!acts || acts.length === 0) return [];
+  return buildTopologicalOrder(acts).cycleIds;
+}
+
+/**
+ * Calculates Critical Path Method (CPM) metrics with strict mathematical & date consistency:
+ * - Kahn's topological Forward Pass (EST, EFT) independent of row order
+ * - Exact reverse topological Backward Pass (LST, LFT)
+ * - Float = LST - EST, Critical = float === 0
+ * - Derives start & finish calendar dates directly from Day-0 anchor + EST/EFT so Table and Gantt always match 1:1
+ * - Preserves optional baseline snapshot fields verbatim
+ */
+export function calculateCPM(
+  acts: WorkProgramActivity[],
+  projectStartDate?: string | Date
+): WorkProgramActivity[] {
+  if (!acts || acts.length === 0) return [];
+  const list = acts.map(a => ({ ...a }));
+  const anchor = resolveScheduleStartDate(list, projectStartDate);
+  const { topoOrder, predsByIdx, succsByIdx } = buildTopologicalOrder(list);
+
+  // 1. Reset metrics & normalize durations
   list.forEach(a => {
+    a.duration = Math.max(0, Math.round(Number(a.duration) || 0));
     a.est = 0;
     a.eft = 0;
     a.lst = 0;
@@ -844,108 +1009,111 @@ export function calculateCPM(acts: WorkProgramActivity[], projectStartDate?: str
     a.critical = false;
   });
 
-  // 2. Forward Pass
-  list.forEach(a => {
-    const preds = a.predecessors ? a.predecessors.split(',').map(s => s.trim()).filter(Boolean) : [];
-    
-    // Check if task has an exact start date from the file
+  // 2. Forward Pass in strict topological order
+  topoOrder.forEach(i => {
+    const a = list[i];
+    const dur = a.duration || 0;
+    const preds = predsByIdx[i];
+
+    // Treat manualStart as a Start-No-Earlier-Than (SNET) constraint so links are never violated
     let explicitOffset: number | null = null;
     if (a.manualStart && a.start) {
       const actStart = parseAnyDate(a.start);
       if (actStart && !isNaN(actStart.getTime())) {
-        explicitOffset = Math.max(0, Math.round((actStart.getTime() - startDate.getTime()) / 86400000));
+        explicitOffset = Math.max(0, diffCalendarDays(actStart, anchor));
       }
     }
 
     if (preds.length === 0) {
       a.est = explicitOffset !== null ? explicitOffset : 0;
     } else {
-      let maxEst = 0;
-      preds.forEach(pid => {
-        const pa = list.find(x => x.id === pid);
-        if (pa) {
-          const linkDetail = a.predDetails?.[pid];
-          const lag = linkDetail !== undefined ? linkDetail.lag : (a.lag || 0);
-          const type = linkDetail !== undefined ? linkDetail.depType : (a.depType || 'FS');
-          
-          let reqEst = 0;
-          if (type === 'FS') {
-            reqEst = (pa.eft || 0) + lag;
-          } else if (type === 'SS') {
-            reqEst = (pa.est || 0) + lag;
-          } else if (type === 'FF') {
-            reqEst = (pa.eft || 0) + lag - (a.duration || 0);
-          } else if (type === 'SF') {
-            reqEst = (pa.est || 0) + lag - (a.duration || 0);
-          }
-          if (reqEst > maxEst) {
-            maxEst = reqEst;
-          }
+      let maxDepEst = 0;
+      preds.forEach(({ predIdx, depType, lag }) => {
+        const pa = list[predIdx];
+        let reqEst = 0;
+        if (depType === 'FS') {
+          reqEst = (pa.eft || 0) + lag;
+        } else if (depType === 'SS') {
+          reqEst = (pa.est || 0) + lag;
+        } else if (depType === 'FF') {
+          reqEst = (pa.eft || 0) + lag - dur;
+        } else if (depType === 'SF') {
+          reqEst = (pa.est || 0) + lag - dur;
         }
+        if (reqEst > maxDepEst) maxDepEst = reqEst;
       });
-
-      // If user had explicit start date, preserve the maximum of dependency-driven or explicit start
-      a.est = explicitOffset !== null ? Math.max(explicitOffset, maxEst) : Math.max(0, maxEst);
+      a.est = explicitOffset !== null ? Math.max(explicitOffset, maxDepEst) : Math.max(0, maxDepEst);
     }
-    a.eft = a.est + (a.duration || 0);
+
+    a.est = Math.round(a.est || 0);
+    a.eft = a.est + dur;
   });
 
-  // 3. Backward Pass
-  const lastAct = list.reduce((max, a) => (a.eft || 0) > ((max ? max.eft : 0) || 0) ? a : max, list[0]);
-  const projectEnd = lastAct ? (lastAct.eft || 0) : 0;
+  // 3. Backward Pass in exact reverse topological order
+  const projectEnd = list.reduce((max, a) => Math.max(max, a.eft || 0), 0);
 
-  const tempActs = [...list].reverse();
-  tempActs.forEach(a => {
-    const succs = list.filter(x => {
-      const pList = x.predecessors ? x.predecessors.split(',').map(s => s.trim()) : [];
-      return pList.includes(a.id);
-    });
+  for (let t = topoOrder.length - 1; t >= 0; t--) {
+    const i = topoOrder[t];
+    const a = list[i];
+    const dur = a.duration || 0;
+    const succs = succsByIdx[i];
 
     if (succs.length === 0) {
       a.lft = projectEnd;
     } else {
       let minLft = Infinity;
-      succs.forEach(s => {
-        const linkDetail = s.predDetails?.[a.id];
-        const slag = linkDetail !== undefined ? linkDetail.lag : (s.lag || 0);
-        const stype = linkDetail !== undefined ? linkDetail.depType : (s.depType || 'FS');
-        
+      succs.forEach(({ succIdx, depType, lag }) => {
+        const s = list[succIdx];
         let reqLft = projectEnd;
-        if (stype === 'FS') {
-          reqLft = (s.lst || 0) - slag;
-        } else if (stype === 'SS') {
-          reqLft = (s.lst || 0) - slag + (a.duration || 0);
-        } else if (stype === 'FF') {
-          reqLft = (s.lft || 0) - slag;
-        } else if (stype === 'SF') {
-          reqLft = (s.lft || 0) - slag + (a.duration || 0);
+        if (depType === 'FS') {
+          reqLft = (s.lst || 0) - lag;
+        } else if (depType === 'SS') {
+          reqLft = (s.lst || 0) - lag + dur;
+        } else if (depType === 'FF') {
+          reqLft = (s.lft || 0) - lag;
+        } else if (depType === 'SF') {
+          reqLft = (s.lft || 0) - lag + dur;
         }
-        if (reqLft < minLft) {
-          minLft = reqLft;
-        }
+        if (reqLft < minLft) minLft = reqLft;
       });
-      a.lft = minLft === Infinity ? projectEnd : minLft;
+      a.lft = minLft === Infinity ? projectEnd : Math.min(projectEnd, Math.round(minLft));
     }
-    a.lst = a.lft - (a.duration || 0);
-  });
+    a.lst = a.lft - dur;
+  }
 
-  // 4. Calculate Floats & Critical Paths
+  // 4. Calculate Floats, Critical Flags, and strictly synchronized calendar dates
   list.forEach(a => {
     a.float = Math.round((a.lst || 0) - (a.est || 0));
     a.critical = Math.abs(a.float) < 0.01;
-    
-    // Only derive dates if not explicitly provided
-    if (!a.manualStart || !a.start) {
-      const s = new Date(startDate);
-      s.setDate(s.getDate() + (a.est || 0));
-      a.start = s.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    }
-    if (!a.manualFinish || !a.finish) {
-      const f = new Date(startDate);
-      f.setDate(f.getDate() + (a.eft || 0));
-      a.finish = f.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    }
+    a.start = formatScheduleDate(addCalendarDays(anchor, a.est || 0));
+    a.finish = formatScheduleDate(addCalendarDays(anchor, a.eft || 0));
   });
 
   return list;
 }
+
+/**
+ * Sort activities into clean chronological CPM execution order (EST -> EFT -> topological order)
+ * so table rows and Gantt bars follow a top-to-bottom waterfall with zero sequence confusion.
+ */
+export function sortActivitiesBySequence(
+  acts: WorkProgramActivity[],
+  projectStartDate?: string | Date
+): WorkProgramActivity[] {
+  const calculated = calculateCPM(acts, projectStartDate);
+  const { topoOrder } = buildTopologicalOrder(calculated);
+  const topoRank = new Map<number, number>();
+  topoOrder.forEach((actIdx, rank) => topoRank.set(actIdx, rank));
+
+  return calculated
+    .map((act, idx) => ({ act, idx }))
+    .sort((a, b) => {
+      const estDiff = (a.act.est || 0) - (b.act.est || 0);
+      if (estDiff !== 0) return estDiff;
+      const eftDiff = (a.act.eft || 0) - (b.act.eft || 0);
+      if (eftDiff !== 0) return eftDiff;
+      return (topoRank.get(a.idx) ?? 0) - (topoRank.get(b.idx) ?? 0);
+    })
+    .map(entry => entry.act);
+}
+

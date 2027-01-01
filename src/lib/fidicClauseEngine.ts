@@ -863,15 +863,30 @@ export function generateFidicExecutiveRecommendations(project: Project): FidicEx
   const recommendations: FidicExecutiveRecommendation[] = [];
 
   // Recommendation 1: Claims & 28-Day Notice Bar
-  recommendations.push({
-    priority: 'Immediate',
-    subClause: info.clauses.claims.split(' [')[0],
-    title: 'Contractual Claims Logging & Strict 28-Day Notice Verification',
-    stakeholder: 'Supervision Consultant / Engineer',
-    finding: `Project has registered claims and issues regarding delay and financial compensation.`,
-    clauseMandate: `FIDIC ${info.fidicName} ${info.clauses.claims.split(' [')[0]} strictly mandates that Contractor must give notice within 28 days of event awareness. Failure to give notice within 28 days bars all entitlement legally.`,
-    actionableStep: `Audit all logged issue records (EOT requests, ROW claims, variations) against the 28-day notice window before certifying any time or cost adjustments under ${info.clauses.engineerDetermination.split(' [')[0]}.`,
-  });
+  const loggedClaimsCount = (project.issues || []).filter(
+    i => (i.category || '').toLowerCase().includes('claim') || (i.title || '').toLowerCase().includes('claim')
+  ).length;
+  if (loggedClaimsCount > 0) {
+    recommendations.push({
+      priority: 'Immediate',
+      subClause: info.clauses.claims.split(' [')[0],
+      title: 'Contractual Claims Logging & Strict 28-Day Notice Verification',
+      stakeholder: 'Supervision Consultant / Engineer',
+      finding: `Project has ${loggedClaimsCount} registered claim(s) regarding delay or financial compensation.`,
+      clauseMandate: `FIDIC ${info.fidicName} ${info.clauses.claims.split(' [')[0]} strictly mandates that Contractor must give notice within 28 days of event awareness. Failure to give notice within 28 days bars all entitlement legally.`,
+      actionableStep: `Audit all logged claim records against the 28-day notice window before certifying any time or cost adjustments under ${info.clauses.engineerDetermination.split(' [')[0]}.`,
+    });
+  } else {
+    recommendations.push({
+      priority: 'Medium',
+      subClause: info.clauses.claims.split(' [')[0],
+      title: 'Maintain 28-Day Claims Notice Protocol',
+      stakeholder: 'Supervision Consultant / Engineer',
+      finding: 'No formal contractor claims are currently logged in the project issue register.',
+      clauseMandate: `FIDIC ${info.fidicName} ${info.clauses.claims.split(' [')[0]} strictly mandates notice within 28 days of event awareness; timely logging protects Employer and Contractor entitlements.`,
+      actionableStep: `Keep contemporary site records updated so any future notice is verified immediately under ${info.clauses.engineerDetermination.split(' [')[0]}.`,
+    });
+  }
 
   // Recommendation 2: ROW & Site Access
   const rowEvalRec = getEffectiveRowEvaluation(project);

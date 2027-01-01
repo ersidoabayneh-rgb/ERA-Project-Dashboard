@@ -1,34 +1,43 @@
-import React, { useState, useRef, useMemo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Calendar, 
-  Plus, 
-  Trash2, 
-  Import, 
-  Award, 
-  Activity, 
-  FileSpreadsheet, 
-  CheckCircle2, 
-  AlertCircle, 
-  Download, 
-  FileCode, 
-  Layers,
-  Eye,
-  RefreshCw,
-  X,
+import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Plus,
+  Trash2,
+  Upload,
+  Download,
+  CheckCircle2,
+  AlertCircle,
   AlertTriangle,
-  Sparkles,
-  Clock,
-  BarChart3,
-  FileText,
+  X,
   SlidersHorizontal,
-  Settings2,
-  Table as TableIcon
+  Layers,
+  Network,
+  Table as TableIcon,
+  ChevronRight,
+  ChevronDown,
+  Search,
+  Filter,
+  FileSpreadsheet,
+  FileDown,
+  CalendarRange,
+  ArrowDownWideNarrow
 } from 'lucide-react';
 import { Project, WorkProgramActivity } from '../types';
 import { defaultWorkProgram } from '../data/defaultProject';
 import CPMChart from './CPMChart';
-import { parseWorkProgramFile, calculateCPM, ParseResult } from '../lib/mppParser';
+import {
+  parseWorkProgramFile,
+  calculateCPM,
+  parseAnyDate,
+  resolveScheduleStartDate,
+  getPredecessorLinks,
+  addCalendarDays,
+  diffCalendarDays,
+  formatScheduleDate,
+  findScheduleCycles,
+  sortActivitiesBySequence,
+  ParseResult
+} from '../lib/mppParser';
 import { extractFileForMapping, RawFilePreview, ColumnMappingConfig } from '../lib/columnMapper';
 import { ColumnMappingModal } from './ColumnMappingModal';
 import { generateCpmPdfReport } from '../lib/cpmPdfGenerator';
@@ -38,9 +47,6 @@ interface UploadedScheduleMeta {
   fileSize: number;
   formatLabel: string;
   uploadTime: string;
-  taskCount: number;
-  criticalCount: number;
-  totalDuration: number;
   fileType: 'mpp' | 'xml' | 'mpx' | 'csv' | 'sample';
 }
 
@@ -50,65 +56,145 @@ interface WorkProgramViewProps {
   onUpdateActivities: (activities: WorkProgramActivity[]) => void;
 }
 
+type WorkspaceTab = 'gantt' | 'network' | 'table';
+
+function generateNextActivityId(existing: WorkProgramActivity[]): string {
+  const used = new Set(existing.map(a => (a.id || '').trim().toUpperCase()));
+  for (let i = 0; i < 26; i++) {
+    const candidate = String.fromCharCode(65 + i);
+    if (!used.has(candidate)) return candidate;
+  }
+  let n = existing.length + 1;
+  while (used.has(`T${n}`)) n++;
+  return `T${n}`;
+}
+
 export default function WorkProgramView({ project, currentUser, onUpdateActivities }: WorkProgramViewProps) {
-  const isAuthorizedAuditAdmin = 
-    currentUser?.role === 'master_admin' || 
-    currentUser?.role === 'admin' || 
-    currentUser?.role === 'directorate_admin' || 
+  const isAuthorizedAuditAdmin =
+    currentUser?.role === 'master_admin' ||
+    currentUser?.role === 'admin' ||
+    currentUser?.role === 'directorate_admin' ||
     currentUser?.role === 'cpm_admin';
 
-  const activities = project.workProgram || [];
+  const rawActivities = project.workProgram || [];
+  // Single canonical CPM-resolved array shared by KPIs, Activity Table, link rows, exports, and Gantt Chart
+  const activities = useMemo(
+    () => calculateCPM(rawActivities, project.startDate),
+    [rawActivities, project.startDate]
+  );
+  const anchorDate = useMemo(
+    () => resolveScheduleStartDate(activities, project.startDate),
+    [activities, project.startDate]
+  );
+  const cycleIds = useMemo(() => findScheduleCycles(activities), [activities]);
+
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('gantt');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterCriticalOnly, setFilterCriticalOnly] = useState(false);
+  const [expandedPredRowIds, setExpandedPredRowIds] = useState<Set<string>>(new Set());
+  const [highlightedActivityId, setHighlightedActivityId] = useState<string | null>(null);
+
+  const [isImportOpen, setIsImportOpen] = useState(activities.length === 0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isParsing, setIsParsing] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [mappingPreviewData, setMappingPreviewData] = useState<RawFilePreview | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isChartHighlighted, setIsChartHighlighted] = useState(false);
+  const [activeUploadedFile, setActiveUploadedFile] = useState<UploadedScheduleMeta | null>(null);
   const [importStatus, setImportStatus] = useState<{
-    type: 'success' | 'error' | 'warning' | null;
+    type: 'success' | 'error' | 'warning';
     message: string;
     details?: string;
   } | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [isChartHighlighted, setIsChartHighlighted] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const chartSectionRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
 
-  // Active uploaded file metadata
-  const [activeUploadedFile, setActiveUploadedFile] = useState<UploadedScheduleMeta | null>(null);
+  // Close delete modal on Escape key
+  useEffect(() => {
+    if (!showDeleteConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDeleteConfirm(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showDeleteConfirm]);
 
-  // Calculate live statistics
-  const liveStats = useMemo(() => {
-    const critCount = activities.filter(a => a.critical).length;
-    const maxDur = activities.reduce((max, a) => Math.max(max, a.eft || 0), 0);
+  // Unified schedule metrics (single source of truth matching Gantt Chart 1:1)
+  const scheduleStats = useMemo(() => {
+    let maxEft = 0;
+    let criticalCount = 0;
+    let milestoneCount = 0;
+    let nearCriticalCount = 0;
+
+    activities.forEach(a => {
+      if ((a.eft || 0) > maxEft) maxEft = a.eft || 0;
+      if (a.critical) criticalCount++;
+      else if (a.float !== undefined && a.float > 0 && a.float < 15) nearCriticalCount++;
+      if ((a.duration || 0) === 0) milestoneCount++;
+    });
+
+    const effectiveEnd = addCalendarDays(anchorDate, maxEft);
+
     return {
       taskCount: activities.length,
-      criticalCount: critCount,
-      totalDuration: maxDur
+      criticalCount,
+      nearCriticalCount,
+      milestoneCount,
+      criticalPct: activities.length > 0 ? Math.round((criticalCount / activities.length) * 100) : 0,
+      totalDuration: maxEft,
+      startDateStr: formatScheduleDate(anchorDate),
+      endDateStr: formatScheduleDate(effectiveEnd)
     };
-  }, [activities]);
+  }, [activities, anchorDate]);
 
-  const calculateCPMLocal = (acts: WorkProgramActivity[]) => {
-    if (!acts || acts.length === 0) return;
+  // Filtered activity indices for the unified Activity Table
+  const filteredActivityEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activities
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => {
+        if (filterCriticalOnly && !item.critical) return false;
+        if (!q) return true;
+        return (
+          (item.id || '').toLowerCase().includes(q) ||
+          (item.name || '').toLowerCase().includes(q) ||
+          (item.predecessors || '').toLowerCase().includes(q) ||
+          (item.start || '').toLowerCase().includes(q) ||
+          (item.finish || '').toLowerCase().includes(q)
+        );
+      });
+  }, [activities, searchQuery, filterCriticalOnly]);
+
+  const activitiesWithPreds = useMemo(
+    () =>
+      activities
+        .filter(a => Boolean(a.predecessors && a.predecessors.split(',').some(s => s.trim())))
+        .map(a => a.id),
+    [activities]
+  );
+
+  const allPredsExpanded =
+    activitiesWithPreds.length > 0 && activitiesWithPreds.every(id => expandedPredRowIds.has(id));
+
+  // Pure non-mutating CPM recalculation — always commits strictly linked start/finish dates
+  const recalculateAndCommit = (acts: WorkProgramActivity[]): WorkProgramActivity[] => {
+    if (!acts || acts.length === 0) {
+      onUpdateActivities([]);
+      return [];
+    }
     const calculated = calculateCPM(acts, project.startDate);
-    // Mutate in place for local compatibility
-    acts.forEach((a, i) => {
-      const src = calculated[i];
-      if (src) {
-        a.est = src.est;
-        a.eft = src.eft;
-        a.lst = src.lst;
-        a.lft = src.lft;
-        a.float = src.float;
-        a.critical = src.critical;
-        if (!a.manualStart && src.start) a.start = src.start;
-        if (!a.manualFinish && src.finish) a.finish = src.finish;
-      }
-    });
+    onUpdateActivities(calculated);
+    return calculated;
   };
 
+  // Timezone-safe date input conversions
   const toInputDate = (dateStr?: string): string => {
     if (!dateStr) return '';
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return '';
+    const d = parseAnyDate(dateStr);
+    if (!d || isNaN(d.getTime())) return '';
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
@@ -117,197 +203,331 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
 
   const fromInputDate = (inputVal: string): string => {
     if (!inputVal) return '';
-    const d = new Date(inputVal);
-    if (isNaN(d.getTime())) return '';
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const parts = inputVal.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return '';
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    return formatScheduleDate(d);
+  };
+
+  const syncPrimaryLinkFields = (item: WorkProgramActivity) => {
+    const preds = item.predecessors
+      ? item.predecessors.split(',').map(s => s.trim()).filter(Boolean)
+      : [];
+    const firstPred = preds[0];
+    if (!firstPred) {
+      item.depType = 'FS';
+      item.lag = 0;
+      return;
+    }
+    const detail = item.predDetails?.[firstPred];
+    if (detail) {
+      item.depType = detail.depType || 'FS';
+      item.lag = Math.max(0, Math.round(Number(detail.lag) || 0));
+    }
   };
 
   const handleFieldChange = (idx: number, field: keyof WorkProgramActivity, value: any) => {
-    const updated = activities.map((a, i) => {
-      if (i === idx) {
-        const item = { ...a };
-        if (field === 'start') {
-          item.start = value;
-          item.manualStart = true;
-          const refDate = new Date(project.startDate || new Date());
-          const newDate = new Date(value);
-          if (!isNaN(newDate.getTime())) {
-            item.est = Math.round((newDate.getTime() - refDate.getTime()) / (1000 * 60 * 60 * 24));
+    const oldId = rawActivities[idx]?.id;
+    const newTrimmedId = field === 'id' ? String(value).trim() : oldId;
+
+    const updated = rawActivities.map((a, i) => {
+      if (i !== idx) {
+        // Keep downstream predecessor references synchronized when an activity ID is renamed
+        if (field === 'id' && oldId && newTrimmedId && oldId !== newTrimmedId) {
+          const predTokens = a.predecessors
+            ? a.predecessors.split(',').map(s => s.trim()).filter(Boolean)
+            : [];
+          if (predTokens.includes(oldId)) {
+            const renamedPreds = predTokens.map(pid => (pid === oldId ? newTrimmedId : pid));
+            const nextDetails = { ...(a.predDetails || {}) };
+            if (nextDetails[oldId] !== undefined) {
+              nextDetails[newTrimmedId] = nextDetails[oldId];
+              delete nextDetails[oldId];
+            }
+            return { ...a, predecessors: renamedPreds.join(', '), predDetails: nextDetails };
           }
-        } else if (field === 'finish') {
-          item.finish = value;
-          item.manualFinish = true;
-          const refDate = new Date(project.startDate || new Date());
-          const newDate = new Date(value);
-          if (!isNaN(newDate.getTime())) {
-            item.eft = Math.round((newDate.getTime() - refDate.getTime()) / (1000 * 60 * 60 * 24));
-          }
-        } else if (field === 'lag') {
-          item.lag = parseInt(value, 10);
-          if (isNaN(item.lag)) item.lag = 0;
-        } else {
-          (item as any)[field] = field === 'duration' ? parseInt(value, 10) || 0 : value;
         }
-        return item;
+        return a;
       }
-      return a;
+
+      const item: WorkProgramActivity = { ...a };
+      if (field === 'id') {
+        item.id = String(value);
+      } else if (field === 'start') {
+        // Treat edited start date as Start-No-Earlier-Than constraint; CPM enforces link order & updates finish
+        item.start = value;
+        item.manualStart = true;
+        item.manualFinish = false;
+      } else if (field === 'finish') {
+        // Derive duration from (finish - current EST) so CPM updates EFT and downstream chain consistently
+        const newDate = parseAnyDate(value);
+        if (newDate && !isNaN(newDate.getTime())) {
+          const finishOffset = diffCalendarDays(newDate, anchorDate);
+          const currentEst = activities[idx]?.est ?? 0;
+          item.duration = Math.max(0, finishOffset - currentEst);
+        }
+        item.manualFinish = false;
+      } else if (field === 'duration') {
+        const parsed = parseInt(value, 10);
+        item.duration = isNaN(parsed) ? 0 : Math.max(0, parsed);
+        item.manualFinish = false;
+      } else if (field === 'predecessors') {
+        item.predecessors = String(value);
+        item.manualStart = false;
+        item.manualFinish = false;
+        const validSet = new Set(
+          item.predecessors.split(',').map(s => s.trim()).filter(Boolean)
+        );
+        const nextDetails: Record<string, { lag: number; depType: 'FS' | 'SS' | 'FF' | 'SF' }> = {};
+        if (item.predDetails) {
+          Object.entries(item.predDetails).forEach(([pid, detail]) => {
+            if (validSet.has(pid)) nextDetails[pid] = detail;
+          });
+        }
+        item.predDetails = nextDetails;
+        syncPrimaryLinkFields(item);
+      } else if (field === 'depType') {
+        item.depType = value;
+        item.manualStart = false;
+        item.manualFinish = false;
+        const firstPred = item.predecessors
+          ? item.predecessors.split(',').map(s => s.trim()).filter(Boolean)[0]
+          : undefined;
+        if (firstPred) {
+          const nextDetails = { ...(item.predDetails || {}) };
+          nextDetails[firstPred] = {
+            depType: value,
+            lag: nextDetails[firstPred]?.lag ?? (item.lag || 0)
+          };
+          item.predDetails = nextDetails;
+        }
+      } else if (field === 'lag') {
+        const parsed = parseInt(value, 10);
+        const cleanLag = isNaN(parsed) ? 0 : Math.max(0, parsed);
+        item.lag = cleanLag;
+        item.manualStart = false;
+        item.manualFinish = false;
+        const firstPred = item.predecessors
+          ? item.predecessors.split(',').map(s => s.trim()).filter(Boolean)[0]
+          : undefined;
+        if (firstPred) {
+          const nextDetails = { ...(item.predDetails || {}) };
+          nextDetails[firstPred] = {
+            depType: nextDetails[firstPred]?.depType ?? (item.depType || 'FS'),
+            lag: cleanLag
+          };
+          item.predDetails = nextDetails;
+        }
+      } else {
+        (item as any)[field] = value;
+      }
+      return item;
     });
-    calculateCPMLocal(updated);
-    onUpdateActivities(updated);
+
+    if (field === 'id' && oldId && newTrimmedId && oldId !== newTrimmedId) {
+      setExpandedPredRowIds(prev => {
+        if (!prev.has(oldId)) return prev;
+        const next = new Set(prev);
+        next.delete(oldId);
+        next.add(newTrimmedId);
+        return next;
+      });
+    }
+
+    recalculateAndCommit(updated);
   };
 
   const handlePredDetailChange = (
-    activityIdx: number, 
-    predId: string, 
-    field: 'depType' | 'lag', 
+    activityIdx: number,
+    predId: string,
+    field: 'depType' | 'lag',
     value: any
   ) => {
-    const updated = activities.map((a, i) => {
-      if (i === activityIdx) {
-        const item = { ...a };
-        const details = { ...(item.predDetails || {}) };
-        
-        if (!details[predId]) {
-          const preds = item.predecessors ? item.predecessors.split(',').map(s => s.trim()).filter(s => s) : [];
-          details[predId] = {
-            lag: predId === preds[0] ? (item.lag || 0) : 0,
-            depType: predId === preds[0] ? (item.depType || 'FS') : 'FS',
-          };
-        }
-        
-        if (field === 'lag') {
-          const l = parseInt(value, 10);
-          details[predId].lag = isNaN(l) ? 0 : l;
-        } else if (field === 'depType') {
-          details[predId].depType = value;
-        }
-        
-        item.predDetails = details;
-        return item;
+    const updated = rawActivities.map((a, i) => {
+      if (i !== activityIdx) return a;
+      const item: WorkProgramActivity = { ...a, manualStart: false, manualFinish: false };
+      const preds = item.predecessors
+        ? item.predecessors.split(',').map(s => s.trim()).filter(Boolean)
+        : [];
+      const details = { ...(item.predDetails || {}) };
+      if (!details[predId]) {
+        details[predId] = {
+          lag: predId === preds[0] ? (item.lag || 0) : 0,
+          depType: predId === preds[0] ? (item.depType || 'FS') : 'FS'
+        };
       }
-      return a;
+      if (field === 'lag') {
+        const l = parseInt(value, 10);
+        details[predId] = { ...details[predId], lag: isNaN(l) ? 0 : Math.max(0, l) };
+      } else {
+        details[predId] = { ...details[predId], depType: value };
+      }
+      item.predDetails = details;
+      if (predId === preds[0]) {
+        item.depType = details[predId].depType;
+        item.lag = details[predId].lag;
+      }
+      return item;
     });
-    calculateCPMLocal(updated);
-    onUpdateActivities(updated);
+    recalculateAndCommit(updated);
   };
 
   const handleRemovePredecessor = (activityIdx: number, predId: string) => {
-    const updated = activities.map((a, i) => {
-      if (i === activityIdx) {
-        const item = { ...a };
-        const preds = item.predecessors
-          ? item.predecessors.split(',').map(s => s.trim()).filter(p => p && p !== predId)
-          : [];
-        item.predecessors = preds.join(', ');
-        
-        if (item.predDetails && item.predDetails[predId]) {
-          const details = { ...item.predDetails };
-          delete details[predId];
-          item.predDetails = details;
-        }
-        return item;
-      }
-      return a;
+    const updated = rawActivities.map((a, i) => {
+      if (i !== activityIdx) return a;
+      const preds = a.predecessors
+        ? a.predecessors.split(',').map(s => s.trim()).filter(p => p && p !== predId)
+        : [];
+      const details = { ...(a.predDetails || {}) };
+      delete details[predId];
+      const next: WorkProgramActivity = {
+        ...a,
+        manualStart: false,
+        manualFinish: false,
+        predecessors: preds.join(', '),
+        predDetails: details
+      };
+      syncPrimaryLinkFields(next);
+      return next;
     });
-    calculateCPMLocal(updated);
-    onUpdateActivities(updated);
+    recalculateAndCommit(updated);
   };
 
-  const preloadSample = () => {
-    const samples = defaultWorkProgram();
-    calculateCPMLocal(samples);
-    onUpdateActivities(samples);
-    
-    const critCount = samples.filter(a => a.critical).length;
-    const dur = samples.reduce((max, a) => Math.max(max, a.eft || 0), 0);
+  const handleAlignSequence = () => {
+    if (rawActivities.length === 0) return;
+    const sorted = sortActivitiesBySequence(rawActivities, project.startDate);
+    onUpdateActivities(sorted);
+  };
 
-    setActiveUploadedFile({
-      fileName: 'ERA Standard Highway Work Program.mpp',
-      fileSize: 38400,
-      formatLabel: 'Microsoft Project Native (.mpp)',
-      uploadTime: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-      taskCount: samples.length,
-      criticalCount: critCount,
-      totalDuration: dur,
-      fileType: 'mpp'
+  const togglePredRow = (activityId: string) => {
+    setExpandedPredRowIds(prev => {
+      const next = new Set(prev);
+      if (next.has(activityId)) next.delete(activityId);
+      else next.add(activityId);
+      return next;
     });
+  };
 
-    setImportStatus({
-      type: 'success',
-      message: 'Sample CPM schedule loaded successfully.',
-      details: 'Interactive CPM analytics and Gantt chart are synchronized.'
-    });
+  const toggleAllPredRows = () => {
+    if (allPredsExpanded) {
+      setExpandedPredRowIds(new Set());
+    } else {
+      setExpandedPredRowIds(new Set(activitiesWithPreds));
+    }
+  };
+
+  const handleSelectActivityFromChart = (activityId: string) => {
+    setWorkspaceTab('table');
+    setHighlightedActivityId(activityId);
+    setTimeout(() => {
+      const row = rowRefs.current[activityId];
+      if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    setTimeout(() => setHighlightedActivityId(null), 2200);
   };
 
   const handleAddNewActivity = () => {
+    const newId = generateNextActivityId(activities);
     const newAct: WorkProgramActivity = {
-      id: String.fromCharCode(65 + activities.length), // e.g. A, B, C, D...
+      id: newId,
       name: 'New Site Activity',
       duration: 10,
       predecessors: activities.length > 0 ? activities[activities.length - 1].id : '',
       lag: 0,
       depType: 'FS'
     };
-    const updated = [...activities, newAct];
-    calculateCPMLocal(updated);
-    onUpdateActivities(updated);
+    recalculateAndCommit([...activities, newAct]);
+    setWorkspaceTab('table');
+    setHighlightedActivityId(newId);
+    setTimeout(() => {
+      rowRefs.current[newId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    setTimeout(() => setHighlightedActivityId(null), 2000);
   };
 
   const handleDeleteActivity = (idx: number) => {
-    const updated = activities.filter((_, i) => i !== idx);
-    calculateCPMLocal(updated);
-    onUpdateActivities(updated);
+    const deletedId = rawActivities[idx]?.id;
+    const updated = rawActivities
+      .filter((_, i) => i !== idx)
+      .map(a => {
+        if (!deletedId || !a.predecessors) return a;
+        const preds = a.predecessors.split(',').map(s => s.trim()).filter(Boolean);
+        if (!preds.includes(deletedId)) return a;
+        const remaining = preds.filter(p => p !== deletedId);
+        const details = { ...(a.predDetails || {}) };
+        delete details[deletedId];
+        const next: WorkProgramActivity = {
+          ...a,
+          manualStart: false,
+          manualFinish: false,
+          predecessors: remaining.join(', '),
+          predDetails: details
+        };
+        syncPrimaryLinkFields(next);
+        return next;
+      });
+    recalculateAndCommit(updated);
+  };
+
+  const preloadSample = () => {
+    const samples = defaultWorkProgram();
+    recalculateAndCommit(samples);
+    setActiveUploadedFile({
+      fileName: 'ERA Standard Highway Work Program.mpp',
+      fileSize: 38400,
+      formatLabel: 'Sample Highway Schedule',
+      uploadTime: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      fileType: 'sample'
+    });
+    setIsImportOpen(false);
+    setWorkspaceTab('gantt');
+    setImportStatus({
+      type: 'success',
+      message: 'Sample CPM schedule loaded.',
+      details: `${samples.length} standard highway activities added.`
+    });
   };
 
   const handleFileSelection = (file: File | null) => {
     setSelectedFile(file);
     setImportStatus(null);
+    if (file) setIsImportOpen(true);
   };
 
-  const handleDeleteStagedFile = () => {
+  const handleClearStagedFile = () => {
     setSelectedFile(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setImportStatus(null);
   };
 
-  const handleDeleteUploadedSchedule = () => {
+  const handleDeleteSchedule = () => {
     setActiveUploadedFile(null);
     setSelectedFile(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    setExpandedPredRowIds(new Set());
+    if (fileInputRef.current) fileInputRef.current.value = '';
     onUpdateActivities([]);
     setShowDeleteConfirm(false);
+    setIsImportOpen(true);
     setImportStatus({
       type: 'warning',
-      message: 'Uploaded schedule file and activities have been deleted.',
-      details: 'The CPM schedule table and chart have been cleared. You can upload a new schedule file (.mpp, .csv, .xml) or load a sample CPM schedule.'
+      message: 'Schedule cleared.',
+      details: 'Upload a new .mpp, .xml, or .csv file, load the sample schedule, or add activities manually.'
     });
   };
 
-  const handleDisplayOnChart = () => {
-    if (chartSectionRef.current) {
-      chartSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      setIsChartHighlighted(true);
-      setTimeout(() => {
-        setIsChartHighlighted(false);
-      }, 2500);
-    }
-    setImportStatus({
-      type: 'success',
-      message: `CPM Chart actively displaying "${activeUploadedFile?.fileName || 'Current Schedule'}"`,
-      details: `Displaying ${activities.length} activities (${liveStats.criticalCount} critical path tasks, ${liveStats.totalDuration} days total duration).`
-    });
+  const focusChartAfterImport = () => {
+    setIsImportOpen(false);
+    setWorkspaceTab('gantt');
+    setIsChartHighlighted(true);
+    setTimeout(() => workspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 150);
+    setTimeout(() => setIsChartHighlighted(false), 1800);
   };
 
   const handleOpenColumnMapper = async (fileToMap?: File | null) => {
     const file = fileToMap || selectedFile;
     if (!file) {
-      if (fileInputRef.current) {
-        fileInputRef.current.click();
-      }
+      setIsImportOpen(true);
+      fileInputRef.current?.click();
       return;
     }
 
@@ -316,18 +536,17 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
       const preview = await extractFileForMapping(file);
       setMappingPreviewData(preview);
     } catch (err: any) {
-      console.error('Error extracting columns for mapping:', err);
       setImportStatus({
         type: 'error',
-        message: 'Could not extract column headers from file.',
-        details: err?.message || 'Please verify that the file contains readable tabular schedule data.'
+        message: 'Could not read column headers from file.',
+        details: err?.message || 'Ensure the file contains readable tabular schedule data.'
       });
     } finally {
       setIsParsing(false);
     }
   };
 
-  const handleApplyColumnMapping = (mappedActivities: WorkProgramActivity[], mapping: ColumnMappingConfig) => {
+  const handleApplyColumnMapping = (mappedActivities: WorkProgramActivity[], _mapping: ColumnMappingConfig) => {
     if (!mappedActivities || mappedActivities.length === 0) {
       setImportStatus({
         type: 'error',
@@ -336,48 +555,31 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
       return;
     }
 
-    // Mutate and calculate CPM
     const calculated = calculateCPM(mappedActivities, project.startDate);
-    const criticalCount = calculated.filter(a => a.critical).length;
-    const totalDur = calculated.reduce((max, a) => Math.max(max, a.eft || 0), 0);
-
     onUpdateActivities(calculated);
 
-    const fileName = mappingPreviewData?.fileName || selectedFile?.name || 'Custom_Mapped_Schedule.csv';
+    const fileName = mappingPreviewData?.fileName || selectedFile?.name || 'Mapped_Schedule.csv';
     const fileSize = mappingPreviewData?.fileSize || selectedFile?.size || 0;
-    const fileType = mappingPreviewData?.fileType || 'csv';
+    const rawType = mappingPreviewData?.fileType || 'csv';
 
     setActiveUploadedFile({
       fileName,
       fileSize,
-      formatLabel: `Custom Mapped (${mappingPreviewData?.formatLabel || 'CPM CSV'})`,
+      formatLabel: mappingPreviewData?.formatLabel || 'Custom Mapped CSV',
       uploadTime: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-      taskCount: calculated.length,
-      criticalCount,
-      totalDuration: totalDur,
-      fileType: (fileType === 'mpp' || fileType === 'xml' || fileType === 'mpx') ? fileType : 'csv'
+      fileType: rawType === 'mpp' || rawType === 'xml' || rawType === 'mpx' ? rawType : 'csv'
     });
 
     setMappingPreviewData(null);
     setSelectedFile(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
 
     setImportStatus({
       type: 'success',
-      message: `Successfully applied custom column mapping for "${fileName}"!`,
-      details: `Synchronized ${calculated.length} activities (${criticalCount} critical path tasks, ${totalDur} working days). CPM calculations, float, and Gantt charts updated.`
+      message: `Imported "${fileName}" with custom column mapping.`,
+      details: `${calculated.length} activities calculated and synchronized.`
     });
-
-    // Smooth scroll & highlight
-    setTimeout(() => {
-      if (chartSectionRef.current) {
-        chartSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        setIsChartHighlighted(true);
-        setTimeout(() => setIsChartHighlighted(false), 2500);
-      }
-    }, 300);
+    focusChartAfterImport();
   };
 
   const handleImportFile = async () => {
@@ -387,422 +589,849 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
 
     try {
       const result: ParseResult = await parseWorkProgramFile(selectedFile);
-
       if (!result.activities || result.activities.length === 0) {
         setImportStatus({
           type: 'error',
-          message: `Could not parse activities from "${selectedFile.name}".`,
-          details: 'Please ensure the file is an MS Project (.mpp), MS Project XML (.xml), or CSV/text file with ID, Name, Duration, Predecessors, Lag, Sequence Type.'
+          message: `No activities found in "${selectedFile.name}".`,
+          details: 'Verify the file is a valid .mpp, .xml, or .csv schedule or use Map Columns to assign fields manually.'
         });
-        setIsParsing(false);
         return;
       }
 
-      // Calculate CPM metrics (Float, Critical Path, Early Start, Early Finish)
       const calculated = calculateCPM(result.activities, project.startDate);
-      const criticalCount = calculated.filter(a => a.critical).length;
-      const totalDur = calculated.reduce((max, a) => Math.max(max, a.eft || 0), 0);
-
       onUpdateActivities(calculated);
-      
-      const fileExt = selectedFile.name.toLowerCase().endsWith('.mpp') ? 'mpp' 
-        : selectedFile.name.toLowerCase().endsWith('.xml') ? 'xml'
-        : selectedFile.name.toLowerCase().endsWith('.mpx') ? 'mpx' : 'csv';
+
+      const lower = selectedFile.name.toLowerCase();
+      const fileType: UploadedScheduleMeta['fileType'] = lower.endsWith('.mpp')
+        ? 'mpp'
+        : lower.endsWith('.xml')
+          ? 'xml'
+          : lower.endsWith('.mpx')
+            ? 'mpx'
+            : 'csv';
 
       setActiveUploadedFile({
         fileName: selectedFile.name,
         fileSize: selectedFile.size,
         formatLabel: result.formatLabel,
         uploadTime: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-        taskCount: calculated.length,
-        criticalCount,
-        totalDuration: totalDur,
-        fileType: fileExt
+        fileType
       });
 
       setSelectedFile(null);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+      if (fileInputRef.current) fileInputRef.current.value = '';
 
       setImportStatus({
         type: 'success',
-        message: `Successfully imported "${selectedFile.name}" (${result.formatLabel})!`,
-        details: `CPM Schedule synchronized: ${calculated.length} activities, ${criticalCount} critical path nodes, ${totalDur} days duration. Interactive Gantt Chart & Network Diagram updated.`
+        message: `Imported "${selectedFile.name}".`,
+        details: `${calculated.length} activities parsed (${result.formatLabel}).`
       });
-
-      // Smooth focus on chart
-      setTimeout(() => {
-        if (chartSectionRef.current) {
-          chartSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          setIsChartHighlighted(true);
-          setTimeout(() => setIsChartHighlighted(false), 2500);
-        }
-      }, 300);
+      focusChartAfterImport();
     } catch (err: any) {
-      console.error('Import error:', err);
       setImportStatus({
         type: 'error',
-        message: 'Failed to process the schedule file.',
-        details: err?.message || 'An unexpected error occurred while parsing the project schedule file.'
+        message: 'Failed to process schedule file.',
+        details: err?.message || 'An unexpected error occurred while reading the file.'
       });
     } finally {
       setIsParsing(false);
     }
   };
 
+  // Single unified 14-column Blob CSV export (handles #, &, %, and large schedules safely)
   const handleExportCsv = () => {
     if (activities.length === 0) return;
-    const headers = ['ID', 'Name', 'Duration', 'Predecessors', 'Lag', 'Sequence Type', 'Early Start', 'Early Finish', 'Float', 'Critical'];
+    const headers = [
+      'Activity ID',
+      'Activity Description',
+      'Duration (Days)',
+      'Predecessors',
+      'Sequence Type',
+      'Lag (Days)',
+      'Start Date',
+      'Finish Date',
+      'Early Start (Day)',
+      'Early Finish (Day)',
+      'Late Start (Day)',
+      'Late Finish (Day)',
+      'Total Float (Days)',
+      'Critical Path'
+    ];
     const rows = activities.map(a => [
-      `"${a.id}"`,
+      `"${(a.id || '').replace(/"/g, '""')}"`,
       `"${(a.name || '').replace(/"/g, '""')}"`,
       a.duration || 0,
-      `"${a.predecessors || ''}"`,
-      a.lag || 0,
+      `"${(a.predecessors || '').replace(/"/g, '""')}"`,
       `"${a.depType || 'FS'}"`,
+      a.lag || 0,
       `"${a.start || ''}"`,
       `"${a.finish || ''}"`,
-      a.float !== undefined ? a.float : 0,
+      a.est ?? 0,
+      a.eft ?? 0,
+      a.lst ?? 0,
+      a.lft ?? 0,
+      a.float ?? 0,
       a.critical ? 'Yes' : 'No'
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${project.name.replace(/\s+/g, '_')}_CPM_Schedule.csv`);
+    link.href = url;
+    link.download = `${(project.name || 'Project').replace(/[^a-zA-Z0-9_-]+/g, '_')}_CPM_Schedule.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  };
-
-  const getFileBadgeStyle = (type?: string) => {
-    switch (type) {
-      case 'mpp':
-        return 'bg-blue-600 text-white border-blue-500';
-      case 'xml':
-        return 'bg-amber-600 text-white border-amber-500';
-      case 'csv':
-        return 'bg-emerald-600 text-white border-emerald-500';
-      default:
-        return 'bg-slate-700 text-white border-slate-600';
-    }
+    URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="space-y-4">
-      {/* Top Header Card */}
-      <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 p-5 rounded-2xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-800 dark:text-zinc-100 mb-1 flex items-center gap-2">
-            <Calendar className="w-5 h-5 text-blue-500" />
-            Critical Path Method (CPM) & Program Work Plan
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Define task dependency constraints and sequence types. Zero-float paths are automatically color-coded with critical paths and synchronized to the Gantt Chart.
-          </p>
+    <div className="space-y-5">
+      {/* SINGLE UNIFIED PAGE HEADER */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+              Work Program &amp; Critical Path (CPM)
+            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              {activities.length > 0 ? (
+                <>
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                    <CalendarRange className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                    {scheduleStats.startDateStr} → {scheduleStats.endDateStr}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {activeUploadedFile ? activeUploadedFile.fileName : 'Manual / saved schedule'}
+                  </span>
+                </>
+              ) : (
+                <span>Manage activity sequences, dependencies (FS, SS, FF, SF), lag, and critical paths.</span>
+              )}
+            </div>
+          </div>
+
+          {/* Clean single-line action bar */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsImportOpen(prev => !prev)}
+              aria-expanded={isImportOpen}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              Import File
+            </button>
+
+            {activities.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  Export CSV
+                </button>
+
+                {isAuthorizedAuditAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => generateCpmPdfReport(project, activities)}
+                    className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    Export PDF
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  aria-label="Clear schedule"
+                  title="Clear schedule"
+                  className="px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={handleAddNewActivity}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-900"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              Add Activity
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {activities.length > 0 && (
-            <button
-              onClick={handleDisplayOnChart}
-              className="bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition"
-              title="Display active schedule on CPM chart"
-            >
-              <Eye className="w-3.5 h-3.5 text-blue-500" />
-              Display on Chart
-            </button>
-          )}
+        {/* SINGLE HAIRLINE-DIVIDED 4-COLUMN SUMMARY STRIP (Zero Duplicate KPI Cards) */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 lg:grid-cols-4 gap-y-4 gap-x-0 divide-x-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+          <div className="lg:pr-5">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Total Duration
+            </span>
+            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {scheduleStats.totalDuration}
+              <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1.5 font-sans">days</span>
+            </div>
+          </div>
 
-          <button
-            onClick={() => handleOpenColumnMapper()}
-            className="bg-purple-50 dark:bg-purple-950/50 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition shadow-2xs"
-            title="Map custom CSV/MPP columns to system CPM format"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-purple-500" />
-            Map Custom Columns
-          </button>
+          <div className="lg:px-5">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Critical Path Tasks
+            </span>
+            <div className="text-xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
+              {scheduleStats.criticalCount}
+              <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1.5 font-sans">
+                {scheduleStats.criticalPct}% of schedule
+              </span>
+            </div>
+          </div>
 
-          {activities.length > 0 && (
-            <>
-              {isAuthorizedAuditAdmin && (
-                <button
-                  onClick={() => generateCpmPdfReport(project, activities)}
-                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition shadow-xs cursor-pointer"
-                  title="Export Critical Path Method diagram, activity table, and CPM logic to PDF"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Export CPM PDF
-                </button>
-              )}
-              <button
-                onClick={handleExportCsv}
-                className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-250 text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition"
-                title="Export schedule to CSV format"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" />
-                Export CSV
-              </button>
-            </>
-          )}
+          <div className="lg:px-5">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Near-Critical (&lt;15d float)
+            </span>
+            <div className="text-xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+              {scheduleStats.nearCriticalCount}
+              <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1.5 font-sans">tasks</span>
+            </div>
+          </div>
 
-          <button
-            onClick={preloadSample}
-            className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-250 text-xs font-bold py-1.5 px-3 rounded-xl transition"
-          >
-            Load Sample CPM
-          </button>
-          
-          <button
-            onClick={handleAddNewActivity}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1 transition shadow-xs"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Activity
-          </button>
+          <div className="lg:pl-5">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+              Total Activities
+            </span>
+            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {scheduleStats.taskCount}
+              <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1.5 font-sans">
+                {scheduleStats.milestoneCount} {scheduleStats.milestoneCount === 1 ? 'milestone' : 'milestones'}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Enhanced Multi-Format Importer Banner (MPP, XML, MPX, CSV) */}
-      <div 
-        onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
-        onDragLeave={() => setIsDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setIsDragOver(false);
-          const file = e.dataTransfer.files?.[0];
-          if (file) handleFileSelection(file);
-        }}
-        className={`bg-white dark:bg-slate-800 border transition-all duration-200 p-5 rounded-2xl shadow-xs space-y-4 ${
-          isDragOver 
-            ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/20 ring-2 ring-blue-500/20' 
-            : 'border-slate-150 dark:border-slate-700/60'
-        }`}
-      >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
-          <div className="flex items-start gap-3.5">
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 rounded-xl text-emerald-600 dark:text-emerald-400 shrink-0 shadow-2xs">
-              <Import className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-bold text-slate-800 dark:text-zinc-100 text-sm">
-                  Import CPM Schedule:
-                </span>
-                <span className="bg-blue-600 text-white font-bold px-2 py-0.5 rounded-md text-[10px] shadow-2xs tracking-wide">
-                  .MPP Native
-                </span>
-                <span className="bg-amber-600 text-white font-bold px-2 py-0.5 rounded-md text-[10px] shadow-2xs tracking-wide">
-                  .XML Schema
-                </span>
-                <span className="bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-md text-[10px] shadow-2xs tracking-wide">
-                  .CSV Spreadsheets
-                </span>
-                <span className="bg-purple-600 text-white font-bold px-2 py-0.5 rounded-md text-[10px] shadow-2xs tracking-wide flex items-center gap-1">
-                  <SlidersHorizontal className="w-2.5 h-2.5" />
-                  Custom Column Mapping
-                </span>
-              </div>
-              <p className="text-slate-500 dark:text-slate-400 text-xs mt-1">
-                Upload files created in <strong>Microsoft Project (.mpp)</strong>, <strong>MS Project XML (.xml)</strong>, or <strong>CSV</strong> (Format: <code className="bg-slate-100 dark:bg-slate-700 px-1 py-0.5 rounded font-mono text-[11px]">ID, Name, Duration, Predecessors, Lag, Sequence Type</code>).
-              </p>
-            </div>
-          </div>
+      {/* COLLAPSIBLE IMPORT PANEL */}
+      <AnimatePresence initial={false}>
+        {isImportOpen && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18 }}
+            className="overflow-hidden"
+          >
+            <div
+              onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) handleFileSelection(file);
+              }}
+              className={`bg-white dark:bg-slate-900 border rounded-xl p-5 space-y-4 transition-colors ${
+                isDragOver
+                  ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/20'
+                  : 'border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <FileSpreadsheet className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Import Schedule File
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Drop or select an MS Project (.mpp), XML (.xml), MPX (.mpx), or CSV/TSV file. Custom column headers can be mapped before importing.
+                    </p>
+                  </div>
+                </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
-            <input 
-              ref={fileInputRef}
-              type="file" 
-              accept=".mpp,.xml,.mpx,.csv,.tsv,.txt"
-              onChange={(e) => handleFileSelection(e.target.files?.[0] || null)}
-              className="text-xs text-slate-600 dark:text-slate-300 file:mr-2.5 file:bg-slate-100 dark:file:bg-slate-700 file:hover:bg-slate-200 dark:file:hover:bg-slate-600 file:border file:border-slate-200 dark:file:border-slate-600 file:rounded-xl file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-slate-700 dark:file:text-slate-200 cursor-pointer"
-            />
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".mpp,.xml,.mpx,.csv,.tsv,.txt"
+                    onChange={(e) => handleFileSelection(e.target.files?.[0] || null)}
+                    aria-label="Choose schedule file to import"
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    Choose File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenColumnMapper()}
+                    className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                    Map Columns
+                  </button>
+                  <button
+                    type="button"
+                    onClick={preloadSample}
+                    className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    Load Sample
+                  </button>
+                  {activities.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsImportOpen(false)}
+                      aria-label="Close import panel"
+                      className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {selectedFile && (
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 font-mono text-[11px] font-semibold uppercase text-slate-700 dark:text-slate-200 shrink-0">
+                      {selectedFile.name.split('.').pop() || 'FILE'}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {selectedFile.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {(selectedFile.size / 1024).toFixed(1)} KB · Ready to import
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleClearStagedFile}
+                      disabled={isParsing}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition cursor-pointer whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenColumnMapper(selectedFile)}
+                      disabled={isParsing}
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                      Map Columns
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleImportFile}
+                      disabled={isParsing}
+                      className="px-4 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white rounded-lg inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                    >
+                      {isParsing ? 'Parsing...' : 'Import Now'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* INLINE STATUS FEEDBACK */}
+      {importStatus && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`px-4 py-3 rounded-xl border flex items-start gap-2.5 text-xs ${
+            importStatus.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+              : importStatus.type === 'warning'
+                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+          }`}
+        >
+          {importStatus.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+          ) : importStatus.type === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+          )}
+          <div className="flex-1">
+            <span className="font-semibold">{importStatus.message}</span>
+            {importStatus.details && <span className="ml-1.5 opacity-85">{importStatus.details}</span>}
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportStatus(null)}
+            aria-label="Dismiss notification"
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* UNIFIED WORKSPACE: Gantt | Network | Activity Table (No Duplicate Tables) */}
+      <div
+        ref={workspaceRef}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+      >
+        {/* Tab Bar */}
+        <div className="px-5 pt-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 overflow-x-auto">
+          <div
+            role="tablist"
+            aria-label="Work program view"
+            className="flex items-center gap-1 min-w-max"
+          >
+            {[
+              { id: 'gantt' as const, label: 'Gantt Timeline', icon: Layers },
+              { id: 'network' as const, label: 'Network Diagram', icon: Network },
+              { id: 'table' as const, label: `Activity Table (${activities.length})`, icon: TableIcon }
+            ].map(tab => {
+              const Icon = tab.icon;
+              const isActive = workspaceTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setWorkspaceTab(tab.id)}
+                  className={`px-3.5 py-2.5 text-xs font-medium border-b-2 transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
+                    isActive
+                      ? 'border-blue-600 text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* 1. Staged File Upload Card (File selected, ready to import, map columns, or cancel) */}
-        {selectedFile && (
-          <motion.div 
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="p-3.5 bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-          >
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-600 text-white rounded-lg font-mono font-bold text-[10px] uppercase tracking-wider">
-                {selectedFile.name.split('.').pop() || 'FILE'}
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-slate-800 dark:text-zinc-100">{selectedFile.name}</span>
-                  <span className="text-slate-500 dark:text-slate-400 text-[11px]">
-                    ({(selectedFile.size / 1024).toFixed(1)} KB)
+        <div className="p-5">
+          {(workspaceTab === 'gantt' || workspaceTab === 'network') && (
+            <CPMChart
+              project={project}
+              activities={activities}
+              activeFileName={activeUploadedFile?.fileName}
+              isHighlighted={isChartHighlighted}
+              mode={workspaceTab}
+              onModeChange={setWorkspaceTab}
+              hideModeSwitcher
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              filterCriticalOnly={filterCriticalOnly}
+              onFilterCriticalOnlyChange={setFilterCriticalOnly}
+              onSelectActivity={handleSelectActivityFromChart}
+              onUpdateActivities={onUpdateActivities}
+            />
+          )}
+
+          {workspaceTab === 'table' && (
+            <div className="space-y-4">
+              {/* Activity Table Controls */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter by ID, task, or predecessor..."
+                      aria-label="Filter activity table"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus:border-blue-500"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Clear filter"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setFilterCriticalOnly(!filterCriticalOnly)}
+                    aria-pressed={filterCriticalOnly}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${
+                      filterCriticalOnly
+                        ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 font-semibold'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                    Critical Only
+                  </button>
+
+                  {activities.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleAlignSequence}
+                      title="Sort table and Gantt rows strictly by Early Start, Early Finish, and predecessor sequence"
+                      className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      <ArrowDownWideNarrow className="w-3.5 h-3.5" aria-hidden="true" />
+                      Align Sequence
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3 text-xs">
+                  {activitiesWithPreds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleAllPredRows}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      {allPredsExpanded ? 'Collapse all links' : 'Expand all links'}
+                    </button>
+                  )}
+                  <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
+                    {filteredActivityEntries.length} / {activities.length} rows
                   </span>
                 </div>
-                <p className="text-[11px] text-blue-700 dark:text-blue-300 mt-0.5">
-                  Ready to map custom columns or import directly to Interactive CPM Chart.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              <button
-                onClick={handleDeleteStagedFile}
-                disabled={isParsing}
-                className="bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
-                title="Cancel and remove selected file"
-              >
-                <X className="w-3.5 h-3.5" />
-                Remove
-              </button>
-
-              <button
-                onClick={() => handleOpenColumnMapper(selectedFile)}
-                disabled={isParsing}
-                className="bg-purple-600 hover:bg-purple-700 text-white font-bold px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-xs"
-                title="Open interactive column mapping modal to map custom columns"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                Map Columns &amp; Review
-              </button>
-
-              <button 
-                onClick={handleImportFile}
-                disabled={isParsing}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-bold px-4 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-xs"
-              >
-                {isParsing ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Parsing MS Project...
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Quick Import
-                  </>
-                )}
-              </button>
-            </div>
-          </motion.div>
-        )}
-
-        {/* 2. Active Uploaded Schedule File Card (Currently loaded & plotted on chart) */}
-        {activeUploadedFile && activities.length > 0 && !selectedFile && (
-          <div className="p-4 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/80 rounded-xl space-y-3">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <div className={`px-2.5 py-1.5 rounded-lg font-mono font-bold text-xs uppercase shadow-2xs border ${getFileBadgeStyle(activeUploadedFile.fileType)}`}>
-                  {activeUploadedFile.fileType.toUpperCase()}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-slate-900 dark:text-white text-sm">
-                      {activeUploadedFile.fileName}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 px-2 py-0.5 rounded-full">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      Active on CPM Chart
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap">
-                    <span>{activeUploadedFile.formatLabel}</span>
-                    <span>•</span>
-                    <span>{(activeUploadedFile.fileSize / 1024).toFixed(1)} KB</span>
-                    <span>•</span>
-                    <span>Synchronized: {activeUploadedFile.uploadTime}</span>
-                  </div>
-                </div>
               </div>
 
-              {/* Action Buttons for Active File */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={handleDisplayOnChart}
-                  className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition shadow-xs"
-                  title="Scroll to and highlight CPM Chart"
+              {cycleIds.length > 0 && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2"
                 >
-                  <Eye className="w-3.5 h-3.5" />
-                  Display on Chart
-                </button>
-
-                <button
-                  onClick={() => setShowDeleteConfirm(true)}
-                  className="bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 text-xs font-bold py-1.5 px-3 rounded-xl flex items-center gap-1.5 transition shadow-2xs"
-                  title="Delete uploaded schedule file and clear activities"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete Schedule
-                </button>
-              </div>
-            </div>
-
-            {/* Quick Metrics Bar for the Active Uploaded File */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800 text-xs">
-              <div className="bg-white dark:bg-slate-850 p-2 rounded-lg border border-slate-150 dark:border-slate-750">
-                <span className="text-[10px] text-slate-400 font-semibold block">Total Tasks</span>
-                <span className="font-bold text-slate-800 dark:text-zinc-200 font-mono">
-                  {liveStats.taskCount} Activities
-                </span>
-              </div>
-              <div className="bg-white dark:bg-slate-850 p-2 rounded-lg border border-slate-150 dark:border-slate-750">
-                <span className="text-[10px] text-slate-400 font-semibold block">Critical Path Nodes</span>
-                <span className="font-bold text-rose-600 dark:text-rose-400 font-mono">
-                  {liveStats.criticalCount} Tasks (0 Float)
-                </span>
-              </div>
-              <div className="bg-white dark:bg-slate-850 p-2 rounded-lg border border-slate-150 dark:border-slate-750">
-                <span className="text-[10px] text-slate-400 font-semibold block">Total Duration</span>
-                <span className="font-bold text-blue-600 dark:text-blue-400 font-mono">
-                  {liveStats.totalDuration} Working Days
-                </span>
-              </div>
-              <div className="bg-white dark:bg-slate-850 p-2 rounded-lg border border-slate-150 dark:border-slate-750">
-                <span className="text-[10px] text-slate-400 font-semibold block">CPM Status</span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Synchronized
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Status / Feedback message */}
-        {importStatus && (
-          <motion.div 
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs ${
-              importStatus.type === 'success'
-                ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-300'
-                : importStatus.type === 'warning'
-                ? 'bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
-                : 'bg-rose-50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/50 text-rose-800 dark:text-rose-300'
-            }`}
-          >
-            {importStatus.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-            ) : importStatus.type === 'warning' ? (
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            )}
-            <div className="flex-1">
-              <p className="font-bold">{importStatus.message}</p>
-              {importStatus.details && (
-                <p className="text-[11px] opacity-90 mt-0.5">{importStatus.details}</p>
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                  <span>
+                    Circular dependency detected involving{' '}
+                    <strong className="font-mono">{cycleIds.join(', ')}</strong>. Remove the loop in the Predecessors column to restore exact CPM logic.
+                  </span>
+                </div>
               )}
+
+              {/* Single Editable CPM & Dependency Table */}
+              <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto max-h-[620px] overflow-y-auto">
+                  <table className="w-full min-w-[1080px] text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <tr>
+                        <th className="py-2.5 px-2.5 w-16 text-center">ID</th>
+                        <th className="py-2.5 px-3 min-w-[240px]">Activity</th>
+                        <th className="py-2.5 px-2 w-20 text-right">Duration</th>
+                        <th className="py-2.5 px-2 w-28 text-center">Predecessors</th>
+                        <th className="py-2.5 px-2 w-24 text-center">Relation</th>
+                        <th className="py-2.5 px-2 w-16 text-right">Lag</th>
+                        <th className="py-2.5 px-2 w-32 text-center">Start Date</th>
+                        <th className="py-2.5 px-2 w-32 text-center">Finish Date</th>
+                        <th className="py-2.5 px-2 w-24 text-right">ES / EF</th>
+                        <th className="py-2.5 px-2 w-24 text-right">LS / LF</th>
+                        <th className="py-2.5 px-2 w-16 text-right">Float</th>
+                        <th className="py-2.5 px-2.5 w-28 text-left">Status</th>
+                        <th className="py-2.5 px-2 w-10 text-center">
+                          <span className="sr-only">Delete</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {activities.length === 0 ? (
+                        <tr>
+                          <td colSpan={13} className="py-14 text-center text-slate-500 dark:text-slate-400">
+                            <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                              No activities in this work program
+                            </p>
+                            <p className="text-xs mt-1">
+                              Click <strong>Add Activity</strong> or import an MS Project / CSV file above to get started.
+                            </p>
+                          </td>
+                        </tr>
+                      ) : filteredActivityEntries.length === 0 ? (
+                        <tr>
+                          <td colSpan={13} className="py-12 text-center text-slate-500 dark:text-slate-400">
+                            No activities match your current filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredActivityEntries.map(({ item, idx }) => {
+                          const predsList = item.predecessors
+                            ? item.predecessors.split(',').map(s => s.trim()).filter(Boolean)
+                            : [];
+                          const isExpanded = expandedPredRowIds.has(item.id);
+                          const isHighlighted = highlightedActivityId === item.id;
+                          const isCritical = Boolean(item.critical);
+                          const isNearCritical = !isCritical && item.float !== undefined && item.float > 0 && item.float < 15;
+
+                          return (
+                            <React.Fragment key={`row-${idx}`}>
+                              <tr
+                                ref={(el) => { rowRefs.current[item.id] = el; }}
+                                className={`transition-colors ${
+                                  isHighlighted
+                                    ? 'bg-blue-100/70 dark:bg-blue-950/60'
+                                    : isCritical
+                                      ? 'bg-rose-50/45 dark:bg-rose-950/15 hover:bg-rose-50/80 dark:hover:bg-rose-950/25'
+                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                }`}
+                              >
+                                <td className="py-2 px-2 text-center">
+                                  <input
+                                    type="text"
+                                    value={item.id}
+                                    aria-label={`Activity ID for row ${idx + 1}`}
+                                    onChange={(e) => handleFieldChange(idx, 'id', e.target.value)}
+                                    className={`w-12 text-center font-mono font-bold text-xs rounded-md py-1 border outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                                      isCritical
+                                        ? 'bg-rose-600 text-white border-rose-600'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
+                                    }`}
+                                  />
+                                </td>
+                                <td className="py-2 px-2.5">
+                                  <div className="flex items-center gap-1.5">
+                                    {predsList.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => togglePredRow(item.id)}
+                                        aria-expanded={isExpanded}
+                                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${predsList.length} predecessor links for ${item.id}`}
+                                        className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                      >
+                                        {isExpanded ? (
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <ChevronRight className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    ) : (
+                                      <span className="w-4 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <input
+                                      type="text"
+                                      value={item.name}
+                                      aria-label={`Description for activity ${item.id}`}
+                                      onChange={(e) => handleFieldChange(idx, 'name', e.target.value)}
+                                      className="flex-1 min-w-0 bg-transparent border border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 rounded-md px-2 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none"
+                                    />
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 text-right">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={item.duration}
+                                    aria-label={`Duration in days for ${item.id}`}
+                                    onChange={(e) => handleFieldChange(idx, 'duration', e.target.value)}
+                                    className="w-16 text-right font-mono tabular-nums font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <input
+                                    type="text"
+                                    placeholder="None"
+                                    value={item.predecessors}
+                                    aria-label={`Predecessors for ${item.id}`}
+                                    onChange={(e) => handleFieldChange(idx, 'predecessors', e.target.value)}
+                                    className="w-24 text-center font-mono text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <select
+                                    value={item.depType || 'FS'}
+                                    aria-label={`Dependency relation type for ${item.id}`}
+                                    onChange={(e) => handleFieldChange(idx, 'depType', e.target.value)}
+                                    className="w-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                  >
+                                    <option value="FS">FS</option>
+                                    <option value="SS">SS</option>
+                                    <option value="FF">FF</option>
+                                    <option value="SF">SF</option>
+                                  </select>
+                                </td>
+                                <td className="py-2 px-2 text-right">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={item.lag !== undefined ? item.lag : 0}
+                                    aria-label={`Lag days for ${item.id}`}
+                                    onChange={(e) => handleFieldChange(idx, 'lag', e.target.value)}
+                                    className="w-14 text-right font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <input
+                                    type="date"
+                                    value={toInputDate(item.start)}
+                                    aria-label={`Start date for ${item.id}`}
+                                    onChange={(e) => {
+                                      if (e.target.value) handleFieldChange(idx, 'start', fromInputDate(e.target.value));
+                                    }}
+                                    className="w-[122px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 font-mono tabular-nums text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <input
+                                    type="date"
+                                    value={toInputDate(item.finish)}
+                                    aria-label={`Finish date for ${item.id}`}
+                                    onChange={(e) => {
+                                      if (e.target.value) handleFieldChange(idx, 'finish', fromInputDate(e.target.value));
+                                    }}
+                                    className="w-[122px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 font-mono tabular-nums text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                  D{item.est ?? 0}–D{item.eft ?? 0}
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                  D{item.lst ?? 0}–D{item.lft ?? 0}
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                                  <span
+                                    className={
+                                      isCritical
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : isNearCritical
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : 'text-slate-500 dark:text-slate-400'
+                                    }
+                                  >
+                                    {item.float ?? 0}d
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2.5 text-left text-[11px] font-medium whitespace-nowrap">
+                                  {isCritical ? (
+                                    <span className="text-rose-700 dark:text-rose-400 font-semibold">Critical</span>
+                                  ) : isNearCritical ? (
+                                    <span className="text-amber-700 dark:text-amber-400">Near-critical</span>
+                                  ) : (item.duration || 0) === 0 ? (
+                                    <span className="text-indigo-700 dark:text-indigo-400">Milestone</span>
+                                  ) : (
+                                    <span className="text-slate-500 dark:text-slate-400">Standard</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteActivity(idx)}
+                                    aria-label={`Delete activity ${item.id}`}
+                                    className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+
+                              {/* Collapsible individual predecessor link rows (canonical parser & anchor matching Gantt 1:1) */}
+                              {isExpanded && getPredecessorLinks(item).map(linkDetail => {
+                                const pid = linkDetail.id;
+                                const pa = activities.find(x => x.id === pid);
+                                if (!pa) return null;
+
+                                let relEst = 0;
+                                if (linkDetail.depType === 'FS') relEst = (pa.eft || 0) + linkDetail.lag;
+                                else if (linkDetail.depType === 'SS') relEst = (pa.est || 0) + linkDetail.lag;
+                                else if (linkDetail.depType === 'FF') relEst = (pa.eft || 0) + linkDetail.lag - (item.duration || 0);
+                                else if (linkDetail.depType === 'SF') relEst = (pa.est || 0) + linkDetail.lag - (item.duration || 0);
+
+                                const s = addCalendarDays(anchorDate, Math.max(0, relEst));
+                                const f = addCalendarDays(anchorDate, Math.max(0, relEst) + (item.duration || 0));
+                                const isDrivingLink = Boolean(
+                                  item.critical && pa.critical && Math.abs((item.est || 0) - relEst) <= 0.5
+                                );
+
+                                return (
+                                  <tr
+                                    key={`pred-${item.id}-${pid}`}
+                                    className="bg-slate-50/80 dark:bg-slate-800/40 text-[11px]"
+                                  >
+                                    <td className="py-1.5 px-2 text-center text-slate-400 font-mono">↳</td>
+                                    <td className="py-1.5 px-3 text-slate-600 dark:text-slate-300" colSpan={2}>
+                                      Link from <strong className="font-mono text-slate-900 dark:text-white">{pa.id}</strong>{' '}
+                                      {pa.name} ({pa.duration}d)
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center text-slate-400">—</td>
+                                    <td className="py-1.5 px-2 text-center">
+                                      <select
+                                        value={linkDetail.depType || 'FS'}
+                                        aria-label={`Relation from ${pid} to ${item.id}`}
+                                        onChange={(e) => handlePredDetailChange(idx, pid, 'depType', e.target.value)}
+                                        className="w-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1 py-0.5 font-mono text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                      >
+                                        <option value="FS">FS</option>
+                                        <option value="SS">SS</option>
+                                        <option value="FF">FF</option>
+                                        <option value="SF">SF</option>
+                                      </select>
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={linkDetail.lag}
+                                        aria-label={`Lag from ${pid} to ${item.id}`}
+                                        onChange={(e) => handlePredDetailChange(idx, pid, 'lag', e.target.value)}
+                                        className="w-14 text-right font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1 py-0.5 text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                      />
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                      {formatScheduleDate(s)}
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                      {formatScheduleDate(f)}
+                                    </td>
+                                    <td colSpan={2} className="py-1.5 px-2 text-center text-slate-400">—</td>
+                                    <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-500">
+                                      {pa.float ?? 0}d
+                                    </td>
+                                    <td className="py-1.5 px-2.5 text-left">
+                                      <span className={isDrivingLink ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-slate-500'}>
+                                        {isDrivingLink ? 'Driving link' : 'Non-driving'}
+                                      </span>
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemovePredecessor(idx, pid)}
+                                        aria-label={`Remove predecessor link from ${pid} to ${item.id}`}
+                                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Relation types: <strong>FS</strong> Finish-to-Start, <strong>SS</strong> Start-to-Start, <strong>FF</strong> Finish-to-Finish, <strong>SF</strong> Start-to-Finish. Changes recalculate early/late dates, float, and the critical path automatically.
+              </p>
             </div>
-            <button 
-              onClick={() => setImportStatus(null)}
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </motion.div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Column Mapping Modal */}
@@ -817,345 +1446,54 @@ export default function WorkProgramView({ project, currentUser, onUpdateActiviti
         )}
       </AnimatePresence>
 
-      {/* Delete Schedule Confirmation Modal */}
+      {/* Accessible Delete Confirmation Modal */}
       <AnimatePresence>
         {showDeleteConfirm && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-schedule-title"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+            onClick={() => setShowDeleteConfirm(false)}
+          >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4"
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.14 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-w-md w-full p-5 space-y-4"
             >
-              <div className="flex items-start gap-3">
-                <div className="p-2.5 bg-rose-100 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 rounded-xl shrink-0">
-                  <Trash2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Delete Uploaded CPM Schedule?
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    This will remove <strong>{activeUploadedFile?.fileName || 'the current schedule file'}</strong> and clear all <strong>{activities.length} activities</strong> from the CPM calculation, table, and interactive charts.
-                  </p>
-                </div>
+              <div className="space-y-1.5">
+                <h3 id="clear-schedule-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                  Clear CPM Schedule?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  This removes <strong>{activities.length} activities</strong>
+                  {activeUploadedFile ? <> from <strong>{activeUploadedFile.fileName}</strong></> : null}{' '}
+                  and clears the Gantt chart and network diagram. You can import a new file or load the sample schedule at any time.
+                </p>
               </div>
-
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 rounded-xl text-[11px] text-amber-800 dark:text-amber-300">
-                You can reload the sample schedule or upload a new MS Project (.mpp, .xml) or CSV file at any time.
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-700">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <button
+                  type="button"
                   onClick={() => setShowDeleteConfirm(false)}
-                  className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl transition"
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
-                  onClick={handleDeleteUploadedSchedule}
-                  className="px-4 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition shadow-xs flex items-center gap-1.5"
+                  type="button"
+                  onClick={handleDeleteSchedule}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Yes, Delete Schedule
+                  Clear Schedule
                 </button>
               </div>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
-
-      {/* CPM Analytics and Interactive Charts with Ref and Highlight */}
-      <div ref={chartSectionRef} id="cpm-interactive-chart" className="scroll-mt-4">
-        <CPMChart 
-          project={project} 
-          activities={activities} 
-          activeFileName={activeUploadedFile?.fileName}
-          isHighlighted={isChartHighlighted}
-        />
-      </div>
-
-      <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-700/60 rounded-2xl overflow-hidden shadow-sm">
-        <div className="p-4 border-b border-slate-150 dark:border-slate-700/60 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-blue-500" />
-            <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
-              Work Program Activity Table & CPM Logic
-            </h3>
-            <span className="text-xs bg-slate-100 dark:bg-slate-700 px-2 py-0.5 rounded-full text-slate-600 dark:text-slate-300 font-semibold">
-              {activities.length} Activities
-            </span>
-          </div>
-          <span className="text-[11px] text-slate-400">
-            Dependencies support FS (Finish-to-Start), SS (Start-to-Start), FF (Finish-to-Finish), SF (Start-to-Finish) &amp; Lag
-          </span>
-        </div>
-
-        <div className="overflow-x-auto max-h-[600px] overflow-y-auto scroll-smooth">
-          <table className="w-full text-left border-collapse text-xs text-slate-700 dark:text-slate-200">
-            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 shadow-2xs">
-              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-700/60 text-slate-400 dark:text-slate-500 font-bold">
-                <th className="p-3 w-16 text-center">ID</th>
-                <th className="p-3">Activity Description</th>
-                <th className="p-3 w-28 text-center">Duration (days)</th>
-                <th className="p-3 w-32 text-center">Predecessors</th>
-                <th className="p-3 w-40 text-center">Sequence Type</th>
-                <th className="p-3 w-24 text-center">Lag (days)</th>
-                <th className="p-3 w-28 text-center">Early Start</th>
-                <th className="p-3 w-28 text-center">Early Finish</th>
-                <th className="p-3 w-20 text-center">Float (days)</th>
-                <th className="p-3 w-32 text-center">CPM Status</th>
-                <th className="p-3 w-12 text-center">Del</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-150 dark:divide-slate-700/40">
-              {activities.map((item, idx) => {
-                const predsList = item.predecessors ? item.predecessors.split(',').map(s => s.trim()).filter(s => s) : [];
-                return (
-                  <React.Fragment key={idx}>
-                    <tr 
-                      className={`transition-colors duration-150 ${
-                        item.critical 
-                          ? 'bg-rose-500/5 hover:bg-rose-500/10' 
-                          : (item.float !== undefined && item?.float > 0 && item?.float < 15 
-                              ? 'bg-amber-500/5 hover:bg-amber-500/10' 
-                              : 'hover:bg-slate-50/50 dark:hover:bg-slate-900/10')
-                      }`}
-                    >
-                      <td className="p-3 text-center">
-                        <input
-                          type="text"
-                          value={item.id}
-                          onChange={(e) => handleFieldChange(idx, 'id', e.target.value)}
-                          className="w-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center font-bold font-mono text-xs rounded-lg py-0.5 outline-none focus:border-blue-500"
-                        />
-                      </td>
-                      <td className="p-3">
-                        <input
-                          type="text"
-                          value={item.name}
-                          onChange={(e) => handleFieldChange(idx, 'name', e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs px-2 py-0.5 rounded-lg font-medium outline-none focus:border-blue-500"
-                        />
-                      </td>
-                      <td className="p-3 text-center">
-                        <input
-                          type="number"
-                          value={item.duration}
-                          onChange={(e) => handleFieldChange(idx, 'duration', e.target.value)}
-                          className="w-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center font-bold px-1.5 py-0.5 rounded-lg outline-none focus:border-blue-500"
-                        />
-                      </td>
-                      <td className="p-3 text-center">
-                        <input
-                          type="text"
-                          placeholder="e.g. A,B"
-                          value={item.predecessors}
-                          onChange={(e) => handleFieldChange(idx, 'predecessors', e.target.value)}
-                          className="w-24 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center font-bold font-mono text-xs py-0.5 rounded-lg outline-none focus:border-blue-500"
-                        />
-                      </td>
-                      <td className="p-3">
-                        <select
-                          value={item.depType || 'FS'}
-                          onChange={(e) => handleFieldChange(idx, 'depType', e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs px-1.5 py-1 rounded-lg font-medium shadow-xs outline-none focus:border-blue-500"
-                        >
-                          <option value="FS">Finish-to-Start (FS)</option>
-                          <option value="SS">Start-to-Start (SS)</option>
-                          <option value="FF">Finish-to-Finish (FF)</option>
-                          <option value="SF">Start-to-Finish (SF)</option>
-                        </select>
-                      </td>
-                      <td className="p-3 text-center">
-                        <input
-                          type="number"
-                          value={item.lag !== undefined ? item.lag : 0}
-                          onChange={(e) => handleFieldChange(idx, 'lag', e.target.value)}
-                          className="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center font-bold font-mono text-xs px-1 py-0.5 rounded-lg outline-none focus:border-blue-500"
-                          min="0"
-                        />
-                      </td>
-                      <td className="p-3 text-center font-mono text-[10px]">
-                        <div className="flex flex-col items-center gap-1">
-                          <span className="text-slate-800 dark:text-zinc-200 font-bold">{item.start || '-'}</span>
-                          <input
-                            type="date"
-                            value={toInputDate(item.start)}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val) {
-                                handleFieldChange(idx, 'start', fromInputDate(val));
-                              }
-                            }}
-                            className="bg-slate-100 dark:bg-slate-900 text-slate-800 dark:text-zinc-200 border border-slate-200 dark:border-slate-700 rounded-lg px-1 py-0.5 text-[10px] hover:border-blue-500 font-mono outline-none cursor-pointer w-24 text-center"
-                            title="Pick early start date using calendar picker"
-                          />
-                        </div>
-                      </td>
-                      <td className="p-3 text-center font-mono text-[10px]">
-                        <div className="flex flex-col items-center gap-1">
-                          <span className="text-slate-800 dark:text-zinc-200 font-bold">{item.finish || '-'}</span>
-                          <input
-                            type="date"
-                            value={toInputDate(item.finish)}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val) {
-                                handleFieldChange(idx, 'finish', fromInputDate(val));
-                              }
-                            }}
-                            className="bg-slate-100 dark:bg-slate-900 text-slate-800 dark:text-zinc-200 border border-slate-200 dark:border-slate-700 rounded-lg px-1 py-0.5 text-[10px] hover:border-blue-500 font-mono outline-none cursor-pointer w-24 text-center"
-                            title="Pick early finish date using calendar picker"
-                          />
-                        </div>
-                      </td>
-                      <td className="p-3 text-center font-mono font-black">
-                        <span className={item.critical ? 'text-rose-500' : (item.float !== undefined && item.float < 15 ? 'text-amber-500' : 'text-slate-400')}>
-                          {item.float} d
-                        </span>
-                      </td>
-                      <td className="p-3 text-center">
-                        {item.critical ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 px-2 py-0.5 rounded-lg animate-pulse">
-                            <Activity className="w-3 h-3" />
-                            CRITICAL PATH
-                          </span>
-                        ) : (
-                          <span className={`inline-block text-[9px] font-bold px-2 py-0.5 rounded-lg ${
-                            item.float !== undefined && item.float < 15 
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/20 dark:text-amber-400' 
-                              : 'bg-slate-100 text-slate-500 dark:bg-slate-750 dark:text-slate-400'
-                          }`}>
-                            {item.float !== undefined && item.float < 15 ? 'Near-Critical' : 'Subcritical'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-3 text-center">
-                        <button
-                          onClick={() => handleDeleteActivity(idx)}
-                          className="p-1 hover:bg-rose-50 dark:hover:bg-rose-950/20 text-slate-400 hover:text-rose-550 rounded-lg transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-
-                    {/* Expandable detailed links for predecessor settings */}
-                    {predsList.length > 0 && predsList.map(pid => {
-                      const pa = activities.find(x => x.id === pid);
-                      if (!pa) return null;
-
-                      const linkDetail = item.predDetails?.[pid] || {
-                        lag: pid === predsList[0] ? (item.lag || 0) : 0,
-                        depType: pid === predsList[0] ? (item.depType || 'FS') : 'FS'
-                      };
-
-                      // Calculate timing specifically for this single predecessor relationship/interlink Path
-                      let calculatedStart = '-';
-                      let calculatedFinish = '-';
-                      const refDate = new Date(project.startDate || new Date());
-                      let relEst = 0;
-                      if (linkDetail.depType === 'FS') {
-                        relEst = (pa.eft || 0) + linkDetail.lag;
-                      } else if (linkDetail.depType === 'SS') {
-                        relEst = (pa.est || 0) + linkDetail.lag;
-                      } else if (linkDetail.depType === 'FF') {
-                        relEst = (pa.eft || 0) + linkDetail.lag - (item.duration || 0);
-                      } else if (linkDetail.depType === 'SF') {
-                        relEst = (pa.est || 0) + linkDetail.lag - (item.duration || 0);
-                      }
-                      
-                      const s = new Date(refDate);
-                      s.setDate(s.getDate() + relEst);
-                      calculatedStart = s.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-                      
-                      const relEft = relEst + (item.duration || 0);
-                      const f = new Date(refDate);
-                      f.setDate(f.getDate() + relEft);
-                      calculatedFinish = f.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
-                      const isLinkOnCriticalPath = item.critical && pa.critical && (item.est === relEst);
-
-                      return (
-                        <tr 
-                          key={`${idx}-pred-${pid}`}
-                          className="bg-slate-50/50 dark:bg-slate-900/40 border-b border-slate-100 dark:border-slate-750 text-[11px] no-print"
-                        >
-                          <td className="p-2 text-center text-slate-400 font-bold select-none">↳</td>
-                          <td className="p-2 text-slate-500 dark:text-slate-450 font-medium italic">
-                            Predecessor Link: <strong className="font-bold text-slate-700 dark:text-zinc-300">({pa.id}) {pa.name}</strong>
-                          </td>
-                          <td className="p-2 text-center text-slate-400 font-mono text-[10px]">
-                            {pa.duration} days (dur)
-                          </td>
-                          <td className="p-2 text-center text-slate-400 font-bold select-none">-</td>
-                          <td className="p-2">
-                            <select
-                              value={linkDetail.depType || 'FS'}
-                              onChange={(e) => handlePredDetailChange(idx, pid, 'depType', e.target.value as any)}
-                              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] px-1.5 py-0.5 rounded-md font-medium outline-none focus:border-blue-500 shadow-xs"
-                            >
-                              <option value="FS">Finish-to-Start (FS)</option>
-                              <option value="SS">Start-to-Start (SS)</option>
-                              <option value="FF">Finish-to-Finish (FF)</option>
-                              <option value="SF">Start-to-Finish (SF)</option>
-                            </select>
-                          </td>
-                          <td className="p-2 text-center">
-                            <input
-                              type="number"
-                              value={linkDetail.lag}
-                              onChange={(e) => handlePredDetailChange(idx, pid, 'lag', e.target.value)}
-                              className="w-14 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center font-bold px-1 py-0.5 rounded-md text-[10px] outline-none focus:border-blue-500"
-                              min="0"
-                            />
-                          </td>
-                          <td className="p-2 text-center font-mono text-[10px] text-slate-500 dark:text-zinc-400">
-                            {calculatedStart}
-                          </td>
-                          <td className="p-2 text-center font-mono text-[10px] text-slate-500 dark:text-zinc-400">
-                            {calculatedFinish}
-                          </td>
-                          <td className="p-2 text-center font-mono font-bold text-slate-450 dark:text-zinc-500">
-                            {pa.float} d
-                          </td>
-                          <td className="p-2 text-center">
-                            {isLinkOnCriticalPath ? (
-                              <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase bg-rose-500/10 text-rose-600 dark:text-rose-450 px-1 py-0.2 rounded-md">
-                                Critical link
-                              </span>
-                            ) : (
-                              <span className={`inline-block text-[8px] font-bold px-1 py-0.2 rounded-md ${
-                                pa.float !== undefined && pa.float < 15 
-                                  ? 'bg-amber-100/70 text-amber-800 dark:bg-amber-950/20 dark:text-amber-450' 
-                                  : 'bg-slate-100/70 text-slate-550 dark:bg-slate-750 dark:text-slate-450'
-                              }`}>
-                                {pa.float !== undefined && pa.float < 15 ? 'Near-critical' : 'Subcritical'}
-                              </span>
-                            )}
-                          </td>
-                          <td className="p-2 text-center">
-                            <button
-                              onClick={() => handleRemovePredecessor(idx, pid)}
-                              className="p-1 hover:bg-rose-50 dark:hover:bg-rose-950/20 text-slate-400 hover:text-rose-550 rounded-lg transition"
-                              title={`Remove link to predecessor ${pid}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-slate-400 hover:text-red-500 pointer-events-auto" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </React.Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 }
-
-
