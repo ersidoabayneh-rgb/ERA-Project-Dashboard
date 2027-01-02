@@ -291,6 +291,7 @@ export default function RowStatusView({
     const newRowStatus: RowStatusItem = {
       id: `row_status_${Date.now()}`,
       roadType,
+      sectionType: 'rural',
       from: lastFrom,
       to: lastTo,
       length: '1.00 Km',
@@ -351,10 +352,12 @@ export default function RowStatusView({
     [rowStatusItems, metrics, project.lengthKm, project.hasSpurRoad, project.spurRoadLengthKm]
   );
 
-  // 4-Month Priority Evaluation per Section
+  // Rural (4-month) / Town (6-month) Priority Evaluation per Section
   const evaluateRowSectionPriority = (item: RowStatusItem) => {
     const normalizedStatus = sharedNormalizeRowSectionStatus(item.status);
     const isHandedOver = normalizedStatus === 'Fully Handover';
+    const sectionType: 'rural' | 'town' = item.sectionType === 'town' ? 'town' : 'rural';
+    const limitMonths = sectionType === 'town' ? 6 : 4;
 
     const reqDate = parseLocalDate(item.contractorRequestDate);
     const handedDate = parseLocalDate(item.handedOverDate);
@@ -366,6 +369,8 @@ export default function RowStatusView({
       return {
         normalizedStatus,
         isHandedOver,
+        sectionType,
+        limitMonths,
         hasRequestDate: false,
         hasHandedOverDate: Boolean(handedDate),
         handedOverBeforeRequest: false,
@@ -377,7 +382,7 @@ export default function RowStatusView({
       };
     }
 
-    const targetMonth = reqDate.getMonth() + 4;
+    const targetMonth = reqDate.getMonth() + limitMonths;
     const deadlineDate = new Date(reqDate.getFullYear(), targetMonth, 1);
     const daysInTargetMonth = new Date(
       deadlineDate.getFullYear(),
@@ -410,7 +415,7 @@ export default function RowStatusView({
     let alertLevel: 'handed_over' | 'overdue' | 'due_soon' | 'active' | 'no_date' = 'active';
     if (isHandedOver) {
       alertLevel = 'handed_over';
-    } else if (daysRemaining <= 0) {
+    } else if (daysRemaining < 0) {
       alertLevel = 'overdue';
     } else if (daysRemaining <= 30) {
       alertLevel = 'due_soon';
@@ -419,6 +424,8 @@ export default function RowStatusView({
     return {
       normalizedStatus,
       isHandedOver,
+      sectionType,
+      limitMonths,
       hasRequestDate: true,
       hasHandedOverDate: Boolean(handedDate),
       handedOverBeforeRequest,
@@ -446,10 +453,18 @@ export default function RowStatusView({
   const overdueSections = rowSectionEvaluations.filter(
     (e) => e.evalInfo.alertLevel === 'overdue'
   );
+  const overdueRuralCount = overdueSections.filter(
+    (e) => e.evalInfo.sectionType === 'rural'
+  ).length;
+  const overdueTownCount = overdueSections.filter(
+    (e) => e.evalInfo.sectionType === 'town'
+  ).length;
   const dueSoonSections = rowSectionEvaluations.filter(
     (e) => e.evalInfo.alertLevel === 'due_soon'
   );
   const attentionCount = overdueSections.length + dueSoonSections.length;
+  const isClearanceBelowThreshold =
+    rowEval.requestedKm > 0 && rowEval.clearanceRatePct < 75;
 
   const displayedSectionRows = useMemo(() => {
     const byRoad =
@@ -464,7 +479,7 @@ export default function RowStatusView({
   }, [rowSectionEvaluations, effectiveRoadFilter, attentionOnly]);
 
   const showRoadColumn = hasSpurRoad;
-  const sectionColCount = showRoadColumn ? 11 : 10;
+  const sectionColCount = showRoadColumn ? 12 : 11;
   const groupedDisplayedRows = useMemo(() => {
     const mainRows = displayedSectionRows.filter((r) => r.roadType === 'main');
     const spurRows = displayedSectionRows.filter((r) => r.roadType === 'spur');
@@ -575,7 +590,7 @@ export default function RowStatusView({
             Right-of-Way &amp; Utilities
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Track section handover status, 4-month priority deadlines, PAP compensation, and utility relocation.
+            Track section handover status, priority deadlines (4 mo Rural / 6 mo Town), PAP compensation, and utility relocation.
           </p>
         </div>
 
@@ -607,28 +622,48 @@ export default function RowStatusView({
 
       {/* Single Unboxed 4-Metric Executive Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            ROW Cleared / Requested
+        <div
+          className={`p-4 ${
+            isClearanceBelowThreshold ? 'bg-rose-50/50 dark:bg-rose-950/20' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>ROW Cleared / Requested</span>
+            {isClearanceBelowThreshold && (
+              <span
+                className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 normal-case tracking-normal font-bold"
+                title="ROW cleared divided by requested is below 75%"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                &lt; 75%
+              </span>
+            )}
           </div>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span className="text-lg font-bold text-slate-900 dark:text-zinc-100">
               {rowEval.clearedKm.toFixed(2)} / {rowEval.requestedKm.toFixed(2)} Km
             </span>
             <span
-              className={`text-xs font-bold ${
-                rowEval.clearanceRatePct >= 80
+              className={`inline-flex items-center gap-1 text-xs font-bold ${
+                rowEval.clearanceRatePct >= 75
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : rowEval.clearanceRatePct >= 50
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-rose-600 dark:text-rose-400'
+                  : 'text-rose-600 dark:text-rose-400'
               }`}
             >
+              {isClearanceBelowThreshold && (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              )}
               {rowEval.clearanceRatePct.toFixed(1)}%
             </span>
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            {rowEval.pendingKm.toFixed(2)} Km pending
+            {isClearanceBelowThreshold ? (
+              <span className="font-semibold text-rose-600 dark:text-rose-400">
+                Warning: Below 75% target
+              </span>
+            ) : (
+              `${rowEval.pendingKm.toFixed(2)} Km pending`
+            )}
             {rowEval.isLinkedToSections
               ? ` · ${rowEval.handedOverCount}/${rowEval.requestedCount} sections`
               : ''}
@@ -640,13 +675,23 @@ export default function RowStatusView({
           </div>
         </div>
 
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            4-Month Priority Window
+        <div
+          className={`p-4 ${
+            overdueSections.length > 0 ? 'bg-rose-50/50 dark:bg-rose-950/20' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>Priority Window (4m / 6m)</span>
+            {overdueSections.length > 0 && (
+              <AlertTriangle
+                className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0"
+                aria-label="Overdue ROW request warning"
+              />
+            )}
           </div>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span
-              className={`text-lg font-bold ${
+              className={`inline-flex items-center gap-1.5 text-lg font-bold ${
                 overdueSections.length > 0
                   ? 'text-rose-600 dark:text-rose-400'
                   : dueSoonSections.length > 0
@@ -654,6 +699,9 @@ export default function RowStatusView({
                     : 'text-emerald-600 dark:text-emerald-400'
               }`}
             >
+              {overdueSections.length > 0 && (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
               {overdueSections.length > 0
                 ? `${overdueSections.length} Overdue`
                 : dueSoonSections.length > 0
@@ -662,11 +710,21 @@ export default function RowStatusView({
             </span>
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            {overdueSections.length > 0 && dueSoonSections.length > 0
-              ? `${dueSoonSections.length} also due within 30 days`
-              : overdueSections.length > 0
-                ? 'Past 4-month handover deadline'
-                : 'No overdue sections'}
+            {overdueSections.length > 0 ? (
+              <span className="font-medium text-rose-600 dark:text-rose-400">
+                {[
+                  overdueRuralCount > 0 ? `${overdueRuralCount} Rural (>4m)` : '',
+                  overdueTownCount > 0 ? `${overdueTownCount} Town (>6m)` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                {dueSoonSections.length > 0 ? ` · ${dueSoonSections.length} due soon` : ''}
+              </span>
+            ) : dueSoonSections.length > 0 ? (
+              `${dueSoonSections.length} due within 30 days`
+            ) : (
+              'Rural 4m · Town 6m — No overdue'
+            )}
           </div>
         </div>
 
@@ -704,6 +762,81 @@ export default function RowStatusView({
           </div>
         </div>
       </div>
+
+      {/* ROW Clearance (<75%) & Overdue Request (Rural >4m / Town >6m) Warnings */}
+      {(isClearanceBelowThreshold || overdueSections.length > 0) && (
+        <div
+          role="alert"
+          className="px-4 py-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-800 rounded-xl text-rose-900 dark:text-rose-100 text-xs space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span>ROW Warning Notice</span>
+            </div>
+            {overdueSections.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('sections');
+                  setAttentionOnly(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-rose-600 hover:bg-rose-700 text-white transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                View Overdue ({overdueSections.length})
+              </button>
+            )}
+          </div>
+          <ul className="space-y-1 pl-6 list-disc">
+            {isClearanceBelowThreshold && (
+              <li>
+                <span className="font-semibold">Low ROW Clearance:</span> Cleared / Requested is{' '}
+                <strong className="tabular-nums">{rowEval.clearanceRatePct.toFixed(1)}%</strong>{' '}
+                <span className="tabular-nums">
+                  ({rowEval.clearedKm.toFixed(2)} / {rowEval.requestedKm.toFixed(2)} Km)
+                </span>
+                , which is below the <strong>75%</strong> minimum threshold.
+              </li>
+            )}
+            {overdueRuralCount > 0 && (
+              <li>
+                <span className="font-semibold">Overdue Rural Request (&gt; 4 months):</span>{' '}
+                {overdueRuralCount} rural section{overdueRuralCount === 1 ? '' : 's'} ha
+                {overdueRuralCount === 1 ? 's' : 've'} been pending for more than 4 months (
+                <span className="font-medium">
+                  {overdueSections
+                    .filter((e) => e.evalInfo.sectionType === 'rural')
+                    .slice(0, 4)
+                    .map(({ item, roadType }) =>
+                      `${hasSpurRoad && spurSectionsCount > 0 ? `[${roadType === 'spur' ? 'Spur' : 'Main'}] ` : ''}${item.from}–${item.to}`
+                    )
+                    .join(', ')}
+                  {overdueRuralCount > 4 ? ` +${overdueRuralCount - 4} more` : ''}
+                </span>
+                ).
+              </li>
+            )}
+            {overdueTownCount > 0 && (
+              <li>
+                <span className="font-semibold">Overdue Town Request (&gt; 6 months):</span>{' '}
+                {overdueTownCount} town section{overdueTownCount === 1 ? '' : 's'} ha
+                {overdueTownCount === 1 ? 's' : 've'} been pending for more than 6 months (
+                <span className="font-medium">
+                  {overdueSections
+                    .filter((e) => e.evalInfo.sectionType === 'town')
+                    .slice(0, 4)
+                    .map(({ item, roadType }) =>
+                      `${hasSpurRoad && spurSectionsCount > 0 ? `[${roadType === 'spur' ? 'Spur' : 'Main'}] ` : ''}${item.from}–${item.to}`
+                    )
+                    .join(', ')}
+                  {overdueTownCount > 4 ? ` +${overdueTownCount - 4} more` : ''}
+                </span>
+                ).
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
 
       {/* Validation Warnings (shown only when entries violate limits) */}
       {rowValidationWarnings.length > 0 && (
@@ -852,7 +985,12 @@ export default function RowStatusView({
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {overdueSections.length > 0 &&
-                    `${overdueSections.length} section${overdueSections.length === 1 ? '' : 's'} past the 4-month priority deadline`}
+                    `${overdueSections.length} section${overdueSections.length === 1 ? '' : 's'} overdue (${[
+                      overdueRuralCount > 0 ? `${overdueRuralCount} Rural >4m` : '',
+                      overdueTownCount > 0 ? `${overdueTownCount} Town >6m` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(', ')})`}
                   {overdueSections.length > 0 && dueSoonSections.length > 0 && ' · '}
                   {dueSoonSections.length > 0 &&
                     `${dueSoonSections.length} due within 30 days`}
@@ -860,8 +998,8 @@ export default function RowStatusView({
                   <span className="font-semibold">
                     {[...overdueSections, ...dueSoonSections]
                       .slice(0, 3)
-                      .map(({ item, roadType }) =>
-                        `${hasSpurRoad && spurSectionsCount > 0 ? `[${roadType === 'spur' ? 'Spur' : 'Main'}] ` : ''}${item.from}–${item.to}`
+                      .map(({ item, roadType, evalInfo }) =>
+                        `${hasSpurRoad && spurSectionsCount > 0 ? `[${roadType === 'spur' ? 'Spur' : 'Main'}] ` : ''}${item.from}–${item.to} [${evalInfo.sectionType === 'town' ? 'Town 6m' : 'Rural 4m'}]`
                       )
                       .join(', ')}
                     {attentionCount > 3 ? ` (+${attentionCount - 3} more)` : ''}
@@ -880,9 +1018,10 @@ export default function RowStatusView({
                   <th className="py-2.5 px-3 w-32">From</th>
                   <th className="py-2.5 px-3 w-32">To</th>
                   <th className="py-2.5 px-3 w-24 text-center">Length</th>
+                  <th className="py-2.5 px-2 w-28">Area</th>
                   <th className="py-2.5 px-3 w-36">Requested Date</th>
                   <th className="py-2.5 px-3 w-44">Handed Over Date</th>
-                  <th className="py-2.5 px-3 w-44">4-Mo Priority</th>
+                  <th className="py-2.5 px-3 w-44">Deadline (4m/6m)</th>
                   <th className="py-2.5 px-3 w-44">Status</th>
                   <th className="py-2.5 px-3 min-w-[160px]">Remark</th>
                   <th className="py-2.5 px-3 w-10 text-center">Del</th>
@@ -1043,6 +1182,29 @@ export default function RowStatusView({
                         </td>
 
                         <td className="py-2 px-2">
+                          <select
+                            value={evalInfo.sectionType}
+                            onChange={(e) =>
+                              handleRowStatusFieldChange(
+                                idx,
+                                'sectionType',
+                                e.target.value as 'rural' | 'town'
+                              )
+                            }
+                            aria-label="Section area type"
+                            title="Rural sections have a 4-month limit; Town sections have a 6-month limit"
+                            className={`w-full rounded-md border px-1.5 py-1 text-xs font-semibold outline-none cursor-pointer ${
+                              evalInfo.sectionType === 'town'
+                                ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300'
+                                : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <option value="rural">Rural (4m)</option>
+                            <option value="town">Town (6m)</option>
+                          </select>
+                        </td>
+
+                        <td className="py-2 px-2">
                           <input
                             type="date"
                             value={
@@ -1157,13 +1319,11 @@ export default function RowStatusView({
                               <div className="inline-flex items-center gap-1 font-semibold">
                                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                 <span>
-                                  {evalInfo.daysRemaining === 0
-                                    ? 'Due today'
-                                    : `${Math.abs(evalInfo.daysRemaining || 0)}d overdue`}
+                                  {Math.abs(evalInfo.daysRemaining || 0)}d overdue
                                 </span>
                               </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-                                Limit: {evalInfo.deadlineLabel}
+                                Limit: {evalInfo.deadlineLabel} ({evalInfo.limitMonths}m {evalInfo.sectionType === 'town' ? 'Town' : 'Rural'})
                               </div>
                             </div>
                           )}
@@ -1172,10 +1332,14 @@ export default function RowStatusView({
                             <div className="text-amber-700 dark:text-amber-400">
                               <div className="inline-flex items-center gap-1 font-semibold">
                                 <Clock className="w-3.5 h-3.5 shrink-0" />
-                                <span>{evalInfo.daysRemaining}d left</span>
+                                <span>
+                                  {evalInfo.daysRemaining === 0
+                                    ? 'Due today'
+                                    : `${evalInfo.daysRemaining}d left`}
+                                </span>
                               </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-                                Limit: {evalInfo.deadlineLabel}
+                                Limit: {evalInfo.deadlineLabel} ({evalInfo.limitMonths}m {evalInfo.sectionType === 'town' ? 'Town' : 'Rural'})
                               </div>
                             </div>
                           )}
@@ -1186,7 +1350,7 @@ export default function RowStatusView({
                                 {evalInfo.daysRemaining}d remaining
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono">
-                                Limit: {evalInfo.deadlineLabel}
+                                Limit: {evalInfo.deadlineLabel} ({evalInfo.limitMonths}m {evalInfo.sectionType === 'town' ? 'Town' : 'Rural'})
                               </div>
                             </div>
                           )}
@@ -1253,7 +1417,7 @@ export default function RowStatusView({
                         <td className="py-2 px-3 text-center font-mono font-semibold">
                           {rowEval.main.requestedKm.toFixed(2)} Km
                         </td>
-                        <td colSpan={6} className="py-2 px-3 text-right">
+                        <td colSpan={7} className="py-2 px-3 text-right">
                           Handed over: <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">{rowEval.main.clearedKm.toFixed(2)} Km</span> ({rowEval.main.clearanceRatePct.toFixed(1)}%)
                         </td>
                       </tr>
@@ -1264,7 +1428,7 @@ export default function RowStatusView({
                         <td className="py-2 px-3 text-center font-mono font-semibold">
                           {rowEval.spur.requestedKm.toFixed(2)} Km
                         </td>
-                        <td colSpan={6} className="py-2 px-3 text-right">
+                        <td colSpan={7} className="py-2 px-3 text-right">
                           Handed over: <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">{rowEval.spur.clearedKm.toFixed(2)} Km</span> ({rowEval.spur.clearanceRatePct.toFixed(1)}%)
                         </td>
                       </tr>
@@ -1287,7 +1451,7 @@ export default function RowStatusView({
                       ).toFixed(2)}{' '}
                       Km
                     </td>
-                    <td colSpan={6} className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400">
+                    <td colSpan={7} className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400">
                       Handed over:{' '}
                       <span className="font-mono text-emerald-600 dark:text-emerald-400">
                         {(effectiveRoadFilter === 'main'

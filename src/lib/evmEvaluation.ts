@@ -22,6 +22,16 @@ export interface TimeBaselineMetrics {
   esLabel: string;
 }
 
+export interface TimeTrendPoint {
+  month: string;
+  periodPvPct: number;
+  periodEvPct: number;
+  cumPvPct: number | null;
+  cumEvPct: number | null;
+  periodSpi: number | null;
+  isStalled: boolean;
+}
+
 export interface EarnedScheduleTimeForecast {
   activeScenario: TimeScenarioNumber;
   scenarioTitle: string;
@@ -56,15 +66,34 @@ export interface EarnedScheduleTimeForecast {
   paceAnalysis: {
     paceTrend: 'accelerating' | 'steady' | 'slowing' | 'stalled' | 'unknown';
     stalledMonthsInWindow: number;
+    executionMonthsCount: number;
     recent3AvgPctPerMonth: number | null;
+    recent3AvgEtbPerMonth: number | null;
+    prev3AvgPctPerMonth: number | null;
+    trendDeltaPct: number | null;
+    nonZeroActiveMonthsAvgPct: number | null;
+    nonZeroActiveMonthsCount: number;
+    peakMonthLabel: string | null;
+    peakMonthPct: number | null;
+    lowestMonthLabel: string | null;
+    lowestMonthPct: number | null;
     lifetimeAvgPctPerMonth: number | null;
     lifetimeAvgEtbPerMonth: number | null;
+    recent3RemMonths: number | null;
+    recent3EacMonths: number | null;
+    lifetimeRemMonths: number | null;
+    lifetimeEacMonths: number | null;
+    weightedCompositeRemMonths: number | null;
+    weightedCompositeEacMonths: number | null;
+    reportingLagMonths: number;
+    timeElapsedPct: number | null;
     requiredPctPerMonth: number | null;
     requiredEtbPerMonth: number | null;
     paceMultiple: number | null;
     optimisticEacMonths: number | null;
     conservativeEacMonths: number | null;
     cautions: string[];
+    recentSeries: TimeTrendPoint[];
   };
 }
 
@@ -444,6 +473,48 @@ export function evaluateProjectEvm(
 
   const stalledMonthsInWindow = recentSlice.filter(r => (r.periodEvPct ?? 0) <= 0.05).length;
 
+  const nonZeroExecRows = executionRows.filter(r => (r.periodEvPct ?? 0) > 0.05);
+  const nonZeroActiveMonthsCount = nonZeroExecRows.length;
+  const nonZeroActiveMonthsAvgPct =
+    nonZeroExecRows.length > 0
+      ? nonZeroExecRows.reduce((s, r) => s + (r.periodEvPct ?? 0), 0) / nonZeroExecRows.length
+      : null;
+
+  let peakMonthLabel: string | null = null;
+  let peakMonthPct: number | null = null;
+  let lowestMonthLabel: string | null = null;
+  let lowestMonthPct: number | null = null;
+  if (executionRows.length > 0) {
+    const withVal = executionRows.map(r => ({ month: r.month, val: r.periodEvPct ?? 0 }));
+    const sorted = [...withVal].sort((a, b) => a.val - b.val);
+    lowestMonthLabel = sorted[0].month;
+    lowestMonthPct = sorted[0].val;
+    peakMonthLabel = sorted[sorted.length - 1].month;
+    peakMonthPct = sorted[sorted.length - 1].val;
+  }
+
+  const trendDeltaPct =
+    recent3AvgPctPerMonth !== null &&
+    prev3AvgPctPerMonth !== null &&
+    prev3AvgPctPerMonth > 0.05
+      ? ((recent3AvgPctPerMonth - prev3AvgPctPerMonth) / prev3AvgPctPerMonth) * 100
+      : null;
+
+  const recent3AvgEtbPerMonth =
+    recent3AvgPctPerMonth !== null && recent3AvgPctPerMonth > 0
+      ? BAC * (recent3AvgPctPerMonth / 100)
+      : null;
+
+  const recentSeries: TimeTrendPoint[] = executionRows.slice(-12).map(r => ({
+    month: r.month,
+    periodPvPct: Number((r.periodPvPct ?? 0).toFixed(2)),
+    periodEvPct: Number((r.periodEvPct ?? 0).toFixed(2)),
+    cumPvPct: r.pvPct !== null ? Number(r.pvPct.toFixed(2)) : null,
+    cumEvPct: r.evPct !== null ? Number(r.evPct.toFixed(2)) : null,
+    periodSpi: r.periodSpi !== null ? Number(r.periodSpi.toFixed(3)) : null,
+    isStalled: (r.periodEvPct ?? 0) <= 0.05,
+  }));
+
   let paceTrend: 'accelerating' | 'steady' | 'slowing' | 'stalled' | 'unknown' = 'unknown';
   if (recent3Slice.length > 0) {
     if ((recent3AvgPctPerMonth ?? 0) <= 0.05) {
@@ -625,15 +696,54 @@ export function evaluateProjectEvm(
       paceAnalysis: {
         paceTrend,
         stalledMonthsInWindow,
+        executionMonthsCount: executionRows.length,
         recent3AvgPctPerMonth,
+        recent3AvgEtbPerMonth,
+        prev3AvgPctPerMonth,
+        trendDeltaPct,
+        nonZeroActiveMonthsAvgPct,
+        nonZeroActiveMonthsCount,
+        peakMonthLabel,
+        peakMonthPct,
+        lowestMonthLabel,
+        lowestMonthPct,
         lifetimeAvgPctPerMonth: atFallback > 0 && actualPct > 0 ? actualPct / atFallback : null,
         lifetimeAvgEtbPerMonth: atFallback > 0 && EV > 0 ? EV / atFallback : null,
+        recent3RemMonths:
+          remainingWork <= 1
+            ? 0
+            : recent3AvgEtbPerMonth !== null && recent3AvgEtbPerMonth > 0
+            ? remainingWork / recent3AvgEtbPerMonth
+            : null,
+        recent3EacMonths:
+          remainingWork <= 1
+            ? atFallback
+            : recent3AvgEtbPerMonth !== null && recent3AvgEtbPerMonth > 0
+            ? atFallback + remainingWork / recent3AvgEtbPerMonth
+            : null,
+        lifetimeRemMonths:
+          remainingWork <= 1
+            ? 0
+            : atFallback > 0 && EV > 0
+            ? remainingWork / (EV / atFallback)
+            : null,
+        lifetimeEacMonths:
+          remainingWork <= 1
+            ? atFallback
+            : atFallback > 0 && EV > 0
+            ? atFallback + remainingWork / (EV / atFallback)
+            : null,
+        weightedCompositeRemMonths: null,
+        weightedCompositeEacMonths: null,
+        reportingLagMonths: 0,
+        timeElapsedPct: pdMonths > 0 ? (atFallback / pdMonths) * 100 : null,
         requiredPctPerMonth: null,
         requiredEtbPerMonth: null,
         paceMultiple: null,
         optimisticEacMonths: rateEacMonths,
         conservativeEacMonths: rateEacMonths,
         cautions: ['Add monthly baseline planned % entries to activate Earned Schedule analysis.'],
+        recentSeries,
       },
     };
 
@@ -740,12 +850,30 @@ export function evaluateProjectEvm(
         ? 'Past Approved EoT Completion Date, Still Delayed'
         : 'Past Original Completion Date (Pending / Unapproved EoT), Still Delayed';
       scenarioConditionLabel = hasApprovedEot ? 'AT > PD_revised' : 'AT > PD_original (No Approved EoT)';
-      recommendedFormulaLabel = 'Rem. Time = (BAC − EV) / Recent Avg EV Rate';
-      recommendedFormulaDetail = 'EACₜ = AT + (BAC − EV) / Recent Avg EV Rate';
-      recommendedEacMonths = rateEacMonths ?? revisedBaseline.trendEacMonths;
-      recommendedRemMonths = rateRemMonths ?? revisedBaseline.trendRemMonths;
-      technicalRationale =
-        'Past completion date, ES hits the 100% PV ceiling and SPIₜ decays artificially as AT rises; recent physical EV velocity is the only reliable predictor of remaining time.';
+      const lifetimeFallbackEtb = atMonths > 0 && EV > 0 ? EV / atMonths : null;
+      const lifetimeFallbackRem =
+        remainingWork <= 1
+          ? 0
+          : lifetimeFallbackEtb !== null && lifetimeFallbackEtb > 0
+          ? remainingWork / lifetimeFallbackEtb
+          : null;
+      const lifetimeFallbackEac = lifetimeFallbackRem !== null ? atMonths + lifetimeFallbackRem : null;
+      const usingRecentRate = rateRemMonths !== null;
+      recommendedFormulaLabel = usingRecentRate
+        ? 'Rem. Time = (BAC − EV) / Recent Avg EV Rate'
+        : 'Rem. Time = (BAC − EV) / Lifetime Avg EV Rate';
+      recommendedFormulaDetail = usingRecentRate
+        ? 'EACₜ = AT + (BAC − EV) / Recent Avg EV Rate'
+        : 'Recent output stalled (0%/mo) — fallback to lifetime EV velocity until remobilized';
+      recommendedEacMonths = usingRecentRate
+        ? rateEacMonths
+        : (lifetimeFallbackEac ?? revisedBaseline.trendEacMonths);
+      recommendedRemMonths = usingRecentRate
+        ? rateRemMonths
+        : (lifetimeFallbackRem ?? revisedBaseline.trendRemMonths);
+      technicalRationale = usingRecentRate
+        ? 'Past completion date, ES hits the 100% PV ceiling and SPIₜ decays artificially as AT rises; recent physical EV velocity is the only reliable predictor of remaining time.'
+        : 'Past completion date and recent output has stalled at 0%/mo; completion requires immediate remobilization. Showing lifetime average pace strictly as an indicative baseline.';
     } else if (hasApprovedEot) {
       if (revisedBaseline.svtMonths < -0.05) {
         activeScenario = 3;
@@ -826,6 +954,45 @@ export function evaluateProjectEvm(
 
     const contractPdForPace = hasApprovedEot ? revisedDurationMonths : pdMonths;
     const contractRemForPace = Math.max(0, contractPdForPace - atMonths);
+    const reportingLagMonths =
+      !isClosed && !project.kpiActiveMonth && calendarElapsedMonths > reportingAtMonths
+        ? calendarElapsedMonths - reportingAtMonths
+        : 0;
+    const timeElapsedPct = contractPdForPace > 0 ? (atMonths / contractPdForPace) * 100 : null;
+    const lifetimeAvgPctPerMonth = atMonths > 0 && actualPct > 0 ? actualPct / atMonths : null;
+    const lifetimeAvgEtbPerMonth = atMonths > 0 && EV > 0 ? EV / atMonths : null;
+
+    const recent3RemMonths =
+      remainingWork <= 1
+        ? 0
+        : recent3AvgEtbPerMonth !== null && recent3AvgEtbPerMonth > 0
+        ? remainingWork / recent3AvgEtbPerMonth
+        : null;
+    const recent3EacMonths = recent3RemMonths !== null ? atMonths + recent3RemMonths : null;
+
+    const lifetimeRemMonths =
+      remainingWork <= 1
+        ? 0
+        : lifetimeAvgEtbPerMonth !== null && lifetimeAvgEtbPerMonth > 0
+        ? remainingWork / lifetimeAvgEtbPerMonth
+        : null;
+    const lifetimeEacMonths = lifetimeRemMonths !== null ? atMonths + lifetimeRemMonths : null;
+
+    // Weighted EVM Time Efficiency: 0.8 * SPI(t) + 0.2 * CPI_capped
+    const remWorkTimeActive = Math.max(0, activeBaseline.pdMonths - activeBaseline.esMonths);
+    const weightedTimeIndex =
+      activeBaseline.spit !== null
+        ? 0.8 * activeBaseline.spit + 0.2 * effectiveCostDragFactor
+        : null;
+    const weightedCompositeRemMonths =
+      remWorkTimeActive <= 0.01
+        ? 0
+        : weightedTimeIndex !== null && weightedTimeIndex > 0.05
+        ? remWorkTimeActive / weightedTimeIndex
+        : null;
+    const weightedCompositeEacMonths =
+      weightedCompositeRemMonths !== null ? atMonths + weightedCompositeRemMonths : null;
+
     const requiredPctPerMonth =
       remPct > 0 && contractRemForPace > 0 ? remPct / contractRemForPace : null;
     const requiredEtbPerMonth =
@@ -840,8 +1007,10 @@ export function evaluateProjectEvm(
     const rangeCandidates = [
       activeBaseline.recoveryEacMonths,
       activeBaseline.trendEacMonths,
+      weightedCompositeEacMonths,
       activeBaseline.combinedEacMonths,
       rateEacMonths,
+      lifetimeEacMonths,
     ].filter((v): v is number => v !== null && Number.isFinite(v) && v >= atMonths);
 
     const optimisticEacMonths =
@@ -850,7 +1019,11 @@ export function evaluateProjectEvm(
       rangeCandidates.length > 0 ? Math.max(...rangeCandidates) : recommendedEacMonths;
 
     const cautions: string[] = [];
-    if (stalledMonthsInWindow > 0 && recentSlice.length > 0) {
+    if (recentAvgEvEtbPerMonth === null && remainingWork > 1) {
+      cautions.push(
+        'Project appears stalled (0% average output over recent months) — time completion cannot be achieved without contractor remobilization.'
+      );
+    } else if (stalledMonthsInWindow > 0 && recentSlice.length > 0) {
       cautions.push(
         `${stalledMonthsInWindow} of the last ${recentSlice.length} reporting months recorded zero progress — recent pace reflects those pauses.`
       );
@@ -858,9 +1031,14 @@ export function evaluateProjectEvm(
     if (paceTrend === 'slowing') {
       cautions.push('Monthly work output slowed down over the last 3 months compared to the prior 3 months.');
     }
-    if (!isClosed && !project.kpiActiveMonth && calendarElapsedMonths - reportingAtMonths >= 1.5) {
+    if (timeElapsedPct !== null && timeElapsedPct > actualPct + 15 && !isClosed) {
       cautions.push(
-        `Latest monthly progress entry (${atLabel}, M${reportingAtMonths.toFixed(0)}) lags today’s calendar elapsed time (${calendarElapsedMonths.toFixed(1)} mo).`
+        `Time consumed (${timeElapsedPct.toFixed(1)}%) outpaces work completed (${actualPct.toFixed(1)}%) by ${(timeElapsedPct - actualPct).toFixed(1)} pts.`
+      );
+    }
+    if (reportingLagMonths >= 1.5) {
+      cautions.push(
+        `Latest monthly progress entry (${atLabel}, M${reportingAtMonths.toFixed(0)}) lags today’s calendar elapsed time (${calendarElapsedMonths.toFixed(1)} mo) by ${reportingLagMonths.toFixed(1)} mo.`
       );
     }
     if (hasApprovedEot && !hasExplicitRevisedCurve) {
@@ -912,15 +1090,34 @@ export function evaluateProjectEvm(
       paceAnalysis: {
         paceTrend,
         stalledMonthsInWindow,
+        executionMonthsCount: executionRows.length,
         recent3AvgPctPerMonth,
-        lifetimeAvgPctPerMonth: atMonths > 0 && actualPct > 0 ? actualPct / atMonths : null,
-        lifetimeAvgEtbPerMonth: atMonths > 0 && EV > 0 ? EV / atMonths : null,
+        recent3AvgEtbPerMonth,
+        prev3AvgPctPerMonth,
+        trendDeltaPct,
+        nonZeroActiveMonthsAvgPct,
+        nonZeroActiveMonthsCount,
+        peakMonthLabel,
+        peakMonthPct,
+        lowestMonthLabel,
+        lowestMonthPct,
+        lifetimeAvgPctPerMonth,
+        lifetimeAvgEtbPerMonth,
+        recent3RemMonths,
+        recent3EacMonths,
+        lifetimeRemMonths,
+        lifetimeEacMonths,
+        weightedCompositeRemMonths,
+        weightedCompositeEacMonths,
+        reportingLagMonths,
+        timeElapsedPct,
         requiredPctPerMonth,
         requiredEtbPerMonth,
         paceMultiple,
         optimisticEacMonths,
         conservativeEacMonths,
         cautions,
+        recentSeries,
       },
     };
 

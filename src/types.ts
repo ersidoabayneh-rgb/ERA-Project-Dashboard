@@ -48,6 +48,7 @@ export interface UtilityCompensationItem {
 export interface RowStatusItem {
   id: string;
   roadType?: 'main' | 'spur';
+  sectionType?: 'rural' | 'town';
   from: string;
   to: string;
   length: string;
