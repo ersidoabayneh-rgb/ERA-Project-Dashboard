@@ -20,6 +20,7 @@ import { defaultZeroRowMetrics, defaultProjectTemplate } from '../data/defaultPr
 import { parseLocalDate, toInputDateStr, formatShortDateStr } from '../lib/dateUtils';
 import {
   getEffectiveRowEvaluation,
+  getRowSectionRoadType,
   normalizeRowSectionStatus as sharedNormalizeRowSectionStatus,
 } from '../lib/rowUtils';
 
@@ -29,9 +30,11 @@ interface RowStatusViewProps {
   onUpdateRowCompensation: (compensation: RowCompensationItem[]) => void;
   onUpdateUtilityCompensation: (utility: UtilityCompensationItem[]) => void;
   onUpdateRowStatus: (rowStatus: RowStatusItem[]) => void;
+  onToggleSpurRoad?: (hasSpurRoad: boolean) => void;
 }
 
 type SectionTab = 'all' | 'sections' | 'compensation' | 'utilities' | 'parameters';
+type RoadFilter = 'all' | 'main' | 'spur';
 
 const TYPICAL_WOREDA_COMPENSATION_LIMIT_M = 500;
 const TYPICAL_PAP_LIMIT_PER_WOREDA = 5000;
@@ -43,9 +46,16 @@ export default function RowStatusView({
   onUpdateRowCompensation,
   onUpdateUtilityCompensation,
   onUpdateRowStatus,
+  onToggleSpurRoad,
 }: RowStatusViewProps) {
   const [activeTab, setActiveTab] = useState<SectionTab>('all');
   const [attentionOnly, setAttentionOnly] = useState(false);
+  const [roadFilter, setRoadFilter] = useState<RoadFilter>('all');
+
+  const hasSpurRoad = project.hasSpurRoad !== false;
+  const effectiveRoadFilter: RoadFilter = hasSpurRoad ? roadFilter : 'main';
+  const spurTargetKm = hasSpurRoad ? (project.spurRoadLengthKm || 0) : 0;
+  const mainTargetKm = Math.max(0, Number(((project.lengthKm || 0) - spurTargetKm).toFixed(2)));
 
   const metrics =
     project.rowMetrics && project.rowMetrics.length > 0
@@ -57,6 +67,21 @@ export default function RowStatusView({
   const compensations = project.rowCompensation || [];
   const utilityCompensations = project.utilityCompensation || [];
   const rowStatusItems = project.rowStatus || [];
+  const activeRowStatusItems = useMemo(
+    () =>
+      hasSpurRoad
+        ? rowStatusItems
+        : rowStatusItems.filter((item) => getRowSectionRoadType(item) === 'main'),
+    [rowStatusItems, hasSpurRoad]
+  );
+  const mainSectionsCount = useMemo(
+    () => rowStatusItems.filter((item) => getRowSectionRoadType(item) === 'main').length,
+    [rowStatusItems]
+  );
+  const spurSectionsCount = useMemo(
+    () => rowStatusItems.filter((item) => getRowSectionRoadType(item) === 'spur').length,
+    [rowStatusItems]
+  );
 
   // Metrics handlers
   const handleFieldChange = (idx: number, field: keyof RowMetric, value: string) => {
@@ -232,11 +257,17 @@ export default function RowStatusView({
     onUpdateRowStatus(updated);
   };
 
-  const handleAddRowStatus = () => {
+  const handleAddRowStatus = (targetRoad?: 'main' | 'spur') => {
+    const roadType: 'main' | 'spur' =
+      targetRoad || (hasSpurRoad && effectiveRoadFilter === 'spur' ? 'spur' : 'main');
+    const sameRoadItems = rowStatusItems.filter(
+      (item) => getRowSectionRoadType(item) === roadType
+    );
+
     let lastFrom = 'Km 0+000';
     let lastTo = 'Km 01+000';
-    if (rowStatusItems.length > 0) {
-      const lastItem = rowStatusItems[rowStatusItems.length - 1];
+    if (sameRoadItems.length > 0) {
+      const lastItem = sameRoadItems[sameRoadItems.length - 1];
       lastFrom = lastItem.to;
 
       const parseKm = (s: string) => {
@@ -259,6 +290,7 @@ export default function RowStatusView({
 
     const newRowStatus: RowStatusItem = {
       id: `row_status_${Date.now()}`,
+      roadType,
       from: lastFrom,
       to: lastTo,
       length: '1.00 Km',
@@ -313,8 +345,10 @@ export default function RowStatusView({
         rowStatus: rowStatusItems,
         rowMetrics: metrics,
         lengthKm: project.lengthKm,
+        hasSpurRoad: project.hasSpurRoad,
+        spurRoadLengthKm: project.spurRoadLengthKm,
       }),
-    [rowStatusItems, metrics, project.lengthKm]
+    [rowStatusItems, metrics, project.lengthKm, project.hasSpurRoad, project.spurRoadLengthKm]
   );
 
   // 4-Month Priority Evaluation per Section
@@ -398,12 +432,15 @@ export default function RowStatusView({
 
   const rowSectionEvaluations = useMemo(
     () =>
-      rowStatusItems.map((item, idx) => ({
-        idx,
-        item,
-        evalInfo: evaluateRowSectionPriority(item),
-      })),
-    [rowStatusItems]
+      rowStatusItems
+        .map((item, idx) => ({
+          idx,
+          item,
+          roadType: getRowSectionRoadType(item),
+          evalInfo: evaluateRowSectionPriority(item),
+        }))
+        .filter((entry) => (hasSpurRoad ? true : entry.roadType === 'main')),
+    [rowStatusItems, hasSpurRoad]
   );
 
   const overdueSections = rowSectionEvaluations.filter(
@@ -414,11 +451,29 @@ export default function RowStatusView({
   );
   const attentionCount = overdueSections.length + dueSoonSections.length;
 
-  const displayedSectionRows = attentionOnly
-    ? rowSectionEvaluations.filter(
-        (e) => e.evalInfo.alertLevel === 'overdue' || e.evalInfo.alertLevel === 'due_soon'
-      )
-    : rowSectionEvaluations;
+  const displayedSectionRows = useMemo(() => {
+    const byRoad =
+      effectiveRoadFilter === 'all'
+        ? rowSectionEvaluations
+        : rowSectionEvaluations.filter((e) => e.roadType === effectiveRoadFilter);
+    return attentionOnly
+      ? byRoad.filter(
+          (e) => e.evalInfo.alertLevel === 'overdue' || e.evalInfo.alertLevel === 'due_soon'
+        )
+      : byRoad;
+  }, [rowSectionEvaluations, effectiveRoadFilter, attentionOnly]);
+
+  const showRoadColumn = hasSpurRoad;
+  const sectionColCount = showRoadColumn ? 11 : 10;
+  const groupedDisplayedRows = useMemo(() => {
+    const mainRows = displayedSectionRows.filter((r) => r.roadType === 'main');
+    const spurRows = displayedSectionRows.filter((r) => r.roadType === 'spur');
+    return {
+      shouldGroup: hasSpurRoad && effectiveRoadFilter === 'all' && spurRows.length > 0,
+      mainRows,
+      spurRows,
+    };
+  }, [displayedSectionRows, hasSpurRoad, effectiveRoadFilter]);
 
   // Filter out metrics that duplicate Section Status Tracker totals when linked
   const visibleMetricRows = useMemo(
@@ -528,7 +583,7 @@ export default function RowStatusView({
           {(
             [
               { id: 'all', label: 'All' },
-              { id: 'sections', label: `ROW Sections (${rowStatusItems.length})` },
+              { id: 'sections', label: `ROW Sections (${activeRowStatusItems.length})` },
               { id: 'compensation', label: `Compensation (${compensations.length})` },
               { id: 'utilities', label: `Utilities (${utilityCompensations.length})` },
               { id: 'parameters', label: `Parameters (${visibleMetricRows.length})` },
@@ -577,6 +632,11 @@ export default function RowStatusView({
             {rowEval.isLinkedToSections
               ? ` · ${rowEval.handedOverCount}/${rowEval.requestedCount} sections`
               : ''}
+            {hasSpurRoad && rowEval.spur.totalSections > 0 && (
+              <span className="block text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                Main: {rowEval.main.clearedKm.toFixed(2)}/{rowEval.main.requestedKm.toFixed(2)} · Spur: {rowEval.spur.clearedKm.toFixed(2)}/{rowEval.spur.requestedKm.toFixed(2)} Km
+              </span>
+            )}
           </div>
         </div>
 
@@ -673,12 +733,36 @@ export default function RowStatusView({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Spur Road Option Toggle Switch */}
+              {onToggleSpurRoad && (
+                <label className="inline-flex items-center gap-2 cursor-pointer px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0">
+                  <span className="relative inline-flex items-center shrink-0">
+                    <input
+                      type="checkbox"
+                      className="sr-only peer"
+                      checked={hasSpurRoad}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        onToggleSpurRoad(enabled);
+                        if (!enabled && roadFilter === 'spur') {
+                          setRoadFilter('main');
+                        }
+                      }}
+                    />
+                    <span className="w-8 h-4.5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-600 peer-checked:after:translate-x-3.5 peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all dark:border-slate-500 peer-checked:bg-emerald-600"></span>
+                  </span>
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    Spur Road {hasSpurRoad ? 'On' : 'Off'}
+                  </span>
+                </label>
+              )}
+
               {attentionCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setAttentionOnly((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
                     attentionOnly
                       ? 'bg-rose-600 text-white border-rose-600'
                       : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
@@ -691,14 +775,69 @@ export default function RowStatusView({
 
               <button
                 type="button"
-                onClick={handleAddRowStatus}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer"
+                onClick={() => handleAddRowStatus()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Add Section
+                {hasSpurRoad && effectiveRoadFilter === 'spur'
+                  ? 'Add Spur Section'
+                  : hasSpurRoad && effectiveRoadFilter === 'main'
+                    ? 'Add Main Section'
+                    : 'Add Section'}
               </button>
             </div>
           </div>
+
+          {/* Main Road / Spur Road Separation Bar (when Spur Road is switched ON) */}
+          {hasSpurRoad && (
+            <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setRoadFilter('all')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    effectiveRoadFilter === 'all'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-zinc-100 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  All Roads ({activeRowStatusItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoadFilter('main')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    effectiveRoadFilter === 'main'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Main Road ({mainSectionsCount}){mainTargetKm > 0 ? ` · ${mainTargetKm.toFixed(2)} Km` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoadFilter('spur')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    effectiveRoadFilter === 'spur'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Spur Road ({spurSectionsCount}){spurTargetKm > 0 ? ` · ${spurTargetKm.toFixed(2)} Km` : ''}
+                </button>
+              </div>
+
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span>
+                  Main: <strong className="text-slate-700 dark:text-slate-200">{rowEval.main.clearedKm.toFixed(2)} / {rowEval.main.requestedKm.toFixed(2)} Km</strong>
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span>
+                  Spur: <strong className="text-emerald-700 dark:text-emerald-400">{rowEval.spur.clearedKm.toFixed(2)} / {rowEval.spur.requestedKm.toFixed(2)} Km</strong>
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Single Concise Alert Strip (replaces duplicate header badges + multi-card alert banner) */}
           {attentionCount > 0 && (
@@ -721,7 +860,9 @@ export default function RowStatusView({
                   <span className="font-semibold">
                     {[...overdueSections, ...dueSoonSections]
                       .slice(0, 3)
-                      .map(({ item }) => `${item.from}–${item.to}`)
+                      .map(({ item, roadType }) =>
+                        `${hasSpurRoad && spurSectionsCount > 0 ? `[${roadType === 'spur' ? 'Spur' : 'Main'}] ` : ''}${item.from}–${item.to}`
+                      )
                       .join(', ')}
                     {attentionCount > 3 ? ` (+${attentionCount - 3} more)` : ''}
                   </span>
@@ -735,6 +876,7 @@ export default function RowStatusView({
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold">
                   <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  {showRoadColumn && <th className="py-2.5 px-2 w-24">Road</th>}
                   <th className="py-2.5 px-3 w-32">From</th>
                   <th className="py-2.5 px-3 w-32">To</th>
                   <th className="py-2.5 px-3 w-24 text-center">Length</th>
@@ -750,16 +892,83 @@ export default function RowStatusView({
                 {displayedSectionRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
-                      className="py-8 px-4 text-center text-slate-400 dark:text-slate-500"
+                      colSpan={sectionColCount}
+                      className="py-8 px-4 text-center text-slate-400 dark:text-slate-500 space-y-2"
                     >
-                      {attentionOnly
-                        ? 'No overdue or due-soon sections match the alert filter.'
-                        : 'No ROW sections logged yet. Click "Add Section" to begin.'}
+                      <div>
+                        {attentionOnly
+                          ? 'No overdue or due-soon sections match the alert filter.'
+                          : effectiveRoadFilter === 'spur'
+                            ? 'No Spur Road sections logged yet.'
+                            : 'No ROW sections logged yet. Click "Add Section" to begin.'}
+                      </div>
+                      {!attentionOnly && effectiveRoadFilter === 'spur' && (
+                        <button
+                          type="button"
+                          onClick={() => handleAddRowStatus('spur')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Spur Section
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ) : (
-                  displayedSectionRows.map(({ idx, item, evalInfo }) => {
+                  (groupedDisplayedRows.shouldGroup
+                    ? [
+                        { key: 'main', label: 'Main Road', rows: groupedDisplayedRows.mainRows, breakdown: rowEval.main, tone: 'blue' as const },
+                        { key: 'spur', label: 'Spur Road', rows: groupedDisplayedRows.spurRows, breakdown: rowEval.spur, tone: 'emerald' as const },
+                      ]
+                    : [{ key: 'flat', label: '', rows: displayedSectionRows, breakdown: null, tone: 'blue' as const }]
+                  ).flatMap((group) => {
+                    const headerRow = groupedDisplayedRows.shouldGroup
+                      ? [
+                          <tr
+                            key={`group-hdr-${group.key}`}
+                            className={
+                              group.tone === 'emerald'
+                                ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-y border-emerald-200 dark:border-emerald-900/60'
+                                : 'bg-blue-50/70 dark:bg-blue-950/25 border-y border-blue-200 dark:border-blue-900/60'
+                            }
+                          >
+                            <td colSpan={sectionColCount} className="py-1.5 px-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span
+                                  className={`font-bold ${
+                                    group.tone === 'emerald'
+                                      ? 'text-emerald-800 dark:text-emerald-300'
+                                      : 'text-blue-800 dark:text-blue-300'
+                                  }`}
+                                >
+                                  {group.label} ({group.rows.length} {group.rows.length === 1 ? 'section' : 'sections'})
+                                </span>
+                                <div className="flex items-center gap-3">
+                                  {group.breakdown && (
+                                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                                      Handed over: {group.breakdown.clearedKm.toFixed(2)} / {group.breakdown.requestedKm.toFixed(2)} Km ({group.breakdown.clearanceRatePct.toFixed(1)}%)
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddRowStatus(group.key === 'spur' ? 'spur' : 'main')}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition cursor-pointer ${
+                                      group.tone === 'emerald'
+                                        ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
+                                        : 'text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40'
+                                    }`}
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    Add {group.tone === 'emerald' ? 'Spur' : 'Main'}
+                                  </button>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>,
+                        ]
+                      : [];
+
+                    const dataRows = group.rows.map(({ idx, item, roadType, evalInfo }, localIdx) => {
                     const rowTint =
                       evalInfo.alertLevel === 'overdue'
                         ? 'bg-rose-50/40 dark:bg-rose-950/15'
@@ -770,8 +979,32 @@ export default function RowStatusView({
                     return (
                       <tr key={item.id || idx} className={rowTint}>
                         <td className="py-2 px-3 text-center font-mono text-slate-400">
-                          {idx + 1}
+                          {localIdx + 1}
                         </td>
+
+                        {showRoadColumn && (
+                          <td className="py-2 px-2">
+                            <select
+                              value={roadType}
+                              onChange={(e) =>
+                                handleRowStatusFieldChange(
+                                  idx,
+                                  'roadType',
+                                  e.target.value as 'main' | 'spur'
+                                )
+                              }
+                              aria-label="Road type"
+                              className={`w-full rounded-md border px-1.5 py-1 text-xs font-semibold outline-none cursor-pointer ${
+                                roadType === 'spur'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              <option value="main">Main</option>
+                              <option value="spur">Spur</option>
+                            </select>
+                          </td>
+                        )}
 
                         <td className="py-2 px-2">
                           <input
@@ -1003,21 +1236,76 @@ export default function RowStatusView({
                         </td>
                       </tr>
                     );
+                    });
+
+                    return [...headerRow, ...dataRows];
                   })
                 )}
               </tbody>
-              {rowStatusItems.length > 0 && (
+              {activeRowStatusItems.length > 0 && (
                 <tfoot>
+                  {hasSpurRoad && effectiveRoadFilter === 'all' && rowEval.spur.totalSections > 0 && (
+                    <>
+                      <tr className="bg-blue-50/40 dark:bg-blue-950/15 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                        <td colSpan={showRoadColumn ? 4 : 3} className="py-2 px-3 font-semibold text-blue-800 dark:text-blue-300">
+                          Main Road Subtotal ({rowEval.main.requestedCount} requested · {rowEval.main.handedOverCount} handed over)
+                        </td>
+                        <td className="py-2 px-3 text-center font-mono font-semibold">
+                          {rowEval.main.requestedKm.toFixed(2)} Km
+                        </td>
+                        <td colSpan={6} className="py-2 px-3 text-right">
+                          Handed over: <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">{rowEval.main.clearedKm.toFixed(2)} Km</span> ({rowEval.main.clearanceRatePct.toFixed(1)}%)
+                        </td>
+                      </tr>
+                      <tr className="bg-emerald-50/40 dark:bg-emerald-950/15 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                        <td colSpan={showRoadColumn ? 4 : 3} className="py-2 px-3 font-semibold text-emerald-800 dark:text-emerald-300">
+                          Spur Road Subtotal ({rowEval.spur.requestedCount} requested · {rowEval.spur.handedOverCount} handed over)
+                        </td>
+                        <td className="py-2 px-3 text-center font-mono font-semibold">
+                          {rowEval.spur.requestedKm.toFixed(2)} Km
+                        </td>
+                        <td colSpan={6} className="py-2 px-3 text-right">
+                          Handed over: <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">{rowEval.spur.clearedKm.toFixed(2)} Km</span> ({rowEval.spur.clearanceRatePct.toFixed(1)}%)
+                        </td>
+                      </tr>
+                    </>
+                  )}
                   <tr className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 font-semibold text-xs text-slate-700 dark:text-slate-200 tabular-nums">
-                    <td colSpan={3} className="py-2.5 px-3">
-                      Linked Totals ({rowEval.requestedCount} requested ·{' '}
-                      {rowEval.handedOverCount} fully handed over)
+                    <td colSpan={showRoadColumn ? 4 : 3} className="py-2.5 px-3">
+                      {effectiveRoadFilter === 'main'
+                        ? `Main Road Totals (${rowEval.main.requestedCount} requested · ${rowEval.main.handedOverCount} fully handed over)`
+                        : effectiveRoadFilter === 'spur'
+                          ? `Spur Road Totals (${rowEval.spur.requestedCount} requested · ${rowEval.spur.handedOverCount} fully handed over)`
+                          : `Linked Combined Totals (${rowEval.requestedCount} requested · ${rowEval.handedOverCount} fully handed over)`}
                     </td>
                     <td className="py-2.5 px-3 text-center font-mono">
-                      {rowEval.requestedKm.toFixed(2)} Km
+                      {(effectiveRoadFilter === 'main'
+                        ? rowEval.main.requestedKm
+                        : effectiveRoadFilter === 'spur'
+                          ? rowEval.spur.requestedKm
+                          : rowEval.requestedKm
+                      ).toFixed(2)}{' '}
+                      Km
                     </td>
                     <td colSpan={6} className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400">
-                      Handed over: <span className="font-mono text-emerald-600 dark:text-emerald-400">{rowEval.clearedKm.toFixed(2)} Km</span> ({rowEval.clearanceRatePct.toFixed(1)}%)
+                      Handed over:{' '}
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                        {(effectiveRoadFilter === 'main'
+                          ? rowEval.main.clearedKm
+                          : effectiveRoadFilter === 'spur'
+                            ? rowEval.spur.clearedKm
+                            : rowEval.clearedKm
+                        ).toFixed(2)}{' '}
+                        Km
+                      </span>{' '}
+                      (
+                      {(effectiveRoadFilter === 'main'
+                        ? rowEval.main.clearanceRatePct
+                        : effectiveRoadFilter === 'spur'
+                          ? rowEval.spur.clearanceRatePct
+                          : rowEval.clearanceRatePct
+                      ).toFixed(1)}
+                      %)
                     </td>
                   </tr>
                 </tfoot>

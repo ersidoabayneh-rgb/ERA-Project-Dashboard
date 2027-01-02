@@ -420,7 +420,7 @@ export default function UserGuideSections({ onScrollToSection, onDownloadPdf }: 
             {/* Bottom Row: 4 Financial Status Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-2xs">
               <div className="p-2.5 bg-rose-950/50 rounded-xl border border-rose-900/80 space-y-1">
-                <span className="text-slate-400 block font-bold">Matured Overdue Payments</span>
+                <span className="text-slate-400 block font-bold">Overdue Outstanding Amount</span>
                 <span className="text-xs font-black text-rose-300 block">Br. 289,675,000.00</span>
                 <span className="px-1.5 py-0.5 bg-rose-900 text-rose-200 rounded text-[9px] font-bold inline-block">2 IPC Overdue</span>
               </div>
@@ -435,7 +435,7 @@ export default function UserGuideSections({ onScrollToSection, onDownloadPdf }: 
                 <span className="px-1.5 py-0.5 bg-slate-800 text-slate-300 rounded text-[9px] font-bold inline-block">2 / 4 Unpaid (35.43%)</span>
               </div>
               <div className="p-2.5 bg-emerald-950/50 rounded-xl border border-emerald-900/80 space-y-1">
-                <span className="text-slate-400 block font-bold">Paid Certified Claims</span>
+                <span className="text-slate-400 block font-bold">Todate Paid Amount</span>
                 <span className="text-xs font-black text-emerald-300 block">Br. 527,976,598.82</span>
                 <span className="px-1.5 py-0.5 bg-emerald-900 text-emerald-200 rounded text-[9px] font-bold inline-block">2 IPC Paid (64.57%)</span>
               </div>
@@ -458,10 +458,10 @@ export default function UserGuideSections({ onScrollToSection, onDownloadPdf }: 
             <li><strong>Progress vs Elapsed Time:</strong> Combined ratio that immediately highlights schedule lag or advance. A value below 100 % (here 63.73 %) confirms the works are running behind the elapsed time budget.</li>
             <li><strong>CPI (Cost Performance Index):</strong> EV / AC. A value greater than 1.0 (here 1.213) indicates the project is under budget; the green "UNDER BUDGET" badge confirms cost efficiency. For every Br. 1.00 spent, Br. 1.21 of progress value has been earned.</li>
             <li><strong>SPI (Schedule Performance Index):</strong> EV / PV. A value less than 1.0 (here 0.637) indicates delay relative to the baseline S-curve. The red "CRITICAL DELAY" badge and "~36.27 % Lag" label quantify the schedule slippage.</li>
-            <li><strong>Matured Overdue Payments:</strong> Br. 289,675,000.00 with "2 IPC Overdue" red badge. This card surfaces FIDIC Sub-clause 14.8 interest liabilities when Interim Payment Certificates remain unpaid beyond the contractual 56-day window.</li>
+            <li><strong>Overdue Outstanding Amount:</strong> Br. 289,675,000.00 with "2 IPC Overdue" red badge. This card surfaces FIDIC Sub-clause 14.8 interest liabilities when Interim Payment Certificates remain unpaid beyond the contractual 56-day window.</li>
             <li><strong>Within Maturity Window:</strong> Br. 0.00 with "0 IPC Pending" yellow badge, meaning no certificate is currently inside the 56-day payment window.</li>
             <li><strong>Total Outstanding Balance:</strong> Br. 289,675,000.00 (35.43 % of total certified claims), with "2 / 4 Unpaid" grey badge.</li>
-            <li><strong>Paid Certified Claims:</strong> Br. 527,976,598.82 (64.57 % of certified claims), with "2 IPC Paid" green badge.</li>
+            <li><strong>Todate Paid Amount:</strong> Br. 527,976,598.82 (64.57 % of certified claims), with "2 IPC Paid" green badge.</li>
           </ul>
         </div>
 

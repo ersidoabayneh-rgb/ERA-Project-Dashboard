@@ -47,6 +47,7 @@ export interface UtilityCompensationItem {
 
 export interface RowStatusItem {
   id: string;
+  roadType?: 'main' | 'spur';
   from: string;
   to: string;
   length: string;

@@ -46,6 +46,20 @@ export function parseRowSectionLengthKm(item: Pick<RowStatusItem, 'length' | 'fr
   return 0;
 }
 
+export function getRowSectionRoadType(item: Pick<RowStatusItem, 'roadType'>): 'main' | 'spur' {
+  return item.roadType === 'spur' ? 'spur' : 'main';
+}
+
+export function filterActiveRowSections(
+  rowStatus: RowStatusItem[] = [],
+  hasSpurRoad: boolean = true
+): RowStatusItem[] {
+  if (hasSpurRoad === false) {
+    return rowStatus.filter((s) => getRowSectionRoadType(s) === 'main');
+  }
+  return rowStatus;
+}
+
 /**
  * Returns the ROW sections considered requested by the contractor.
  * If any section has a contractorRequestDate recorded, only sections with a request date count;
@@ -59,6 +73,47 @@ export function getRequestedRowSections(rowStatus: RowStatusItem[] = []): RowSta
   return rowStatus;
 }
 
+export interface RowRoadBreakdown {
+  requestedKm: number;
+  clearedKm: number;
+  pendingKm: number;
+  clearanceRatePct: number;
+  requestedCount: number;
+  handedOverCount: number;
+  partialCount: number;
+  totalSections: number;
+}
+
+export function computeRowBreakdownForSections(
+  sections: RowStatusItem[] = [],
+  fallbackTargetKm: number = 0
+): RowRoadBreakdown {
+  const requestedSections = getRequestedRowSections(sections);
+  const handedOverSections = requestedSections.filter((s) => isRowSectionFullyHandedOver(s.status));
+  const partialSections = requestedSections.filter((s) => normalizeRowSectionStatus(s.status) === 'Partially Handover');
+
+  const requestedKm = round2(
+    requestedSections.reduce((sum, s) => sum + parseRowSectionLengthKm(s), 0)
+  );
+  const clearedKm = round2(
+    handedOverSections.reduce((sum, s) => sum + parseRowSectionLengthKm(s), 0)
+  );
+  const denominatorKm = requestedKm > 0 ? requestedKm : fallbackTargetKm;
+  const pendingKm = Math.max(0, round2(requestedKm - clearedKm));
+  const clearanceRatePct = denominatorKm > 0 ? (clearedKm / denominatorKm) * 100 : 0;
+
+  return {
+    requestedKm,
+    clearedKm,
+    pendingKm,
+    clearanceRatePct,
+    requestedCount: requestedSections.length,
+    handedOverCount: handedOverSections.length,
+    partialCount: partialSections.length,
+    totalSections: sections.length,
+  };
+}
+
 export interface EffectiveRowEvaluation {
   requestedKm: number;
   clearedKm: number;
@@ -70,19 +125,32 @@ export interface EffectiveRowEvaluation {
   handedOverCount: number;
   partialCount: number;
   totalSections: number;
+  main: RowRoadBreakdown;
+  spur: RowRoadBreakdown;
 }
 
 /**
  * Computes authoritative ROW evaluation totals linked directly from the ROW Status section tracker:
  * - requestedKm = sum of lengths of contractor-requested sections
  * - clearedKm   = sum of lengths of those requested sections that are Fully Handover / Fully Cleared
- * Falls back to project.rowMetrics when no section rows with positive length are logged.
+ * Excludes Spur Road sections when project.hasSpurRoad === false (without deleting saved spur rows).
+ * Falls back to project.rowMetrics when no active section rows with positive length are logged.
  */
 export function getEffectiveRowEvaluation(
-  project: Pick<Project, 'rowStatus' | 'rowMetrics' | 'lengthKm'>
+  project: Pick<Project, 'rowStatus' | 'rowMetrics' | 'lengthKm' | 'hasSpurRoad' | 'spurRoadLengthKm'>
 ): EffectiveRowEvaluation {
-  const sections = project.rowStatus || [];
+  const allSections = project.rowStatus || [];
+  const hasSpur = project.hasSpurRoad !== false;
+  const sections = filterActiveRowSections(allSections, hasSpur);
   const metrics = project.rowMetrics || [];
+
+  const spurTargetKm = hasSpur ? (project.spurRoadLengthKm || 0) : 0;
+  const mainTargetKm = Math.max(0, round2((project.lengthKm || 0) - spurTargetKm));
+
+  const mainSections = allSections.filter((s) => getRowSectionRoadType(s) === 'main');
+  const spurSections = allSections.filter((s) => getRowSectionRoadType(s) === 'spur');
+  const main = computeRowBreakdownForSections(mainSections, mainTargetKm);
+  const spur = computeRowBreakdownForSections(spurSections, spurTargetKm);
 
   const requestedSections = getRequestedRowSections(sections);
   const handedOverSections = requestedSections.filter((s) => isRowSectionFullyHandedOver(s.status));
@@ -118,6 +186,8 @@ export function getEffectiveRowEvaluation(
     handedOverCount: handedOverSections.length,
     partialCount: partialSections.length,
     totalSections: sections.length,
+    main,
+    spur,
   };
 }
 
@@ -127,11 +197,13 @@ export function getEffectiveRowEvaluation(
  */
 export function syncRowMetricsFromSections(
   rowMetrics: RowMetric[] = [],
-  rowStatus: RowStatusItem[] = []
+  rowStatus: RowStatusItem[] = [],
+  hasSpurRoad: boolean = true
 ): RowMetric[] {
-  if (!rowStatus || rowStatus.length === 0) return rowMetrics;
+  const activeSections = filterActiveRowSections(rowStatus || [], hasSpurRoad);
+  if (!activeSections || activeSections.length === 0) return rowMetrics;
 
-  const requestedSections = getRequestedRowSections(rowStatus);
+  const requestedSections = getRequestedRowSections(activeSections);
   const requestedKm = round2(
     requestedSections.reduce((sum, s) => sum + parseRowSectionLengthKm(s), 0)
   );

@@ -452,7 +452,7 @@ export default function DashboardView({
   const timeOverrun = project.origDays > 0 ? (project.eotDays / project.origDays) * 100 : 0;
 
   // Immediate safe resolution of selected dropdowns (ensures zero delay/glitch on project switches or table edits)
-  const availableRowMetrics = syncRowMetricsFromSections(project.rowMetrics || [], project.rowStatus || []);
+  const availableRowMetrics = syncRowMetricsFromSections(project.rowMetrics || [], project.rowStatus || [], project.hasSpurRoad !== false);
   const activeRowMetric = availableRowMetrics.some(m => m.name === selectedRowMetric)
     ? selectedRowMetric
     : ((availableRowMetrics[4]?.name) || availableRowMetrics[0]?.name || 'ROW Obstruction free Section');
@@ -1933,7 +1933,7 @@ export default function DashboardView({
               <div className="flex justify-between items-start">
                 <span className="text-[10.5px] font-bold text-rose-800 dark:text-rose-300 uppercase tracking-wider flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                  Matured Overdue Payments
+                  Overdue Outstanding Amount
                 </span>
                 <span className={`text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full border ${
                   maturedIpcCount > 0 
@@ -2037,7 +2037,7 @@ export default function DashboardView({
               <div className="flex justify-between items-start">
                 <span className="text-[10.5px] font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  Paid Certified Claims
+                  Todate Paid Amount
                 </span>
                 <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                   {paidIpcCount} IPC Paid

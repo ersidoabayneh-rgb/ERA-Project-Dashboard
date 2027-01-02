@@ -7419,7 +7419,8 @@ let isBatchSyncRunning = false;
                   onUpdateRowMetrics={(rowMetrics) => handleProjectUpdate({ rowMetrics }, 'ROW checkmark list updated')}
                   onUpdateRowCompensation={(rowCompensation) => handleProjectUpdate({ rowCompensation }, 'ROW compensation payments updated')}
                   onUpdateUtilityCompensation={(utilityCompensation) => handleProjectUpdate({ utilityCompensation }, 'Utilities relocation compensation updated')}
-                  onUpdateRowStatus={(rowStatus) => handleProjectUpdate({ rowStatus, rowMetrics: syncRowMetricsFromSections(currentProject.rowMetrics || [], rowStatus) }, 'ROW status section table updated')}
+                  onUpdateRowStatus={(rowStatus) => handleProjectUpdate({ rowStatus, rowMetrics: syncRowMetricsFromSections(currentProject.rowMetrics || [], rowStatus, currentProject.hasSpurRoad !== false) }, 'ROW status section table updated')}
+                  onToggleSpurRoad={(hasSpurRoad) => handleProjectUpdate({ hasSpurRoad, rowMetrics: syncRowMetricsFromSections(currentProject.rowMetrics || [], currentProject.rowStatus || [], hasSpurRoad) }, 'Spur Road Option Toggled')}
                 />
               )}
 
