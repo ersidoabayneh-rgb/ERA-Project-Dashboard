@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import {
   Eye, EyeOff, Plus, RotateCcw, Trash2, Filter, Check,
   ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Truck, AlertTriangle, X, Sliders
@@ -555,6 +555,99 @@ export function syncFutureDates(
   }
 }
 
+export interface IncompleteStructureStationInfo {
+  location: string;
+  toDatePct: number;
+  stageValues: number[];
+  incompleteStages: Array<{ label: string; index: number; pct: number }>;
+  latestRecord: DailyActivityRecord;
+  existsOnTargetDate: boolean;
+}
+
+export function getIncompleteStructureStations(
+  allActivities: DailyActivityRecord[],
+  structType: SubTableKey,
+  targetDate: string,
+  projectDefaultWeights?: number[]
+): IncompleteStructureStationInfo[] {
+  const byLocation = new Map<string, DailyActivityRecord[]>();
+  for (const act of allActivities) {
+    if (targetDate && act.date > targetDate) continue;
+    if (!matchesStructureActivity(act, structType)) continue;
+    const label = cleanLocationLabel(getStructureActivityLocation(act, structType));
+    const key = normalizeLocationKey(label);
+    if (!key) continue;
+    const list = byLocation.get(key);
+    if (list) list.push(act);
+    else byLocation.set(key, [act]);
+  }
+
+  const labels = STRUCTURE_STAGE_LABELS[structType];
+  const results: IncompleteStructureStationInfo[] = [];
+
+  for (const [, records] of byLocation.entries()) {
+    records.sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      const tA = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
+      return tB - tA;
+    });
+
+    const latestRecord = records[0];
+    const location = cleanLocationLabel(getStructureActivityLocation(latestRecord, structType));
+    const existsOnTargetDate = Boolean(targetDate && records.some(r => r.date === targetDate));
+    const prior = getPreviousRecordForLocation(allActivities, structType, location, latestRecord.date);
+    const weights = resolveStructureWeightsPct(
+      structType,
+      latestRecord.stageWeights ?? prior?.stageWeights,
+      projectDefaultWeights
+    );
+
+    let stageValues: number[];
+    let toDatePct = 0;
+    let isComplete = false;
+
+    if (hasExplicitStageFields(structType, latestRecord)) {
+      stageValues = getStructureStageValues(structType, latestRecord, 0).map(v =>
+        Math.min(100, Math.max(0, Number(v) || 0))
+      );
+      const prevFallback =
+        structType === 'bridge' ? (latestRecord.bridgePrevious ?? 0) : (latestRecord.pipePreviousPct ?? 0);
+      const metrics = computeStructureStageMetrics(structType, stageValues, prevFallback, prior, weights);
+      toDatePct = metrics.toDatePct;
+      isComplete = metrics.isComplete || toDatePct >= 100;
+    } else {
+      const fallbackPct =
+        structType === 'bridge'
+          ? Number(latestRecord.bridgeToDate ?? ((latestRecord.structureToDateNo ?? 0) * 100))
+          : Number(latestRecord.pipeToDatePct ?? ((latestRecord.structureToDateNo ?? 0) * 100));
+      toDatePct = Math.min(100, Math.max(0, Number.isFinite(fallbackPct) ? fallbackPct : 0));
+      isComplete = toDatePct >= 100 || Boolean(latestRecord.isComplete) || latestRecord.status === 'Completed';
+      stageValues = Array(labels.length).fill(isComplete ? 100 : 0);
+    }
+
+    if (isComplete) continue;
+
+    const incompleteStages = labels
+      .map((label, index) => ({ label, index, pct: stageValues[index] ?? 0 }))
+      .filter(st => st.pct < 100);
+
+    if (incompleteStages.length === 0) continue;
+
+    results.push({
+      location,
+      toDatePct,
+      stageValues,
+      incompleteStages,
+      latestRecord,
+      existsOnTargetDate
+    });
+  }
+
+  return results;
+}
+
 export interface SpecialStructuresStandaloneTablesProps {
   project: Project;
   onUpdateProject?: (updatedProject: Partial<Project>, actionDesc: string) => void;
@@ -968,7 +1061,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
 
   // Section 14 Pipe States
   const [pipeFilterStage, setPipeFilterStage] = useState<string>('ALL');
-  const [selectedPipeLocation, setSelectedPipeLocation] = useState<string>('200+313');
+  const [selectedPipeLocation, setSelectedPipeLocation] = useState<string>('');
   const [customPipeLocation, setCustomPipeLocation] = useState<string>('');
   const [selectedPipeStage, setSelectedPipeStage] = useState<PipeConstructionStage>('Excavation');
   const [selectedPipeStagePct, setSelectedPipeStagePct] = useState<number>(0);
@@ -982,7 +1075,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
 
   // Section 15 Box Culvert States
   const [boxFilterStage, setBoxFilterStage] = useState<string>('ALL');
-  const [selectedBoxLocation, setSelectedBoxLocation] = useState<string>('Box Culvert @ Km 195+600 (2x2m)');
+  const [selectedBoxLocation, setSelectedBoxLocation] = useState<string>('');
   const [customBoxLocation, setCustomBoxLocation] = useState<string>('');
   const [selectedBoxStage, setSelectedBoxStage] = useState<BoxCulvertStage>('Excavation & Blinding');
   const [selectedBoxStagePct, setSelectedBoxStagePct] = useState<number>(0);
@@ -991,7 +1084,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
 
   // Section 16 Slab Culvert States
   const [slabFilterStage, setSlabFilterStage] = useState<string>('ALL');
-  const [selectedSlabLocation, setSelectedSlabLocation] = useState<string>('Slab Culvert @ Km 197+200 (Span 4m)');
+  const [selectedSlabLocation, setSelectedSlabLocation] = useState<string>('');
   const [customSlabLocation, setCustomSlabLocation] = useState<string>('');
   const [selectedSlabStage, setSelectedSlabStage] = useState<SlabCulvertStage>('Excavation & Footing');
   const [selectedSlabStagePct, setSelectedSlabStagePct] = useState<number>(0);
@@ -1000,12 +1093,82 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
 
   // Section 17 Bridge States
   const [bridgeFilterStage, setBridgeFilterStage] = useState<string>('ALL');
-  const [selectedBridgeLocation, setSelectedBridgeLocation] = useState<string>('Dermi River Bridge (Km 196+400, 3-Span)');
+  const [selectedBridgeLocation, setSelectedBridgeLocation] = useState<string>('');
   const [customBridgeLocation, setCustomBridgeLocation] = useState<string>('');
   const [selectedBridgeStage, setSelectedBridgeStage] = useState<BridgeConstructionStage>('Foundation');
   const [selectedBridgeStagePct, setSelectedBridgeStagePct] = useState<number>(0);
   const [selectedBridgeStageKm, setSelectedBridgeStageKm] = useState<number>(0);
   const [selectedBridgePreview, setSelectedBridgePreview] = useState<{ weightPct: number; toDateNo: number; dailyNo: number }>({ weightPct: 16.7, toDateNo: 0, dailyNo: 0 });
+
+  const incompletePipeStations = useMemo(
+    () => getIncompleteStructureStations(activities, 'pipe', selectedDate, project.structureStageWeights?.pipe),
+    [activities, selectedDate, project.structureStageWeights?.pipe]
+  );
+  const incompleteBoxStations = useMemo(
+    () => getIncompleteStructureStations(activities, 'box', selectedDate, project.structureStageWeights?.box),
+    [activities, selectedDate, project.structureStageWeights?.box]
+  );
+  const incompleteSlabStations = useMemo(
+    () => getIncompleteStructureStations(activities, 'slab', selectedDate, project.structureStageWeights?.slab),
+    [activities, selectedDate, project.structureStageWeights?.slab]
+  );
+  const incompleteBridgeStations = useMemo(
+    () => getIncompleteStructureStations(activities, 'bridge', selectedDate, project.structureStageWeights?.bridge),
+    [activities, selectedDate, project.structureStageWeights?.bridge]
+  );
+
+  // Keep selected location & stage pointed at active incomplete items (hide 100%-completed items)
+  useEffect(() => {
+    const match = incompletePipeStations.find(
+      s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedPipeLocation)
+    );
+    const active = match || incompletePipeStations[0];
+    if (!match) {
+      setSelectedPipeLocation(active ? active.location : '');
+    }
+    if (!customPipeLocation.trim() && active && !active.incompleteStages.some(st => st.label === selectedPipeStage)) {
+      setSelectedPipeStage(active.incompleteStages[0].label as PipeConstructionStage);
+    }
+  }, [incompletePipeStations, selectedPipeLocation, customPipeLocation, selectedPipeStage]);
+
+  useEffect(() => {
+    const match = incompleteBoxStations.find(
+      s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedBoxLocation)
+    );
+    const active = match || incompleteBoxStations[0];
+    if (!match) {
+      setSelectedBoxLocation(active ? active.location : '');
+    }
+    if (!customBoxLocation.trim() && active && !active.incompleteStages.some(st => st.label === selectedBoxStage)) {
+      setSelectedBoxStage(active.incompleteStages[0].label as BoxCulvertStage);
+    }
+  }, [incompleteBoxStations, selectedBoxLocation, customBoxLocation, selectedBoxStage]);
+
+  useEffect(() => {
+    const match = incompleteSlabStations.find(
+      s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedSlabLocation)
+    );
+    const active = match || incompleteSlabStations[0];
+    if (!match) {
+      setSelectedSlabLocation(active ? active.location : '');
+    }
+    if (!customSlabLocation.trim() && active && !active.incompleteStages.some(st => st.label === selectedSlabStage)) {
+      setSelectedSlabStage(active.incompleteStages[0].label as SlabCulvertStage);
+    }
+  }, [incompleteSlabStations, selectedSlabLocation, customSlabLocation, selectedSlabStage]);
+
+  useEffect(() => {
+    const match = incompleteBridgeStations.find(
+      s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedBridgeLocation)
+    );
+    const active = match || incompleteBridgeStations[0];
+    if (!match) {
+      setSelectedBridgeLocation(active ? active.location : '');
+    }
+    if (!customBridgeLocation.trim() && active && !active.incompleteStages.some(st => st.label === selectedBridgeStage)) {
+      setSelectedBridgeStage(active.incompleteStages[0].label as BridgeConstructionStage);
+    }
+  }, [incompleteBridgeStations, selectedBridgeLocation, customBridgeLocation, selectedBridgeStage]);
 
   // Reactive weighted calculations for Quick-Update toolbars
   useEffect(() => {
@@ -2677,27 +2840,27 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
       )}
 
       {/* SECTION HEADER & EXPAND/COLLAPSE CONTROLS */}
-      <div className="bg-slate-100 dark:bg-slate-800/80 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+      <div className="bg-white dark:bg-slate-900 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-black uppercase text-slate-800 dark:text-slate-100 tracking-wide">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
             Special Sub-Registers &amp; Culvert / Bridge Tables
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Stage-weighted tracking for RCP Pipe Culverts (14), Box Culverts (15), Slab Culverts (16), and Bridges (17).
+            Stage-weighted tracking for RCP Pipes (14), Box Culverts (15), Slab Culverts (16), and Bridges (17).
           </p>
         </div>
-        <div className="flex items-center gap-2 print:hidden">
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5 print:hidden">
           <button
             type="button"
             onClick={() => toggleAllStructuresVisibility(false)}
-            className="text-xs font-bold text-blue-700 dark:text-blue-300 hover:text-blue-900 px-3 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 border border-blue-200 dark:border-blue-800 transition cursor-pointer"
+            className="text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 px-2.5 py-1 rounded-md transition whitespace-nowrap shrink-0 cursor-pointer"
           >
             Expand All
           </button>
           <button
             type="button"
             onClick={() => toggleAllStructuresVisibility(true)}
-            className="text-xs font-bold text-slate-600 dark:text-slate-200 hover:text-slate-800 px-3 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 transition cursor-pointer"
+            className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 px-2.5 py-1 rounded-md transition whitespace-nowrap shrink-0 cursor-pointer"
           >
             Collapse All
           </button>
@@ -2733,7 +2896,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
         const pipeColSpan = (isBulkEditMode ? 1 : 0) + SUB_TABLE_COLS.pipe.length + (!isReadonly ? 1 : 0);
 
         return (
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div id="special-structure-pipe" className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
             {/* Header */}
             <div className="bg-gradient-to-r from-blue-900 via-slate-900 to-blue-900 text-white p-3.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
               <div className="flex items-center gap-2.5">
@@ -2943,9 +3106,15 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             }}
                             className="bg-transparent font-mono font-bold text-slate-900 dark:text-slate-100 outline-none text-xs cursor-pointer"
                           >
-                            {getAllUniqueLocations('pipe').map(loc => (
-                              <option key={normalizeLocationKey(loc)} value={loc} className="dark:bg-slate-900">Stn {loc}</option>
-                            ))}
+                            {incompletePipeStations.length > 0 ? (
+                              incompletePipeStations.map(st => (
+                                <option key={normalizeLocationKey(st.location)} value={st.location} className="dark:bg-slate-900">
+                                  Stn {st.location} ({st.toDatePct.toFixed(0)}%)
+                                </option>
+                              ))
+                            ) : (
+                              <option value="" className="dark:bg-slate-900">No incomplete stations — enter new →</option>
+                            )}
                           </select>
                           <input
                             value={customPipeLocation}
@@ -2962,9 +3131,19 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             onChange={e => setSelectedPipeStage(e.target.value as PipeConstructionStage)}
                             className="bg-transparent font-bold text-blue-800 dark:text-blue-200 outline-none text-xs cursor-pointer"
                           >
-                            {PIPE_CONSTRUCTION_STAGES.map(st => (
-                              <option key={st} value={st} className="dark:bg-slate-900">{st}</option>
-                            ))}
+                            {(() => {
+                              const activeStation = !customPipeLocation.trim()
+                                ? incompletePipeStations.find(s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedPipeLocation))
+                                : undefined;
+                              const stageOptions = activeStation
+                                ? activeStation.incompleteStages.map(st => ({ label: st.label, suffix: ` (${st.pct}%)` }))
+                                : PIPE_CONSTRUCTION_STAGES.map(st => ({ label: st, suffix: '' }));
+                              return stageOptions.map(st => (
+                                <option key={st.label} value={st.label} className="dark:bg-slate-900">
+                                  {st.label}{st.suffix}
+                                </option>
+                              ));
+                            })()}
                           </select>
                         </div>
 
@@ -3449,7 +3628,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
         const boxColSpan = (isBulkEditMode ? 1 : 0) + SUB_TABLE_COLS.box.length + (!isReadonly ? 1 : 0);
 
         return (
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div id="special-structure-box" className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
             <div className="bg-gradient-to-r from-emerald-900 via-slate-900 to-emerald-900 text-white p-3.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
               <div className="flex items-center gap-2.5">
                 <span className="bg-emerald-600 text-white text-[10px] uppercase px-2 py-0.5 rounded font-black tracking-wider shadow-xs">
@@ -3656,9 +3835,15 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             }}
                             className="bg-transparent font-medium text-slate-900 dark:text-slate-100 outline-none text-xs cursor-pointer max-w-xs truncate"
                           >
-                            {getAllUniqueLocations('box').map(loc => (
-                              <option key={normalizeLocationKey(loc)} value={loc} className="dark:bg-slate-900">{loc}</option>
-                            ))}
+                            {incompleteBoxStations.length > 0 ? (
+                              incompleteBoxStations.map(st => (
+                                <option key={normalizeLocationKey(st.location)} value={st.location} className="dark:bg-slate-900">
+                                  {st.location} ({st.toDatePct.toFixed(0)}%)
+                                </option>
+                              ))
+                            ) : (
+                              <option value="" className="dark:bg-slate-900">No incomplete stations — enter new →</option>
+                            )}
                           </select>
                           <input
                             value={customBoxLocation}
@@ -3675,9 +3860,19 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             onChange={e => setSelectedBoxStage(e.target.value as BoxCulvertStage)}
                             className="bg-transparent font-bold text-emerald-800 dark:text-emerald-200 outline-none text-xs cursor-pointer"
                           >
-                            {BOX_CULVERT_STAGES.map(st => (
-                              <option key={st} value={st} className="dark:bg-slate-900">{st}</option>
-                            ))}
+                            {(() => {
+                              const activeStation = !customBoxLocation.trim()
+                                ? incompleteBoxStations.find(s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedBoxLocation))
+                                : undefined;
+                              const stageOptions = activeStation
+                                ? activeStation.incompleteStages.map(st => ({ label: st.label, suffix: ` (${st.pct}%)` }))
+                                : BOX_CULVERT_STAGES.map(st => ({ label: st, suffix: '' }));
+                              return stageOptions.map(st => (
+                                <option key={st.label} value={st.label} className="dark:bg-slate-900">
+                                  {st.label}{st.suffix}
+                                </option>
+                              ));
+                            })()}
                           </select>
                         </div>
 
@@ -4063,7 +4258,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
         const slabColSpan = (isBulkEditMode ? 1 : 0) + SUB_TABLE_COLS.slab.length + (!isReadonly ? 1 : 0);
 
         return (
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div id="special-structure-slab" className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
             <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 text-white p-3.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
               <div className="flex items-center gap-2.5">
                 <span className="bg-indigo-600 text-white text-[10px] uppercase px-2 py-0.5 rounded font-black tracking-wider shadow-xs">
@@ -4270,9 +4465,15 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             }}
                             className="bg-transparent font-medium text-slate-900 dark:text-slate-100 outline-none text-xs cursor-pointer max-w-xs truncate"
                           >
-                            {getAllUniqueLocations('slab').map(loc => (
-                              <option key={normalizeLocationKey(loc)} value={loc} className="dark:bg-slate-900">{loc}</option>
-                            ))}
+                            {incompleteSlabStations.length > 0 ? (
+                              incompleteSlabStations.map(st => (
+                                <option key={normalizeLocationKey(st.location)} value={st.location} className="dark:bg-slate-900">
+                                  {st.location} ({st.toDatePct.toFixed(0)}%)
+                                </option>
+                              ))
+                            ) : (
+                              <option value="" className="dark:bg-slate-900">No incomplete stations — enter new →</option>
+                            )}
                           </select>
                           <input
                             value={customSlabLocation}
@@ -4289,9 +4490,19 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             onChange={e => setSelectedSlabStage(e.target.value as SlabCulvertStage)}
                             className="bg-transparent font-bold text-indigo-900 dark:text-indigo-200 outline-none text-xs cursor-pointer"
                           >
-                            {SLAB_CULVERT_STAGES.map(st => (
-                              <option key={st} value={st} className="dark:bg-slate-900">{st}</option>
-                            ))}
+                            {(() => {
+                              const activeStation = !customSlabLocation.trim()
+                                ? incompleteSlabStations.find(s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedSlabLocation))
+                                : undefined;
+                              const stageOptions = activeStation
+                                ? activeStation.incompleteStages.map(st => ({ label: st.label, suffix: ` (${st.pct}%)` }))
+                                : SLAB_CULVERT_STAGES.map(st => ({ label: st, suffix: '' }));
+                              return stageOptions.map(st => (
+                                <option key={st.label} value={st.label} className="dark:bg-slate-900">
+                                  {st.label}{st.suffix}
+                                </option>
+                              ));
+                            })()}
                           </select>
                         </div>
 
@@ -4677,7 +4888,7 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
         const bridgeColSpan = (isBulkEditMode ? 1 : 0) + SUB_TABLE_COLS.bridge.length + (!isReadonly ? 1 : 0);
 
         return (
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div id="special-structure-bridge" className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
             <div className="bg-gradient-to-r from-amber-950 via-slate-900 to-amber-950 text-white p-3.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
               <div className="flex items-center gap-2.5">
                 <span className="bg-amber-600 text-white text-[10px] uppercase px-2 py-0.5 rounded font-black tracking-wider shadow-xs">
@@ -4884,9 +5095,15 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             }}
                             className="bg-transparent font-medium text-slate-900 dark:text-slate-100 outline-none text-xs cursor-pointer max-w-xs truncate"
                           >
-                            {getAllUniqueLocations('bridge').map(loc => (
-                              <option key={normalizeLocationKey(loc)} value={loc} className="dark:bg-slate-900">{loc}</option>
-                            ))}
+                            {incompleteBridgeStations.length > 0 ? (
+                              incompleteBridgeStations.map(st => (
+                                <option key={normalizeLocationKey(st.location)} value={st.location} className="dark:bg-slate-900">
+                                  {st.location} ({st.toDatePct.toFixed(0)}%)
+                                </option>
+                              ))
+                            ) : (
+                              <option value="" className="dark:bg-slate-900">No incomplete stations — enter new →</option>
+                            )}
                           </select>
                           <input
                             value={customBridgeLocation}
@@ -4903,9 +5120,19 @@ export const SpecialStructuresStandaloneTables: React.FC<SpecialStructuresStanda
                             onChange={e => setSelectedBridgeStage(e.target.value as BridgeConstructionStage)}
                             className="bg-transparent font-bold text-amber-900 dark:text-amber-200 outline-none text-xs cursor-pointer"
                           >
-                            {BRIDGE_CONSTRUCTION_STAGES.map(st => (
-                              <option key={st} value={st} className="dark:bg-slate-900">{st}</option>
-                            ))}
+                            {(() => {
+                              const activeStation = !customBridgeLocation.trim()
+                                ? incompleteBridgeStations.find(s => normalizeLocationKey(s.location) === normalizeLocationKey(selectedBridgeLocation))
+                                : undefined;
+                              const stageOptions = activeStation
+                                ? activeStation.incompleteStages.map(st => ({ label: st.label, suffix: ` (${st.pct}%)` }))
+                                : BRIDGE_CONSTRUCTION_STAGES.map(st => ({ label: st, suffix: '' }));
+                              return stageOptions.map(st => (
+                                <option key={st.label} value={st.label} className="dark:bg-slate-900">
+                                  {st.label}{st.suffix}
+                                </option>
+                              ));
+                            })()}
                           </select>
                         </div>
 

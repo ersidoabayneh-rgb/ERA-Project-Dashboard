@@ -51,8 +51,12 @@ import {
   resolveStructureWeightsPct,
   getStructureStageValues,
   cleanLocationLabel,
+  normalizeLocationKey,
   findDuplicateStructureLocation,
   generateUniqueStructureLocation,
+  syncFutureDates,
+  getIncompleteStructureStations,
+  STRUCTURE_STAGE_LABELS,
   SubTableKey
 } from './SpecialStructuresStandaloneTables';
 import { MonthlyKmAccomplishmentSummary } from './MonthlyKmAccomplishmentSummary';
@@ -787,15 +791,24 @@ export default function DailyActivitiesView({
   const [quickLogSide, setQuickLogSide] = useState<string>('Full Width');
   const [quickLogQty, setQuickLogQty] = useState<string>('');
   const [quickLogUnit, setQuickLogUnit] = useState<string>('km');
+  const [quickLogStage, setQuickLogStage] = useState<string>('');
+  const [quickLogStagePct, setQuickLogStagePct] = useState<string>('');
+  const [quickLogStationMode, setQuickLogStationMode] = useState<'existing' | 'new'>('existing');
   const [quickLogStatus, setQuickLogStatus] = useState<'Pending' | 'In Progress' | 'Completed' | 'Delayed'>('In Progress');
   const [quickLogError, setQuickLogError] = useState<string | null>(null);
 
   // Inline Quick-Add Strip States (Work Register)
   const [inlineQuickSectionId, setInlineQuickSectionId] = useState<string>('1');
+  const lastRoadworkSectionIdRef = useRef<string>('1');
   const [inlineQuickDesc, setInlineQuickDesc] = useState<string>('');
   const [inlineQuickFrom, setInlineQuickFrom] = useState<string>('');
   const [inlineQuickTo, setInlineQuickTo] = useState<string>('');
   const [inlineQuickQty, setInlineQuickQty] = useState<string>('');
+  const [inlineQuickStage, setInlineQuickStage] = useState<string>('');
+  const [inlineQuickStagePct, setInlineQuickStagePct] = useState<string>('');
+  const [inlineQuickStationMode, setInlineQuickStationMode] = useState<'existing' | 'new'>('existing');
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Real-time Sync Status: 'saved' | 'saving' | 'idle'
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'idle'>('saved');
@@ -894,6 +907,17 @@ export default function DailyActivitiesView({
     });
   };
 
+  const expandStructureView = useCallback((type: SubTableKey) => {
+    setHiddenStructureViews(prev => {
+      if (!prev[type]) return prev;
+      const updated = { ...prev, [type]: false };
+      try {
+        localStorage.setItem(`era_hidden_structures_v2_${project.id}`, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  }, [project.id]);
+
   const toggleAllStructuresVisibility = (hideAll: boolean) => {
     const updated = { pipe: hideAll, box: hideAll, slab: hideAll, bridge: hideAll };
     setHiddenStructureViews(updated);
@@ -926,21 +950,43 @@ export default function DailyActivitiesView({
     setIsTemplateModalOpen(false);
     setIsPrintSpecificDayOpen(false);
     setIsQuickLogModalOpen(false);
+    setIsHeaderMenuOpen(false);
   }, [project.id]);
 
-  // Close topmost open modal on Escape key
+  // Track last selected roadwork section for Quick-Add mode switcher
+  useEffect(() => {
+    if (!['14', '15', '16', '17', '14.1', '14.2'].includes(inlineQuickSectionId)) {
+      lastRoadworkSectionIdRef.current = inlineQuickSectionId;
+    }
+  }, [inlineQuickSectionId]);
+
+  // Close header Tools & Export menu on outside click
+  useEffect(() => {
+    if (!isHeaderMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setIsHeaderMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isHeaderMenuOpen]);
+
+  // Close topmost open modal or menu on Escape key
   useEffect(() => {
     const anyModalOpen =
       isQuickLogModalOpen ||
       isResourceModalOpen ||
       isAddSectionOpen ||
       isTemplateModalOpen ||
-      isPrintSpecificDayOpen;
+      isPrintSpecificDayOpen ||
+      isHeaderMenuOpen;
     if (!anyModalOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (isQuickLogModalOpen) setIsQuickLogModalOpen(false);
+      if (isHeaderMenuOpen) setIsHeaderMenuOpen(false);
+      else if (isQuickLogModalOpen) setIsQuickLogModalOpen(false);
       else if (isResourceModalOpen) setIsResourceModalOpen(false);
       else if (isAddSectionOpen) setIsAddSectionOpen(false);
       else if (isTemplateModalOpen) setIsTemplateModalOpen(false);
@@ -953,7 +999,8 @@ export default function DailyActivitiesView({
     isResourceModalOpen,
     isAddSectionOpen,
     isTemplateModalOpen,
-    isPrintSpecificDayOpen
+    isPrintSpecificDayOpen,
+    isHeaderMenuOpen
   ]);
 
   // Standstill / No Work Day State
@@ -1691,74 +1738,245 @@ export default function DailyActivitiesView({
     };
   };
 
-  // Handlers for activity rows
-  const handleAddRowAt = (sectionId: string, locationPreset?: string) => {
+  const getStructureKeyForSection = (sectionId: string): SubTableKey | null => {
+    if (sectionId === '14') return 'pipe';
+    if (sectionId === '15' || sectionId === '14.1') return 'box';
+    if (sectionId === '16' || sectionId === '14.2') return 'slab';
+    if (sectionId === '17') return 'bridge';
+    return null;
+  };
+
+  const getStructurePlaceholder = (structKey: SubTableKey | null): string => {
+    if (structKey === 'pipe') return 'e.g. Stn 200+313';
+    if (structKey === 'box') return 'e.g. Box Culvert @ Km 195+600';
+    if (structKey === 'slab') return 'e.g. Slab Culvert @ Km 197+200';
+    if (structKey === 'bridge') return 'e.g. Wabe Bridge @ Km 198+450';
+    return 'From 210+000';
+  };
+
+  const ensureSectionVisible = useCallback((sectionId: string) => {
+    setSections(prev => {
+      if (prev.some(s => s.id === sectionId)) return prev;
+      const standardMatch = WORK_SECTIONS.find(s => s.id === sectionId);
+      if (!standardMatch) return prev;
+      const updated = deduplicateSections([...prev, standardMatch]).sort((a, b) => {
+        const idxA = WORK_SECTIONS.findIndex(s => s.id === a.id);
+        const idxB = WORK_SECTIONS.findIndex(s => s.id === b.id);
+        return (idxA !== -1 ? idxA : 999) - (idxB !== -1 ? idxB : 999);
+      });
+      try {
+        localStorage.setItem(`era_active_sections_${project.id}`, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  }, [project.id]);
+
+  // Handlers for activity rows (unified for Roadwork & Special Structures)
+  const handleAddRowAt = (
+    sectionId: string,
+    locationPreset?: string,
+    options?: {
+      date?: string;
+      description?: string;
+      side?: string;
+      stageName?: string;
+      stagePct?: number;
+      status?: DailyActivityRecord['status'];
+      scrollIntoView?: boolean;
+      skipAutoSave?: boolean;
+      updateIfExistsOnDate?: boolean;
+    }
+  ): DailyActivityRecord | null => {
     const baseActivities = latestStateRef.current.activities;
+    const targetDate = options?.date || selectedDate;
     const defaultUnit = getDefaultUnit(sectionId);
     let loc = locationPreset || '';
     let actName =
       sections.find(s => s.id === sectionId)?.name ||
       WORK_SECTIONS.find(s => s.id === sectionId)?.name ||
       '';
-    let desc = '';
-    let stage: string | undefined = undefined;
+    let desc = options?.description?.trim() || '';
+    let stage: string | undefined = options?.stageName?.trim() || undefined;
 
-    const isPipe = sectionId === '14';
-    const isBox = sectionId === '15' || sectionId === '14.1';
-    const isSlab = sectionId === '16' || sectionId === '14.2';
-    const isBridge = sectionId === '17';
+    const structKey = getStructureKeyForSection(sectionId);
+    const isPipe = structKey === 'pipe';
+    const isBox = structKey === 'box';
+    const isSlab = structKey === 'slab';
+    const isBridge = structKey === 'bridge';
 
-    const structKey: SubTableKey | null = isPipe ? 'pipe' : isBox ? 'box' : isSlab ? 'slab' : isBridge ? 'bridge' : null;
     if (structKey) {
       const cleanedPreset = cleanLocationLabel(locationPreset);
-      if (cleanedPreset && findDuplicateStructureLocation(baseActivities, structKey, cleanedPreset, selectedDate)) {
+      const existingOnDate = cleanedPreset
+        ? findDuplicateStructureLocation(baseActivities, structKey, cleanedPreset, targetDate)
+        : undefined;
+      if (existingOnDate) {
+        if (options?.updateIfExistsOnDate) {
+          const validStages = STRUCTURE_STAGE_LABELS[structKey];
+          const chosenStage = stage && validStages.includes(stage) ? stage : validStages[0];
+          const priorRec = getPreviousRecordForLocation(baseActivities, structKey, cleanedPreset, targetDate);
+          const weights = resolveStructureWeightsPct(
+            structKey,
+            existingOnDate.stageWeights ?? priorRec?.stageWeights,
+            project.structureStageWeights?.[structKey]
+          );
+          const stageVals = [...getStructureStageValues(structKey, existingOnDate, 0)];
+          const stageIdx = validStages.indexOf(chosenStage);
+          if (stageIdx >= 0 && options?.stagePct !== undefined && Number.isFinite(options.stagePct)) {
+            stageVals[stageIdx] = Math.min(100, Math.max(0, Number(options.stagePct)));
+          }
+          const prevFallback = isBridge ? (existingOnDate.bridgePrevious ?? 0) : (existingOnDate.pipePreviousPct ?? 0);
+          const metrics = computeStructureStageMetrics(structKey, stageVals, prevFallback, priorRec, weights);
+          const nextStatus: DailyActivityRecord['status'] =
+            metrics.isComplete ? 'Completed' : (options?.status || 'In Progress');
+
+          const updatedRow: DailyActivityRecord = {
+            ...existingOnDate,
+            description: desc || `${cleanedPreset} - ${chosenStage}`,
+            stageWeights: weights,
+            structureToDateNo: metrics.toDateNo,
+            quantityExecuted: metrics.dailyExecutedNo,
+            metricKm: metrics.dailyExecutedNo,
+            unit: 'No.',
+            status: nextStatus,
+            isComplete: metrics.isComplete || nextStatus === 'Completed',
+            updatedAt: new Date().toISOString(),
+            ...(isPipe ? {
+              pipeSelectedStage: chosenStage,
+              pipeExcavationPct: stageVals[0] ?? 0,
+              pipeMasonryPct: stageVals[1] ?? 0,
+              pipePavedWaterwayPct: stageVals[2] ?? 0,
+              pipeInstallationPct: stageVals[3] ?? 0,
+              pipeBackfillPct: stageVals[4] ?? 0,
+              pipePreviousPct: metrics.previousPct,
+              pipeDailyProgressPct: metrics.dailyProgressPct,
+              pipeToDatePct: metrics.toDatePct
+            } : {}),
+            ...(isBox ? {
+              boxCulvertSelectedStage: chosenStage,
+              boxExcavationPct: stageVals[0] ?? 0,
+              boxBottomSlabPct: stageVals[1] ?? 0,
+              boxWallsPct: stageVals[2] ?? 0,
+              boxTopSlabPct: stageVals[3] ?? 0,
+              boxWingwallsPct: stageVals[4] ?? 0,
+              boxBackfillPct: stageVals[5] ?? 0,
+              pipePreviousPct: metrics.previousPct,
+              pipeDailyProgressPct: metrics.dailyProgressPct,
+              pipeToDatePct: metrics.toDatePct
+            } : {}),
+            ...(isSlab ? {
+              slabCulvertSelectedStage: chosenStage,
+              slabExcavationPct: stageVals[0] ?? 0,
+              slabAbutmentPct: stageVals[1] ?? 0,
+              slabDeckPct: stageVals[2] ?? 0,
+              slabWingwallsPct: stageVals[3] ?? 0,
+              slabPitchingPct: stageVals[4] ?? 0,
+              slabBackfillPct: stageVals[5] ?? 0,
+              pipePreviousPct: metrics.previousPct,
+              pipeDailyProgressPct: metrics.dailyProgressPct,
+              pipeToDatePct: metrics.toDatePct
+            } : {}),
+            ...(isBridge ? {
+              bridgeSelectedStage: chosenStage,
+              bridgeFoundationPct: stageVals[0] ?? 0,
+              bridgeAbutmentPct: stageVals[1] ?? 0,
+              bridgePierPct: stageVals[2] ?? 0,
+              bridgeGirderPct: stageVals[3] ?? 0,
+              bridgeSlabPct: stageVals[4] ?? 0,
+              bridgeApproachPct: stageVals[5] ?? 0,
+              bridgePrevious: metrics.previousPct,
+              bridgeDailyProgress: metrics.dailyProgressPct,
+              bridgeToDate: metrics.toDatePct
+            } : {})
+          };
+
+          const updatedList = baseActivities.map(a => (a.id === existingOnDate.id ? updatedRow : a));
+          syncFutureDates(structKey, cleanedPreset, targetDate, updatedList, project.structureStageWeights?.[structKey]);
+          ensureSectionVisible(sectionId);
+          if (workRegisterActivityFilter !== 'ALL' && workRegisterActivityFilter !== sectionId) {
+            setWorkRegisterActivityFilter('ALL');
+          }
+          if (workRegisterStatusFilter !== 'ALL') {
+            setWorkRegisterStatusFilter('ALL');
+          }
+          if (searchQuery.trim()) {
+            setSearchQuery('');
+          }
+          expandStructureView(structKey);
+          if (targetDate === selectedDate && isNoWorkDay) {
+            setIsNoWorkDay(false);
+          }
+          if (!options?.skipAutoSave) {
+            triggerDebouncedSave(updatedList, `Updated ${chosenStage} for ${cleanedPreset}`);
+          }
+          if (options?.scrollIntoView) {
+            setTimeout(() => {
+              document.getElementById(`special-structure-${structKey}`)?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'nearest'
+              });
+            }, 100);
+          }
+          return updatedRow;
+        }
         showNotice(
           'warning',
-          `Duplicate location blocked: "${cleanedPreset}" already exists on ${selectedDate}. Every location must be unique.`,
+          `Duplicate location blocked: "${cleanedPreset}" already exists on ${targetDate}. Every location must be unique.`,
           4000
         );
-        return;
+        return null;
       }
+      const validStages = STRUCTURE_STAGE_LABELS[structKey];
+      const chosenStage = stage && validStages.includes(stage) ? stage : validStages[0];
+      stage = chosenStage;
+
       if (isPipe) {
-        loc = generateUniqueStructureLocation(baseActivities, 'pipe', selectedDate, cleanedPreset || '200+313');
+        loc = generateUniqueStructureLocation(baseActivities, 'pipe', targetDate, cleanedPreset || '200+313');
         actName = 'RCP Pipe Construction';
-        desc = `RCP Culvert at Stn ${loc} - Excavation`;
-        stage = 'Excavation';
+        desc = desc || `RCP Culvert at Stn ${loc} - ${chosenStage}`;
       } else if (isBox) {
-        loc = generateUniqueStructureLocation(baseActivities, 'box', selectedDate, cleanedPreset || 'Box Culvert @ Km 195+600 (2x2m)');
+        loc = generateUniqueStructureLocation(baseActivities, 'box', targetDate, cleanedPreset || 'Box Culvert @ Km 195+600 (2x2m)');
         actName = 'Box Culvert Construction';
-        desc = `Box Culvert at ${loc} - Excavation & Blinding`;
-        stage = 'Excavation & Blinding';
+        desc = desc || `Box Culvert at ${loc} - ${chosenStage}`;
       } else if (isSlab) {
-        loc = generateUniqueStructureLocation(baseActivities, 'slab', selectedDate, cleanedPreset || 'Slab Culvert @ Km 197+200 (Span 4m)');
+        loc = generateUniqueStructureLocation(baseActivities, 'slab', targetDate, cleanedPreset || 'Slab Culvert @ Km 197+200 (Span 4m)');
         actName = 'Slab Culvert Construction';
-        desc = `Slab Culvert at ${loc} - Excavation & Footing`;
-        stage = 'Excavation & Footing';
+        desc = desc || `Slab Culvert at ${loc} - ${chosenStage}`;
       } else if (isBridge) {
-        loc = generateUniqueStructureLocation(baseActivities, 'bridge', selectedDate, cleanedPreset || 'Bridge @ Km 198+450');
+        loc = generateUniqueStructureLocation(baseActivities, 'bridge', targetDate, cleanedPreset || 'Bridge @ Km 198+450');
         actName = 'Bridge Construction';
-        desc = `${loc} - Foundation`;
-        stage = 'Foundation';
+        desc = desc || `${loc} - ${chosenStage}`;
       }
     }
 
     const isExplicitPreset = Boolean(cleanLocationLabel(locationPreset));
     const priorRecord = structKey && isExplicitPreset
-      ? getPreviousRecordForLocation(baseActivities, structKey, loc, selectedDate)
+      ? getPreviousRecordForLocation(baseActivities, structKey, loc, targetDate)
       : undefined;
     const initialWeights = structKey
       ? resolveStructureWeightsPct(structKey, priorRecord?.stageWeights, project.structureStageWeights?.[structKey])
       : undefined;
     const inheritedStages = structKey
-      ? getStructureStageValues(structKey, priorRecord, 0)
+      ? [...getStructureStageValues(structKey, priorRecord, 0)]
       : [];
+
+    if (structKey && stage && options?.stagePct !== undefined && Number.isFinite(options.stagePct)) {
+      const stageIdx = STRUCTURE_STAGE_LABELS[structKey].indexOf(stage);
+      if (stageIdx >= 0) {
+        const clampedPct = Math.min(100, Math.max(0, Number(options.stagePct)));
+        inheritedStages[stageIdx] = Math.max(inheritedStages[stageIdx] ?? 0, clampedPct);
+      }
+    }
+
     const initialMetrics = structKey
       ? computeStructureStageMetrics(structKey, inheritedStages, 0, priorRecord, initialWeights)
       : undefined;
 
+    const resolvedStatus: DailyActivityRecord['status'] =
+      options?.status || (initialMetrics?.isComplete ? 'Completed' : 'In Progress');
+
     const newAct: DailyActivityRecord = {
       id: 'act_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-      date: selectedDate,
+      date: targetDate,
       activityType: sectionId,
       activityName: actName,
       description: desc,
@@ -1809,19 +2027,47 @@ export default function DailyActivitiesView({
       structureToDateNo: initialMetrics?.toDateNo,
       quantityExecuted: structKey ? (initialMetrics?.dailyExecutedNo ?? 0) : undefined,
       metricKm: structKey ? (initialMetrics?.dailyExecutedNo ?? 0) : undefined,
-      side: 'Full Width',
-      unit: (isPipe || isBox || isSlab || isBridge) ? 'No.' : defaultUnit,
+      side: options?.side || 'Full Width',
+      unit: structKey ? 'No.' : defaultUnit,
       qcStatus: 'Approved',
-      status: 'Draft',
+      status: resolvedStatus,
+      isComplete: resolvedStatus === 'Completed' || Boolean(initialMetrics?.isComplete),
       weatherCondition: weather,
       workingHours: 8.0,
       createdAt: new Date().toISOString(),
       equipmentList: []
     };
 
+    ensureSectionVisible(sectionId);
+    if (workRegisterActivityFilter !== 'ALL' && workRegisterActivityFilter !== sectionId) {
+      setWorkRegisterActivityFilter('ALL');
+    }
+    if (workRegisterStatusFilter !== 'ALL') {
+      setWorkRegisterStatusFilter('ALL');
+    }
+    if (searchQuery.trim()) {
+      setSearchQuery('');
+    }
+    if (structKey) {
+      expandStructureView(structKey);
+    }
+
     const updatedList = [...baseActivities, newAct];
-    if (isNoWorkDay) setIsNoWorkDay(false);
-    triggerDebouncedSave(updatedList, `Added row to section ${sectionId}`);
+    if (targetDate === selectedDate && isNoWorkDay) {
+      setIsNoWorkDay(false);
+    }
+    if (!options?.skipAutoSave) {
+      triggerDebouncedSave(updatedList, `Added row to section ${sectionId}`);
+    }
+    if (structKey && options?.scrollIntoView) {
+      setTimeout(() => {
+        document.getElementById(`special-structure-${structKey}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest'
+        });
+      }, 100);
+    }
+    return newAct;
   };
 
   const handleDeleteRow = (id: string) => {
@@ -1973,32 +2219,182 @@ export default function DailyActivitiesView({
     [sections]
   );
 
-  useEffect(() => {
-    if (roadworkSections.length > 0 && !roadworkSections.some(s => s.id === inlineQuickSectionId)) {
-      setInlineQuickSectionId(roadworkSections[0].id);
-    }
-  }, [roadworkSections, inlineQuickSectionId]);
+  const structureSections = useMemo(() => {
+    const activeSpecials = sections.filter(s => s.isSpecial || ['14', '15', '16', '17', '14.1', '14.2'].includes(s.id));
+    const standardSpecials = WORK_SECTIONS.filter(s => s.isSpecial || ['14', '15', '16', '17'].includes(s.id));
+    const byId = new Map<string, WorkRegisterSectionDef>();
+    activeSpecials.forEach(s => byId.set(s.id, s));
+    standardSpecials.forEach(s => {
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    });
+    return Array.from(byId.values());
+  }, [sections]);
 
-  const handleOpenQuickLogModal = () => {
+  const allQuickSections = useMemo(
+    () => [...roadworkSections, ...structureSections],
+    [roadworkSections, structureSections]
+  );
+
+  useEffect(() => {
+    if (allQuickSections.length > 0 && !allQuickSections.some(s => s.id === inlineQuickSectionId)) {
+      setInlineQuickSectionId(allQuickSections[0].id);
+    }
+  }, [allQuickSections, inlineQuickSectionId]);
+
+  const inlineStructKey = getStructureKeyForSection(inlineQuickSectionId);
+  const inlineIncompleteStations = useMemo(
+    () =>
+      inlineStructKey
+        ? getIncompleteStructureStations(
+            activities,
+            inlineStructKey,
+            selectedDate,
+            project.structureStageWeights?.[inlineStructKey]
+          )
+        : [],
+    [activities, inlineStructKey, selectedDate, project.structureStageWeights]
+  );
+
+  const quickLogStructKeyMemo = getStructureKeyForSection(quickLogSectionId);
+  const quickLogIncompleteStations = useMemo(
+    () =>
+      quickLogStructKeyMemo
+        ? getIncompleteStructureStations(
+            activities,
+            quickLogStructKeyMemo,
+            quickLogDate || selectedDate,
+            project.structureStageWeights?.[quickLogStructKeyMemo]
+          )
+        : [],
+    [activities, quickLogStructKeyMemo, quickLogDate, selectedDate, project.structureStageWeights]
+  );
+
+  useEffect(() => {
+    if (!inlineStructKey) {
+      setInlineQuickStage('');
+      return;
+    }
+    if (inlineIncompleteStations.length === 0) {
+      if (inlineQuickStationMode !== 'new') {
+        setInlineQuickStationMode('new');
+      }
+      const stages = STRUCTURE_STAGE_LABELS[inlineStructKey];
+      setInlineQuickStage(prev => (prev && stages.includes(prev) ? prev : stages[0]));
+      return;
+    }
+    if (inlineQuickStationMode === 'existing') {
+      const matched = inlineIncompleteStations.find(
+        s => normalizeLocationKey(s.location) === normalizeLocationKey(inlineQuickFrom)
+      );
+      const active = matched || inlineIncompleteStations[0];
+      if (!matched) {
+        setInlineQuickFrom(active.location);
+      }
+      const incompleteLabels = active.incompleteStages.map(st => st.label);
+      setInlineQuickStage(prev =>
+        prev && incompleteLabels.includes(prev) ? prev : (incompleteLabels[0] || STRUCTURE_STAGE_LABELS[inlineStructKey][0])
+      );
+    } else {
+      const stages = STRUCTURE_STAGE_LABELS[inlineStructKey];
+      setInlineQuickStage(prev => (prev && stages.includes(prev) ? prev : stages[0]));
+    }
+  }, [inlineStructKey, inlineIncompleteStations, inlineQuickStationMode, inlineQuickFrom]);
+
+  useEffect(() => {
+    if (!isQuickLogModalOpen || !quickLogStructKeyMemo) return;
+    if (quickLogIncompleteStations.length === 0) {
+      if (quickLogStationMode !== 'new') {
+        setQuickLogStationMode('new');
+      }
+      const stages = STRUCTURE_STAGE_LABELS[quickLogStructKeyMemo];
+      setQuickLogStage(prev => (prev && stages.includes(prev) ? prev : stages[0]));
+      return;
+    }
+    if (quickLogStationMode === 'existing') {
+      const matched = quickLogIncompleteStations.find(
+        s => normalizeLocationKey(s.location) === normalizeLocationKey(quickLogStationFrom)
+      );
+      const active = matched || quickLogIncompleteStations[0];
+      if (!matched) {
+        setQuickLogStationFrom(active.location);
+      }
+      const incompleteLabels = active.incompleteStages.map(st => st.label);
+      setQuickLogStage(prev =>
+        prev && incompleteLabels.includes(prev)
+          ? prev
+          : (incompleteLabels[0] || STRUCTURE_STAGE_LABELS[quickLogStructKeyMemo][0])
+      );
+    } else {
+      const stages = STRUCTURE_STAGE_LABELS[quickLogStructKeyMemo];
+      setQuickLogStage(prev => (prev && stages.includes(prev) ? prev : stages[0]));
+    }
+  }, [isQuickLogModalOpen, quickLogStructKeyMemo, quickLogIncompleteStations, quickLogStationMode, quickLogStationFrom]);
+
+  const handleOpenQuickLogModal = (presetSectionId?: string) => {
     const preferredSection =
+      (presetSectionId
+        ? allQuickSections.find(s => s.id === presetSectionId)
+        : undefined) ||
       (workRegisterActivityFilter !== 'ALL'
-        ? roadworkSections.find(s => s.id === workRegisterActivityFilter)
+        ? allQuickSections.find(s => s.id === workRegisterActivityFilter)
         : undefined) ||
       roadworkSections[0] ||
-      sections[0] ||
+      allQuickSections[0] ||
       WORK_SECTIONS[0];
 
+    const sKey = getStructureKeyForSection(preferredSection.id);
+    const initialIncomplete = sKey
+      ? getIncompleteStructureStations(
+          latestStateRef.current.activities,
+          sKey,
+          selectedDate,
+          project.structureStageWeights?.[sKey]
+        )
+      : [];
     setQuickLogDate(selectedDate);
     setQuickLogSectionId(preferredSection.id);
     setQuickLogUnit(getDefaultUnit(preferredSection.id));
     setQuickLogDesc('');
-    setQuickLogStationFrom('');
+    if (sKey && initialIncomplete.length > 0) {
+      setQuickLogStationMode('existing');
+      setQuickLogStationFrom(initialIncomplete[0].location);
+      setQuickLogStage(initialIncomplete[0].incompleteStages[0]?.label || STRUCTURE_STAGE_LABELS[sKey][0]);
+    } else {
+      setQuickLogStationMode('new');
+      setQuickLogStationFrom('');
+      setQuickLogStage(sKey ? STRUCTURE_STAGE_LABELS[sKey][0] : '');
+    }
     setQuickLogStationTo('');
     setQuickLogSide('Full Width');
     setQuickLogQty('');
+    setQuickLogStagePct('');
     setQuickLogStatus('In Progress');
     setQuickLogError(null);
     setIsQuickLogModalOpen(true);
+  };
+
+  const handleQuickAddAction = (sectionId: string) => {
+    if (isReadonly) return;
+    const sKey = getStructureKeyForSection(sectionId);
+    const created = handleAddRowAt(sectionId, undefined, {
+      status: 'In Progress',
+      scrollIntoView: Boolean(sKey)
+    });
+    if (!created) return;
+    const secDef = allQuickSections.find(s => s.id === sectionId) || WORK_SECTIONS.find(s => s.id === sectionId);
+    const secTitle = secDef ? `${secDef.customLabel || secDef.id}. ${secDef.name}` : `Sec ${sectionId}`;
+    const locNote =
+      created.bridgeLocation ||
+      created.pipeLocation ||
+      created.boxCulvertLocation ||
+      created.slabCulvertLocation;
+    showNotice(
+      'success',
+      locNote
+        ? `Added ${secTitle} (${locNote}) — edit station or stage below.`
+        : `Added new row under ${secTitle}.`,
+      3500
+    );
   };
 
   const buildActivityForSection = (params: {
@@ -2048,7 +2444,47 @@ export default function DailyActivitiesView({
     e.preventDefault();
     if (isReadonly) return;
     const secId = inlineQuickSectionId || roadworkSections[0]?.id || '1';
-    const targetSec = sections.find(s => s.id === secId) || WORK_SECTIONS[0];
+    const targetSec = allQuickSections.find(s => s.id === secId) || WORK_SECTIONS[0];
+    const sKey = getStructureKeyForSection(targetSec.id);
+
+    if (sKey) {
+      const stagePctNum = inlineQuickStagePct.trim() !== ''
+        ? Math.min(100, Math.max(0, parseFloat(inlineQuickStagePct) || 0))
+        : undefined;
+      const isSelectingExisting = inlineQuickStationMode === 'existing' && Boolean(inlineQuickFrom.trim());
+      const created = handleAddRowAt(targetSec.id, inlineQuickFrom.trim() || undefined, {
+        description: inlineQuickDesc.trim() || undefined,
+        stageName: inlineQuickStage || undefined,
+        stagePct: stagePctNum,
+        status: stagePctNum === 100 && inlineQuickStage === STRUCTURE_STAGE_LABELS[sKey][STRUCTURE_STAGE_LABELS[sKey].length - 1]
+          ? 'Completed'
+          : 'In Progress',
+        scrollIntoView: true,
+        updateIfExistsOnDate: isSelectingExisting
+      });
+      if (!created) return;
+      setInlineQuickDesc('');
+      if (!isSelectingExisting) {
+        setInlineQuickFrom('');
+        setInlineQuickStationMode('existing');
+      }
+      setInlineQuickTo('');
+      setInlineQuickQty('');
+      setInlineQuickStagePct('');
+      const locLabel =
+        created.bridgeLocation ||
+        created.pipeLocation ||
+        created.boxCulvertLocation ||
+        created.slabCulvertLocation ||
+        created.startStationKm;
+      showNotice(
+        'success',
+        `${isSelectingExisting ? 'Logged progress for' : 'Added'} ${targetSec.customLabel || targetSec.id}. ${targetSec.name} (${locLabel}).`,
+        3200
+      );
+      return;
+    }
+
     const qtyVal = parseFloat(inlineQuickQty) || 0;
     const newAct = buildActivityForSection({
       date: selectedDate,
@@ -2060,6 +2496,16 @@ export default function DailyActivitiesView({
       unit: getDefaultUnit(targetSec.id),
       status: 'In Progress'
     });
+    ensureSectionVisible(targetSec.id);
+    if (workRegisterActivityFilter !== 'ALL' && workRegisterActivityFilter !== targetSec.id) {
+      setWorkRegisterActivityFilter('ALL');
+    }
+    if (workRegisterStatusFilter !== 'ALL' && workRegisterStatusFilter !== 'In Progress') {
+      setWorkRegisterStatusFilter('ALL');
+    }
+    if (searchQuery.trim()) {
+      setSearchQuery('');
+    }
     const updatedList = [...latestStateRef.current.activities, newAct];
     if (isNoWorkDay) setIsNoWorkDay(false);
     triggerDebouncedSave(updatedList, `Added activity row to Sec ${targetSec.id}`);
@@ -2072,21 +2518,70 @@ export default function DailyActivitiesView({
 
   const handleSubmitQuickLog = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedDesc = quickLogDesc.trim();
     if (!quickLogDate) {
       setQuickLogError('Please select a date.');
       return;
     }
-    if (!trimmedDesc) {
-      setQuickLogError('Please enter a work description.');
-      return;
-    }
 
     const targetSection =
-      sections.find(s => s.id === quickLogSectionId) ||
+      allQuickSections.find(s => s.id === quickLogSectionId) ||
       roadworkSections[0] ||
       WORK_SECTIONS[0];
 
+    const sKey = getStructureKeyForSection(targetSection.id);
+
+    if (sKey) {
+      const stagePctNum = quickLogStagePct.trim() !== ''
+        ? Math.min(100, Math.max(0, parseFloat(quickLogStagePct) || 0))
+        : undefined;
+      const isSelectingExisting = quickLogStationMode === 'existing' && Boolean(quickLogStationFrom.trim());
+      const created = handleAddRowAt(targetSection.id, quickLogStationFrom.trim() || undefined, {
+        date: quickLogDate,
+        description: quickLogDesc.trim() || undefined,
+        side: quickLogSide,
+        stageName: quickLogStage || undefined,
+        stagePct: stagePctNum,
+        status: quickLogStatus,
+        scrollIntoView: true,
+        skipAutoSave: quickLogDate !== selectedDate,
+        updateIfExistsOnDate: isSelectingExisting
+      });
+      if (!created) return;
+
+      if (quickLogDate !== selectedDate) {
+        const base = latestStateRef.current.activities;
+        const updatedList = base.some(a => a.id === created.id)
+          ? base.map(a => (a.id === created.id ? created : a))
+          : [...base, created];
+        setActivities(updatedList);
+        latestStateRef.current.activities = updatedList;
+        commitDailySync(undefined, updatedList, `Logged ${targetSection.name} for ${quickLogDate}`);
+        setSelectedDate(quickLogDate);
+      }
+
+      const locLabel =
+        created.bridgeLocation ||
+        created.pipeLocation ||
+        created.boxCulvertLocation ||
+        created.slabCulvertLocation ||
+        created.startStationKm;
+
+      setIsQuickLogModalOpen(false);
+      setQuickLogDesc('');
+      setQuickLogStationFrom('');
+      setQuickLogStationTo('');
+      setQuickLogQty('');
+      setQuickLogStagePct('');
+      setQuickLogError(null);
+      showNotice(
+        'success',
+        `Logged ${targetSection.customLabel || targetSection.id}. ${targetSection.name} (${locLabel}) for ${quickLogDate}.`,
+        3500
+      );
+      return;
+    }
+
+    const trimmedDesc = quickLogDesc.trim() || targetSection.name;
     const qtyVal = parseFloat(quickLogQty) || 0;
     const newAct = buildActivityForSection({
       date: quickLogDate,
@@ -2099,6 +2594,17 @@ export default function DailyActivitiesView({
       unit: quickLogUnit || getDefaultUnit(targetSection.id),
       status: quickLogStatus
     });
+
+    ensureSectionVisible(targetSection.id);
+    if (workRegisterActivityFilter !== 'ALL' && workRegisterActivityFilter !== targetSection.id) {
+      setWorkRegisterActivityFilter('ALL');
+    }
+    if (workRegisterStatusFilter !== 'ALL' && workRegisterStatusFilter !== quickLogStatus) {
+      setWorkRegisterStatusFilter('ALL');
+    }
+    if (searchQuery.trim()) {
+      setSearchQuery('');
+    }
 
     const updatedList = [...latestStateRef.current.activities, newAct];
     setActivities(updatedList);
@@ -2675,9 +3181,9 @@ export default function DailyActivitiesView({
         </div>
 
         {/* UNIFIED DAILY WORKSPACE HEADER, REPORTING CONTEXT & HAIRLINE KPI STRIP */}
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden divide-y divide-slate-200 dark:divide-slate-800 print:border-none">
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800 print:border-none">
           {/* 1. HEADER & PRIMARY ACTIONS */}
-          <div className="px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+          <div className="px-4 py-3.5 sm:px-5 rounded-t-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
                 <ClipboardList className="w-4 h-4" />
@@ -2706,71 +3212,140 @@ export default function DailyActivitiesView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {/* Summarized Report & Workspace Tools Dropdown */}
+              <div ref={headerMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setIsHeaderMenuOpen(prev => !prev)}
+                  aria-expanded={isHeaderMenuOpen}
+                  aria-haspopup="menu"
+                  className="bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Tools &amp; Export</span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isHeaderMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {isHeaderMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs"
+                  >
+                    <div className="px-3 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                      Reports &amp; Export
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        handleDownloadDprPdf(selectedDate);
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-2.5 transition cursor-pointer"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                      <span>Download DPR PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        handleExportCSV();
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-2.5 transition cursor-pointer"
+                    >
+                      <DownloadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>Export CSV Sheet</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        setPrintTargetDate(selectedDate);
+                        setIsPrintSpecificDayOpen(true);
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-2.5 transition cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
+                      <span>Print Report…</span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <div className="px-3 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                      Workspace Setup
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        setIsTemplateModalOpen(true);
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 transition cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span>Activity Templates</span>
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">{templates.length}</span>
+                    </button>
+                    {!isReadonly && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false);
+                          setIsAddSectionOpen(true);
+                        }}
+                        className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-2.5 transition cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>Manage Work Sections…</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        setShowPartyEditor(prev => !prev);
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 transition cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Users className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        <span>{showPartyEditor ? 'Hide Project Parties' : 'Edit Project Parties'}</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {!isReadonly && (
                 <>
                   <button
                     type="button"
-                    onClick={handleOpenQuickLogModal}
-                    className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3.5 py-2 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                    title="Log a new daily construction activity with section, station, and quantity"
-                  >
-                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                    <span>Log Activity</span>
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={handleSaveAndSyncNow}
-                    className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                    title="Save Daily Site Log & Daily Notes and sync immediately to Comprehensive Analysis & Monthly Cumulative"
+                    className="bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    title="Save Daily Site Log & Daily Notes and sync immediately"
                   >
                     <Save className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                     <span>Save &amp; Sync</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenQuickLogModal()}
+                    className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3.5 py-2 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    title="Log a new daily construction activity or structure"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Log Activity</span>
+                  </button>
                 </>
               )}
-
-              <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-0.5 gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => setIsTemplateModalOpen(true)}
-                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md px-2.5 py-1.5 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Load or save reusable daily activity templates"
-                >
-                  <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                  <span>Templates ({templates.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportCSV}
-                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md px-2.5 py-1.5 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Export Current Day Report as CSV"
-                >
-                  <DownloadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadDprPdf(selectedDate)}
-                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md px-2.5 py-1.5 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Download Official Daily Progress Report (A4 PDF)"
-                >
-                  <FileDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                  <span>DPR PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPrintTargetDate(selectedDate);
-                    setIsPrintSpecificDayOpen(true);
-                  }}
-                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-md px-2.5 py-1.5 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Print or choose another date for Daily Progress Report"
-                >
-                  <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-                  <span>Print</span>
-                </button>
-              </div>
             </div>
           </div>
 
@@ -2912,20 +3487,23 @@ export default function DailyActivitiesView({
                   <option value="Night Shift">Night Shift</option>
                   <option value="Extended / Overtime">Overtime</option>
                 </select>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPartyEditor(!showPartyEditor)}
-                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition"
-                >
-                  <span>{showPartyEditor ? 'Hide Parties' : 'Parties'}</span>
-                  {showPartyEditor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
               </div>
             </div>
 
             {/* Collapsible Project Parties Editor */}
             <div className={`${showPartyEditor ? 'grid pt-2.5 border-t border-slate-100 dark:border-slate-800' : 'hidden print:grid'} grid-cols-1 md:grid-cols-2 gap-2.5 text-xs`}>
+              {showPartyEditor && (
+                <div className="md:col-span-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 print:hidden">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">Contract Parties &amp; Project Title</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowPartyEditor(false)}
+                    className="text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <span className="text-slate-500 dark:text-slate-400 w-32 font-medium text-[11px]">Employer / Client:</span>
@@ -2974,7 +3552,7 @@ export default function DailyActivitiesView({
           </div>
 
           {/* 3. HAIRLINE-DIVIDED 4-METRIC DAILY SNAPSHOT STRIP */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/40 dark:bg-slate-900/40 print:grid-cols-4">
+          <div className="rounded-b-xl overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/40 dark:bg-slate-900/40 print:grid-cols-4">
             {/* Metric 1: Daily Km Accomplishment */}
             <div className="px-4 py-3 flex flex-col justify-between gap-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -3245,22 +3823,22 @@ export default function DailyActivitiesView({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(activeTab === 'all' || activeTab === 'register') && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowActiveOnly(!showActiveOnly)}
-                  className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
-                    showActiveOnly
-                      ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      : 'bg-blue-600 text-white border-blue-600'
-                  }`}
-                  title="Toggle between showing only sections with work today vs all activity sections"
-                >
-                  {showActiveOnly ? `Active Sections Only` : `Showing All ${sections.length} Sections`}
-                </button>
+          {(activeTab === 'all' || activeTab === 'register') && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowActiveOnly(!showActiveOnly)}
+                className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  showActiveOnly
+                    ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    : 'bg-blue-600 text-white border-blue-600'
+                }`}
+                title="Switch between active sections today and all road/structure sections"
+              >
+                {showActiveOnly ? 'Active Only' : `All ${sections.length} Sections`}
+              </button>
 
+              {!isReadonly && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3279,20 +3857,9 @@ export default function DailyActivitiesView({
                   <Sliders className="w-3.5 h-3.5" />
                   <span>{isBulkEditMode ? 'Exit Bulk Edit' : 'Bulk Edit'}</span>
                 </button>
-              </>
-            )}
-
-            {!isReadonly && (
-              <button
-                type="button"
-                onClick={() => setIsAddSectionOpen(true)}
-                className="text-xs text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 font-semibold inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Manage Sections</span>
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* BULK EDIT ACTION BAR (WHEN BULK EDIT MODE ACTIVE) */}
@@ -3458,11 +4025,17 @@ export default function DailyActivitiesView({
 
         {/* 1. WORK REGISTER TABLE (SEARCH + STATUS FILTER + STRUCTURED SUMMARY) */}
         <div className={(activeTab === 'all' || activeTab === 'register') ? 'space-y-5' : 'hidden print:block space-y-5'}>
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="px-4 py-3.5 bg-slate-100/70 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-3">
-              <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
-                1. Work Register &amp; Daily Execution Summary
-              </h3>
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-3">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
+                  1. Work Register &amp; Daily Execution Summary
+                </h3>
+                <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {currentActivities.length} {currentActivities.length === 1 ? 'entry' : 'entries'}
+                </span>
+              </div>
 
               <div className="flex flex-wrap items-center gap-2 print:hidden">
                 {/* Filter by Activity */}
@@ -3601,114 +4174,292 @@ export default function DailyActivitiesView({
               </div>
             )}
 
-            {/* 1-LINE INLINE QUICK-ADD BAR (ADD TO ANY ROADWORK SECTION DIRECTLY) */}
-            {!isReadonly && roadworkSections.length > 0 && (
-              <form
-                onSubmit={handleInlineQuickAdd}
-                className="px-4 py-2.5 bg-slate-50/60 dark:bg-slate-800/30 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(180px,1.2fr)_minmax(180px,1.5fr)_minmax(150px,1fr)_96px_auto] items-center gap-2 text-xs print:hidden"
-              >
-                <select
-                  value={inlineQuickSectionId}
-                  onChange={e => setInlineQuickSectionId(e.target.value)}
-                  aria-label="Activity Section for quick add"
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
-                >
-                  {roadworkSections.map(s => (
-                    <option key={`inline-sec-${s.id}`} value={s.id}>
-                      {s.customLabel || s.id}. {s.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={inlineQuickDesc}
-                  onChange={e => setInlineQuickDesc(e.target.value)}
-                  placeholder="Work description (optional)…"
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
-                />
-                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                  <input
-                    type="text"
-                    value={inlineQuickFrom}
-                    onChange={e => setInlineQuickFrom(e.target.value)}
-                    placeholder="From 210+000"
-                    aria-label="From station"
-                    className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
-                  />
-                  <span className="text-slate-400 font-semibold">–</span>
-                  <input
-                    type="text"
-                    value={inlineQuickTo}
-                    onChange={e => setInlineQuickTo(e.target.value)}
-                    placeholder="To 210+200"
-                    aria-label="To station"
-                    className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
-                  />
-                </div>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={inlineQuickQty}
-                  onChange={e => setInlineQuickQty(e.target.value)}
-                  placeholder={`Qty (${getDefaultUnit(inlineQuickSectionId)})`}
-                  aria-label="Quantity executed"
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
-                />
-                <button
-                  type="submit"
-                  className="bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 text-white rounded-lg px-3 py-1.5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Row</span>
-                </button>
-              </form>
-            )}
+            {/* UNIFIED QUICK-ADD BAR (5-MODE TYPE SWITCHER + 1-LINE FORM) */}
+            {!isReadonly && allQuickSections.length > 0 && (() => {
+              const inlineStructKey = getStructureKeyForSection(inlineQuickSectionId);
+              const inlineStageList = inlineStructKey ? STRUCTURE_STAGE_LABELS[inlineStructKey] : [];
+              const inlineSubmitLabel =
+                inlineStructKey === 'pipe' ? 'Add Pipe' :
+                inlineStructKey === 'box' ? 'Add Box Culvert' :
+                inlineStructKey === 'slab' ? 'Add Slab Culvert' :
+                inlineStructKey === 'bridge' ? 'Add Bridge' :
+                'Add Row';
 
-            {/* GUIDED EMPTY STATE WHEN NO WORK LOGGED TODAY IN ACTIVE-ONLY MODE */}
+              const quickModes: Array<{ key: 'road' | SubTableKey; label: string; sectionId: string }> = [
+                { key: 'road', label: 'Roadwork', sectionId: lastRoadworkSectionIdRef.current || roadworkSections[0]?.id || '1' },
+                { key: 'pipe', label: 'RCP Pipe', sectionId: '14' },
+                { key: 'box', label: 'Box Culvert', sectionId: '15' },
+                { key: 'slab', label: 'Slab Culvert', sectionId: '16' },
+                { key: 'bridge', label: 'Bridge', sectionId: '17' }
+              ];
+              const activeModeKey: 'road' | SubTableKey = inlineStructKey || 'road';
+
+              return (
+                <div className="px-4 py-3 bg-slate-50/50 dark:bg-slate-800/25 border-b border-slate-200 dark:border-slate-800 space-y-2.5 print:hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200/80 dark:border-slate-700/80">
+                      {quickModes.map(mode => {
+                        const isModeActive = activeModeKey === mode.key;
+                        return (
+                          <button
+                            key={`quick-mode-${mode.key}`}
+                            type="button"
+                            onClick={() => {
+                              setInlineQuickSectionId(mode.sectionId);
+                              if (mode.key !== 'road') {
+                                const nextIncomplete = getIncompleteStructureStations(
+                                  activities,
+                                  mode.key,
+                                  selectedDate,
+                                  project.structureStageWeights?.[mode.key]
+                                );
+                                if (nextIncomplete.length > 0) {
+                                  setInlineQuickStationMode('existing');
+                                  setInlineQuickFrom(nextIncomplete[0].location);
+                                  setInlineQuickStage(nextIncomplete[0].incompleteStages[0]?.label || STRUCTURE_STAGE_LABELS[mode.key][0]);
+                                } else {
+                                  setInlineQuickStationMode('new');
+                                  setInlineQuickFrom('');
+                                  setInlineQuickStage(STRUCTURE_STAGE_LABELS[mode.key][0]);
+                                }
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                              isModeActive
+                                ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 border border-slate-200 dark:border-slate-700'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                      {inlineStructKey
+                        ? inlineIncompleteStations.length > 0
+                          ? `${inlineIncompleteStations.length} incomplete ${inlineIncompleteStations.length === 1 ? 'station' : 'stations'} available to update, or add new`
+                          : 'Enter a new station & stage progress to log and expand table below'
+                        : 'Select roadwork section, chainage, and daily output'}
+                    </span>
+                  </div>
+
+                  <form
+                    onSubmit={handleInlineQuickAdd}
+                    className={`grid grid-cols-1 sm:grid-cols-2 ${
+                      inlineStructKey
+                        ? 'lg:grid-cols-[minmax(220px,1.5fr)_minmax(190px,1.1fr)_100px_auto]'
+                        : 'lg:grid-cols-[minmax(190px,1.2fr)_minmax(180px,1.5fr)_minmax(150px,1fr)_96px_auto]'
+                    } items-center gap-2 text-xs`}
+                  >
+                    {!inlineStructKey && (
+                      <select
+                        value={inlineQuickSectionId}
+                        onChange={e => setInlineQuickSectionId(e.target.value)}
+                        aria-label="Roadwork Section for quick add"
+                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
+                      >
+                        {roadworkSections.map(s => (
+                          <option key={`inline-sec-${s.id}`} value={s.id}>
+                            {s.customLabel || s.id}. {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {inlineStructKey ? (() => {
+                      const activeInlineStation =
+                        inlineQuickStationMode === 'existing'
+                          ? inlineIncompleteStations.find(
+                              s => normalizeLocationKey(s.location) === normalizeLocationKey(inlineQuickFrom)
+                            )
+                          : undefined;
+                      const stageChoices = activeInlineStation
+                        ? activeInlineStation.incompleteStages.map(st => ({
+                            value: st.label,
+                            label: `${st.label} (${st.pct}%)`
+                          }))
+                        : inlineStageList.map(st => ({ value: st, label: st }));
+
+                      return (
+                        <>
+                          {inlineIncompleteStations.length > 0 && inlineQuickStationMode === 'existing' ? (
+                            <select
+                              value={activeInlineStation?.location || inlineIncompleteStations[0]?.location || ''}
+                              onChange={e => {
+                                const val = e.target.value;
+                                if (val === '__NEW__') {
+                                  setInlineQuickStationMode('new');
+                                  setInlineQuickFrom('');
+                                  setInlineQuickStage(inlineStageList[0] || '');
+                                  return;
+                                }
+                                setInlineQuickStationMode('existing');
+                                setInlineQuickFrom(val);
+                                const chosen = inlineIncompleteStations.find(
+                                  s => normalizeLocationKey(s.location) === normalizeLocationKey(val)
+                                );
+                                if (chosen?.incompleteStages[0]) {
+                                  setInlineQuickStage(chosen.incompleteStages[0].label);
+                                }
+                              }}
+                              aria-label="Select incomplete structure station"
+                              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
+                            >
+                              {inlineIncompleteStations.map(st => (
+                                <option key={`inline-inc-${normalizeLocationKey(st.location)}`} value={st.location}>
+                                  {st.location} ({st.toDatePct.toFixed(0)}% done)
+                                </option>
+                              ))}
+                              <option value="__NEW__">+ Add new station…</option>
+                            </select>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={inlineQuickFrom}
+                                onChange={e => setInlineQuickFrom(e.target.value)}
+                                placeholder={`New station (${getStructurePlaceholder(inlineStructKey)})`}
+                                aria-label="New structure location or station"
+                                className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                              />
+                              {inlineIncompleteStations.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const first = inlineIncompleteStations[0];
+                                    setInlineQuickStationMode('existing');
+                                    setInlineQuickFrom(first.location);
+                                    if (first.incompleteStages[0]) {
+                                      setInlineQuickStage(first.incompleteStages[0].label);
+                                    }
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                                  title="Select from incomplete added stations"
+                                >
+                                  Existing ({inlineIncompleteStations.length})
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          <select
+                            value={inlineQuickStage || stageChoices[0]?.value || ''}
+                            onChange={e => setInlineQuickStage(e.target.value)}
+                            aria-label="Construction stage"
+                            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
+                          >
+                            {stageChoices.map(st => (
+                              <option key={`inline-stage-${st.value}`} value={st.value}>
+                                Stage: {st.label}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="any"
+                            value={inlineQuickStagePct}
+                            onChange={e => setInlineQuickStagePct(e.target.value)}
+                            placeholder="Stage %"
+                            aria-label="Stage progress percentage"
+                            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                          />
+                        </>
+                      );
+                    })() : (
+                      <>
+                        <input
+                          type="text"
+                          value={inlineQuickDesc}
+                          onChange={e => setInlineQuickDesc(e.target.value)}
+                          placeholder="Work description (optional)…"
+                          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                        />
+                        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
+                          <input
+                            type="text"
+                            value={inlineQuickFrom}
+                            onChange={e => setInlineQuickFrom(e.target.value)}
+                            placeholder="From 210+000"
+                            aria-label="From station"
+                            className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                          />
+                          <span className="text-slate-400 font-semibold">–</span>
+                          <input
+                            type="text"
+                            value={inlineQuickTo}
+                            onChange={e => setInlineQuickTo(e.target.value)}
+                            placeholder="To 210+200"
+                            aria-label="To station"
+                            className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={inlineQuickQty}
+                          onChange={e => setInlineQuickQty(e.target.value)}
+                          placeholder={`Qty (${getDefaultUnit(inlineQuickSectionId)})`}
+                          aria-label="Quantity executed"
+                          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                        />
+                      </>
+                    )}
+
+                    <button
+                      type="submit"
+                      className="bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 text-white rounded-lg px-3.5 py-1.5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{inlineSubmitLabel}</span>
+                    </button>
+                  </form>
+                </div>
+              );
+            })()}
+
+            {/* CLEAN MINIMAL EMPTY STATE WHEN NO WORK LOGGED TODAY */}
             {showEmptyGuide && (
-              <div className="p-8 text-center space-y-4 border-b border-slate-200 dark:border-slate-800 print:hidden">
-                <div className="space-y-1 max-w-lg mx-auto">
+              <div className="py-10 px-6 text-center space-y-4 border-b border-slate-200 dark:border-slate-800 print:hidden">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
+                  <ClipboardList className="w-5 h-5" />
+                </div>
+                <div className="space-y-1 max-w-md mx-auto">
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                    No roadwork logged for {formatDisplayDate(selectedDate)}
+                    No activities logged for {formatDisplayDate(selectedDate)}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Use the quick-add bar above, pick a common section below, or load a template.
+                    Choose Roadwork or a Structure in the bar above, or load a saved template.
                   </p>
                 </div>
 
-                {!isReadonly && (
-                  <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl mx-auto">
-                    {roadworkSections
-                      .slice(0, 6)
-                      .map(sec => (
-                        <button
-                          key={`quick-start-${sec.id}`}
-                          type="button"
-                          onClick={() => handleAddRowAt(sec.id)}
-                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:border-blue-300 dark:hover:border-blue-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                          <span>{sec.customLabel || sec.id}. {sec.name}</span>
-                        </button>
-                      ))}
-                  </div>
-                )}
-
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {!isReadonly && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenQuickLogModal()}
+                      className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Log Activity</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowActiveOnly(false)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Show All {sections.length} Sections
+                    Show All Sections
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsTemplateModalOpen(true)}
-                    className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-xs font-semibold text-blue-700 dark:text-blue-300 transition cursor-pointer"
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Load Template
+                    Templates
                   </button>
                 </div>
               </div>
@@ -6886,252 +7637,464 @@ export default function DailyActivitiesView({
       )}
 
       {/* QUICK LOG ACTIVITY MODAL */}
-      {isQuickLogModalOpen && !isReadonly && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
-          onClick={() => setIsQuickLogModalOpen(false)}
-        >
+      {isQuickLogModalOpen && !isReadonly && (() => {
+        const quickLogStructKey = getStructureKeyForSection(quickLogSectionId);
+        const quickLogStages = quickLogStructKey ? STRUCTURE_STAGE_LABELS[quickLogStructKey] : [];
+
+        return (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="quick-log-modal-title"
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl w-full max-w-lg overflow-hidden"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
+            onClick={() => setIsQuickLogModalOpen(false)}
           >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-                  <Plus className="w-4 h-4 stroke-[2.5]" />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="quick-log-modal-title"
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl w-full max-w-lg overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                  </div>
+                  <div>
+                    <h3 id="quick-log-modal-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                      Log Daily Field Activity
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Add roadwork, RCP pipe, box culvert, slab culvert, or bridge work in one step
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 id="quick-log-modal-title" className="text-sm font-bold text-slate-900 dark:text-white">
-                    Log Daily Field Activity
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Record section, station chainage, quantity, and status in one step
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsQuickLogModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 transition cursor-pointer"
-                aria-label="Close Quick Log modal"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitQuickLog} className="p-5 space-y-3.5 text-xs">
-              {quickLogError && (
-                <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{quickLogError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div className="sm:col-span-5">
-                  <label
-                    htmlFor="quick-log-date"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Report Date
-                  </label>
-                  <input
-                    id="quick-log-date"
-                    type="date"
-                    value={quickLogDate}
-                    onChange={e => {
-                      setQuickLogDate(e.target.value);
-                      if (quickLogError) setQuickLogError(null);
-                    }}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  />
-                </div>
-
-                <div className="sm:col-span-7">
-                  <label
-                    htmlFor="quick-log-section"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Work Section
-                  </label>
-                  <select
-                    id="quick-log-section"
-                    value={quickLogSectionId}
-                    onChange={e => {
-                      const nextId = e.target.value;
-                      setQuickLogSectionId(nextId);
-                      setQuickLogUnit(getDefaultUnit(nextId));
-                    }}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  >
-                    {sections.map(sec => (
-                      <option key={sec.id} value={sec.id}>
-                        {sec.customLabel || sec.id}. {sec.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="quick-log-description"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Work Description
-                </label>
-                <textarea
-                  id="quick-log-description"
-                  rows={2}
-                  autoFocus
-                  value={quickLogDesc}
-                  onChange={e => {
-                    setQuickLogDesc(e.target.value);
-                    if (quickLogError) setQuickLogError(null);
-                  }}
-                  placeholder="Describe the field work executed or inspected (e.g., Subgrade compaction layer 3, pipe culvert bedding)..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 resize-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label
-                    htmlFor="quick-log-station-from"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Station From
-                  </label>
-                  <input
-                    id="quick-log-station-from"
-                    type="text"
-                    value={quickLogStationFrom}
-                    onChange={e => setQuickLogStationFrom(e.target.value)}
-                    placeholder="Km 0+000"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="quick-log-station-to"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Station To
-                  </label>
-                  <input
-                    id="quick-log-station-to"
-                    type="text"
-                    value={quickLogStationTo}
-                    onChange={e => setQuickLogStationTo(e.target.value)}
-                    placeholder="Km 0+500"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="quick-log-side"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Side / Offset
-                  </label>
-                  <select
-                    id="quick-log-side"
-                    value={quickLogSide}
-                    onChange={e => setQuickLogSide(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  >
-                    <option value="Full Width">Full Width</option>
-                    <option value="LHS">LHS</option>
-                    <option value="RHS">RHS</option>
-                    <option value="CL">CL</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label
-                    htmlFor="quick-log-qty"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Quantity
-                  </label>
-                  <input
-                    id="quick-log-qty"
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={quickLogQty}
-                    onChange={e => setQuickLogQty(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="quick-log-unit"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Unit
-                  </label>
-                  <select
-                    id="quick-log-unit"
-                    value={quickLogUnit}
-                    onChange={e => setQuickLogUnit(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  >
-                    {!MEASUREMENT_UNITS.includes(quickLogUnit) && quickLogUnit && (
-                      <option value={quickLogUnit}>{quickLogUnit}</option>
-                    )}
-                    {MEASUREMENT_UNITS.map(u => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="quick-log-status"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Status
-                  </label>
-                  <select
-                    id="quick-log-status"
-                    value={quickLogStatus}
-                    onChange={e => setQuickLogStatus(e.target.value as 'Pending' | 'In Progress' | 'Completed' | 'Delayed')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  >
-                    <option value="In Progress">In Progress</option>
-                    <option value="Completed">Completed</option>
-                    <option value="Pending">Pending</option>
-                    <option value="Delayed">Delayed</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setIsQuickLogModalOpen(false)}
-                  className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 transition cursor-pointer"
+                  aria-label="Close Quick Log modal"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition cursor-pointer inline-flex items-center gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Add Activity</span>
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              <form onSubmit={handleSubmitQuickLog} className="p-5 space-y-3.5 text-xs">
+                {quickLogError && (
+                  <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{quickLogError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="quick-log-date"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Report Date
+                    </label>
+                    <input
+                      id="quick-log-date"
+                      type="date"
+                      value={quickLogDate}
+                      onChange={e => {
+                        setQuickLogDate(e.target.value);
+                        if (quickLogError) setQuickLogError(null);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor="quick-log-section"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Work Section or Structure
+                    </label>
+                    <select
+                      id="quick-log-section"
+                      value={quickLogSectionId}
+                      onChange={e => {
+                        const nextId = e.target.value;
+                        const nextStructKey = getStructureKeyForSection(nextId);
+                        setQuickLogSectionId(nextId);
+                        setQuickLogUnit(getDefaultUnit(nextId));
+                        if (nextStructKey) {
+                          const nextInc = getIncompleteStructureStations(
+                            activities,
+                            nextStructKey,
+                            quickLogDate || selectedDate,
+                            project.structureStageWeights?.[nextStructKey]
+                          );
+                          if (nextInc.length > 0) {
+                            setQuickLogStationMode('existing');
+                            setQuickLogStationFrom(nextInc[0].location);
+                            setQuickLogStage(nextInc[0].incompleteStages[0]?.label || STRUCTURE_STAGE_LABELS[nextStructKey][0]);
+                          } else {
+                            setQuickLogStationMode('new');
+                            setQuickLogStationFrom('');
+                            setQuickLogStage(STRUCTURE_STAGE_LABELS[nextStructKey][0]);
+                          }
+                        } else {
+                          setQuickLogStage('');
+                        }
+                        setQuickLogStagePct('');
+                        if (quickLogError) setQuickLogError(null);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                    >
+                      {roadworkSections.length > 0 && (
+                        <optgroup label="Roadwork Sections">
+                          {roadworkSections.map(sec => (
+                            <option key={sec.id} value={sec.id}>
+                              {sec.customLabel || sec.id}. {sec.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {structureSections.length > 0 && (
+                        <optgroup label="Structures (Pipes, Culverts & Bridges)">
+                          {structureSections.map(sec => (
+                            <option key={sec.id} value={sec.id}>
+                              {sec.customLabel || sec.id}. {sec.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                {quickLogStructKey ? (() => {
+                  const activeQuickLogStation =
+                    quickLogStationMode === 'existing'
+                      ? quickLogIncompleteStations.find(
+                          s => normalizeLocationKey(s.location) === normalizeLocationKey(quickLogStationFrom)
+                        )
+                      : undefined;
+                  const modalStageChoices = activeQuickLogStation
+                    ? activeQuickLogStation.incompleteStages.map(st => ({
+                        value: st.label,
+                        label: `${st.label} (${st.pct}%)`
+                      }))
+                    : quickLogStages.map(st => ({ value: st, label: st }));
+
+                  return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label
+                            htmlFor="quick-log-station-from"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            {quickLogIncompleteStations.length > 0 && quickLogStationMode === 'existing'
+                              ? 'Incomplete Station'
+                              : 'New Station / Location'}
+                          </label>
+                          {quickLogIncompleteStations.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (quickLogStationMode === 'existing') {
+                                  setQuickLogStationMode('new');
+                                  setQuickLogStationFrom('');
+                                  setQuickLogStage(quickLogStages[0] || '');
+                                } else {
+                                  const first = quickLogIncompleteStations[0];
+                                  setQuickLogStationMode('existing');
+                                  setQuickLogStationFrom(first.location);
+                                  setQuickLogStage(first.incompleteStages[0]?.label || quickLogStages[0] || '');
+                                }
+                              }}
+                              className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              {quickLogStationMode === 'existing'
+                                ? '+ New station'
+                                : `Pick incomplete (${quickLogIncompleteStations.length})`}
+                            </button>
+                          )}
+                        </div>
+                        {quickLogIncompleteStations.length > 0 && quickLogStationMode === 'existing' ? (
+                          <select
+                            id="quick-log-station-from"
+                            value={activeQuickLogStation?.location || quickLogIncompleteStations[0]?.location || ''}
+                            onChange={e => {
+                              const val = e.target.value;
+                              if (val === '__NEW__') {
+                                setQuickLogStationMode('new');
+                                setQuickLogStationFrom('');
+                                setQuickLogStage(quickLogStages[0] || '');
+                                return;
+                              }
+                              setQuickLogStationMode('existing');
+                              setQuickLogStationFrom(val);
+                              const chosen = quickLogIncompleteStations.find(
+                                s => normalizeLocationKey(s.location) === normalizeLocationKey(val)
+                              );
+                              if (chosen?.incompleteStages[0]) {
+                                setQuickLogStage(chosen.incompleteStages[0].label);
+                              }
+                            }}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                          >
+                            {quickLogIncompleteStations.map(st => (
+                              <option key={`ql-inc-${normalizeLocationKey(st.location)}`} value={st.location}>
+                                {st.location} ({st.toDatePct.toFixed(0)}% done)
+                              </option>
+                            ))}
+                            <option value="__NEW__">+ Add new station…</option>
+                          </select>
+                        ) : (
+                          <input
+                            id="quick-log-station-from"
+                            type="text"
+                            autoFocus
+                            value={quickLogStationFrom}
+                            onChange={e => setQuickLogStationFrom(e.target.value)}
+                            placeholder={getStructurePlaceholder(quickLogStructKey)}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                          />
+                        )}
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-log-stage"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Construction Stage
+                        </label>
+                        <select
+                          id="quick-log-stage"
+                          value={quickLogStage || modalStageChoices[0]?.value || ''}
+                          onChange={e => setQuickLogStage(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        >
+                          {modalStageChoices.map(st => (
+                            <option key={`ql-stage-${st.value}`} value={st.value}>{st.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="quick-log-stage-pct"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Stage Progress (%)
+                        </label>
+                        <input
+                          id="quick-log-stage-pct"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="any"
+                          value={quickLogStagePct}
+                          onChange={e => setQuickLogStagePct(e.target.value)}
+                          placeholder="0 – 100"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-log-status"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Status
+                        </label>
+                        <select
+                          id="quick-log-status"
+                          value={quickLogStatus}
+                          onChange={e => setQuickLogStatus(e.target.value as 'Pending' | 'In Progress' | 'Completed' | 'Delayed')}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        >
+                          <option value="In Progress">In Progress</option>
+                          <option value="Completed">Completed</option>
+                          <option value="Pending">Pending</option>
+                          <option value="Delayed">Delayed</option>
+                        </select>
+                      </div>
+                    </div>
+                  </>
+                  );
+                })() : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor="quick-log-station-from"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Station From
+                        </label>
+                        <input
+                          id="quick-log-station-from"
+                          type="text"
+                          value={quickLogStationFrom}
+                          onChange={e => setQuickLogStationFrom(e.target.value)}
+                          placeholder="Km 0+000"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-log-station-to"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Station To
+                        </label>
+                        <input
+                          id="quick-log-station-to"
+                          type="text"
+                          value={quickLogStationTo}
+                          onChange={e => setQuickLogStationTo(e.target.value)}
+                          placeholder="Km 0+500"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-log-side"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Side / Offset
+                        </label>
+                        <select
+                          id="quick-log-side"
+                          value={quickLogSide}
+                          onChange={e => setQuickLogSide(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        >
+                          <option value="Full Width">Full Width</option>
+                          <option value="LHS">LHS</option>
+                          <option value="RHS">RHS</option>
+                          <option value="CL">CL</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor="quick-log-qty"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Quantity
+                        </label>
+                        <input
+                          id="quick-log-qty"
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={quickLogQty}
+                          onChange={e => setQuickLogQty(e.target.value)}
+                          placeholder="0.00"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-log-unit"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Unit
+                        </label>
+                        <select
+                          id="quick-log-unit"
+                          value={quickLogUnit}
+                          onChange={e => setQuickLogUnit(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        >
+                          {!MEASUREMENT_UNITS.includes(quickLogUnit) && quickLogUnit && (
+                            <option value={quickLogUnit}>{quickLogUnit}</option>
+                          )}
+                          {MEASUREMENT_UNITS.map(u => (
+                            <option key={u} value={u}>{u}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-log-status"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Status
+                        </label>
+                        <select
+                          id="quick-log-status"
+                          value={quickLogStatus}
+                          onChange={e => setQuickLogStatus(e.target.value as 'Pending' | 'In Progress' | 'Completed' | 'Delayed')}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        >
+                          <option value="In Progress">In Progress</option>
+                          <option value="Completed">Completed</option>
+                          <option value="Pending">Pending</option>
+                          <option value="Delayed">Delayed</option>
+                        </select>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="quick-log-description"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Work Description <span className="font-normal text-slate-400">(optional)</span>
+                  </label>
+                  <textarea
+                    id="quick-log-description"
+                    rows={2}
+                    autoFocus={!quickLogStructKey}
+                    value={quickLogDesc}
+                    onChange={e => {
+                      setQuickLogDesc(e.target.value);
+                      if (quickLogError) setQuickLogError(null);
+                    }}
+                    placeholder={
+                      quickLogStructKey
+                        ? 'Optional notes (e.g., Pile cap concrete pouring, wingwall masonry)...'
+                        : 'Optional notes (e.g., Subgrade compaction layer 3)...'
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 resize-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsQuickLogModalOpen(false)}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {quickLogStructKey === 'pipe'
+                        ? 'Add Pipe'
+                        : quickLogStructKey === 'box'
+                          ? 'Add Box Culvert'
+                          : quickLogStructKey === 'slab'
+                            ? 'Add Slab Culvert'
+                            : quickLogStructKey === 'bridge'
+                              ? 'Add Bridge'
+                              : 'Add Activity'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
