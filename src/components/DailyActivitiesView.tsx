@@ -511,6 +511,13 @@ function normalizeWorkRegColWidths(stored: Partial<Record<WorkRegColKey, number>
 }
 
 
+function toLocalDateStr(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function readLocalJson<T>(key: string, fallback: T): T {
   try {
     const stored = localStorage.getItem(key);
@@ -713,13 +720,15 @@ export default function DailyActivitiesView({
   isReadonly = false,
   currentUserObj = null,
 }: DailyActivitiesViewProps) {
-  // Activities state
-  const activities = useMemo(() => Array.isArray(project.dailyActivities) ? project.dailyActivities : [], [project.dailyActivities]);
+  // Activities state (local reactive copy synced from props when clean so rapid typing/row adds never drop or lag)
+  const [activities, setActivities] = useState<DailyActivityRecord[]>(() =>
+    Array.isArray(project.dailyActivities) ? project.dailyActivities : []
+  );
 
   // View States
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(() => toLocalDateStr());
   const [summaryTargetMonth, setSummaryTargetMonth] = useState<string>(() =>
-    new Date().toISOString().slice(0, 7)
+    toLocalDateStr().slice(0, 7)
   );
   const dailyKmInputRef = useRef<HTMLInputElement | null>(null);
   const initialHydration = useMemo(() => hydrateDayFieldsFromProject(project, selectedDate), []);
@@ -804,7 +813,7 @@ export default function DailyActivitiesView({
   // Bulk Edit Mode States
   const [isBulkEditMode, setIsBulkEditMode] = useState(false);
   const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
-  const [bulkStatusValue, setBulkStatusValue] = useState<string>('Approved');
+  const [bulkStatusValue, setBulkStatusValue] = useState<string>('Completed');
   const [bulkSideValue, setBulkSideValue] = useState<string>('Full Width');
   const [bulkUnitValue, setBulkUnitValue] = useState<string>('km');
   const [bulkQuantityValue, setBulkQuantityValue] = useState<string>('');
@@ -1212,10 +1221,31 @@ export default function DailyActivitiesView({
     ? 'Supervision Consultant'
     : "Employer's Representative";
 
+  const onUpdateProjectRef = useRef(onUpdateProject);
+  onUpdateProjectRef.current = onUpdateProject;
+
+  const lastActivitiesProjectIdRef = useRef<string>(project.id);
+  useEffect(() => {
+    const incoming = Array.isArray(project.dailyActivities) ? project.dailyActivities : [];
+    if (lastActivitiesProjectIdRef.current !== project.id) {
+      lastActivitiesProjectIdRef.current = project.id;
+      hasPendingDirtyRef.current = false;
+      pendingActivitiesRef.current = undefined;
+      setActivities(incoming);
+      latestStateRef.current.activities = incoming;
+      return;
+    }
+    if (!hasPendingDirtyRef.current) {
+      setActivities(incoming);
+      latestStateRef.current.activities = incoming;
+    }
+  }, [project.id, project.dailyActivities]);
+
   const commitDailySync = useCallback((
     overrideState?: Partial<typeof latestStateRef.current>,
     overrideActivities?: DailyActivityRecord[],
-    actionDesc = 'Synchronized Daily Site Log & Notes'
+    actionDesc = 'Synchronized Daily Site Log & Notes',
+    extraProjectPatch?: Partial<Project>
   ) => {
     const s = { ...latestStateRef.current, ...(overrideState || {}) };
     if (s.isReadonly) {
@@ -1267,13 +1297,15 @@ export default function DailyActivitiesView({
     };
 
     const prevDayProductionList = s.project.dailySiteLogs?.[s.selectedDate]?.productionList || [];
-    const logisticsSyncPatch = syncDailyProductionToLogistics(
-      s.project,
-      s.selectedDate,
-      prevDayProductionList,
-      s.productionList || [],
-      s.currentUserObj?.email || s.currentUserObj?.username
-    );
+    const logisticsSyncPatch = extraProjectPatch
+      ? null
+      : syncDailyProductionToLogistics(
+          s.project,
+          s.selectedDate,
+          prevDayProductionList,
+          s.productionList || [],
+          s.currentUserObj?.email || s.currentUserObj?.username
+        );
 
     const nextSiteLogs: Record<string, DailySiteLogEntry> = {
       ...(s.project.dailySiteLogs || {}),
@@ -1294,11 +1326,12 @@ export default function DailyActivitiesView({
       return act;
     });
 
-    onUpdateProject(
+    onUpdateProjectRef.current(
       {
         dailyActivities: syncedActivities,
         dailySiteLogs: nextSiteLogs,
-        ...(logisticsSyncPatch || {})
+        ...(logisticsSyncPatch || {}),
+        ...(extraProjectPatch || {})
       },
       actionDesc
     );
@@ -1307,9 +1340,9 @@ export default function DailyActivitiesView({
     lastHydratedKeyRef.current = `${s.project.id}_${s.selectedDate}_${nowIso}`;
     setLastSyncedAt(nowIso);
     setSaveStatus('saved');
-  }, [onUpdateProject]);
+  }, []);
 
-  // Flush any pending unsaved changes cleanly on unmount so tab-switching to Comprehensive Analysis or Monthly Cumulative reflects latest inputs immediately
+  // Flush any pending unsaved changes cleanly ONLY on true unmount
   useEffect(() => {
     return () => {
       if (autoSaveTimerRef.current) {
@@ -1347,6 +1380,7 @@ export default function DailyActivitiesView({
 
   // Unified debounced save helper used by all Work Register activity mutations
   const triggerDebouncedSave = (updatedActivities: DailyActivityRecord[], actionDesc: string) => {
+    setActivities(updatedActivities);
     scheduleResourceSync({ activities: updatedActivities }, actionDesc, updatedActivities);
   };
 
@@ -1659,9 +1693,13 @@ export default function DailyActivitiesView({
 
   // Handlers for activity rows
   const handleAddRowAt = (sectionId: string, locationPreset?: string) => {
+    const baseActivities = latestStateRef.current.activities;
     const defaultUnit = getDefaultUnit(sectionId);
     let loc = locationPreset || '';
-    let actName = '';
+    let actName =
+      sections.find(s => s.id === sectionId)?.name ||
+      WORK_SECTIONS.find(s => s.id === sectionId)?.name ||
+      '';
     let desc = '';
     let stage: string | undefined = undefined;
 
@@ -1673,7 +1711,7 @@ export default function DailyActivitiesView({
     const structKey: SubTableKey | null = isPipe ? 'pipe' : isBox ? 'box' : isSlab ? 'slab' : isBridge ? 'bridge' : null;
     if (structKey) {
       const cleanedPreset = cleanLocationLabel(locationPreset);
-      if (cleanedPreset && findDuplicateStructureLocation(activities, structKey, cleanedPreset, selectedDate)) {
+      if (cleanedPreset && findDuplicateStructureLocation(baseActivities, structKey, cleanedPreset, selectedDate)) {
         showNotice(
           'warning',
           `Duplicate location blocked: "${cleanedPreset}" already exists on ${selectedDate}. Every location must be unique.`,
@@ -1682,22 +1720,22 @@ export default function DailyActivitiesView({
         return;
       }
       if (isPipe) {
-        loc = generateUniqueStructureLocation(activities, 'pipe', selectedDate, cleanedPreset || '200+313');
+        loc = generateUniqueStructureLocation(baseActivities, 'pipe', selectedDate, cleanedPreset || '200+313');
         actName = 'RCP Pipe Construction';
         desc = `RCP Culvert at Stn ${loc} - Excavation`;
         stage = 'Excavation';
       } else if (isBox) {
-        loc = generateUniqueStructureLocation(activities, 'box', selectedDate, cleanedPreset || 'Box Culvert @ Km 195+600 (2x2m)');
+        loc = generateUniqueStructureLocation(baseActivities, 'box', selectedDate, cleanedPreset || 'Box Culvert @ Km 195+600 (2x2m)');
         actName = 'Box Culvert Construction';
         desc = `Box Culvert at ${loc} - Excavation & Blinding`;
         stage = 'Excavation & Blinding';
       } else if (isSlab) {
-        loc = generateUniqueStructureLocation(activities, 'slab', selectedDate, cleanedPreset || 'Slab Culvert @ Km 197+200 (Span 4m)');
+        loc = generateUniqueStructureLocation(baseActivities, 'slab', selectedDate, cleanedPreset || 'Slab Culvert @ Km 197+200 (Span 4m)');
         actName = 'Slab Culvert Construction';
         desc = `Slab Culvert at ${loc} - Excavation & Footing`;
         stage = 'Excavation & Footing';
       } else if (isBridge) {
-        loc = generateUniqueStructureLocation(activities, 'bridge', selectedDate, cleanedPreset || 'Bridge @ Km 198+450');
+        loc = generateUniqueStructureLocation(baseActivities, 'bridge', selectedDate, cleanedPreset || 'Bridge @ Km 198+450');
         actName = 'Bridge Construction';
         desc = `${loc} - Foundation`;
         stage = 'Foundation';
@@ -1706,7 +1744,7 @@ export default function DailyActivitiesView({
 
     const isExplicitPreset = Boolean(cleanLocationLabel(locationPreset));
     const priorRecord = structKey && isExplicitPreset
-      ? getPreviousRecordForLocation(activities, structKey, loc, selectedDate)
+      ? getPreviousRecordForLocation(baseActivities, structKey, loc, selectedDate)
       : undefined;
     const initialWeights = structKey
       ? resolveStructureWeightsPct(structKey, priorRecord?.stageWeights, project.structureStageWeights?.[structKey])
@@ -1781,13 +1819,13 @@ export default function DailyActivitiesView({
       equipmentList: []
     };
 
-    const updatedList = [...activities, newAct];
+    const updatedList = [...baseActivities, newAct];
     if (isNoWorkDay) setIsNoWorkDay(false);
     triggerDebouncedSave(updatedList, `Added row to section ${sectionId}`);
   };
 
   const handleDeleteRow = (id: string) => {
-    const updated = activities.filter(a => a.id !== id);
+    const updated = latestStateRef.current.activities.filter(a => a.id !== id);
     setSelectedRowIds(prev => prev.filter(rId => rId !== id));
     setConfirmActionKey(null);
     triggerDebouncedSave(updated, 'Deleted activity record');
@@ -1797,7 +1835,7 @@ export default function DailyActivitiesView({
   const handleDeleteSection = (sectionId: string) => {
     const target = sections.find(s => s.id === sectionId);
     const title = target?.name || sectionId;
-    const updatedActivities = activities.filter(a => a.activityType !== sectionId);
+    const updatedActivities = latestStateRef.current.activities.filter(a => a.activityType !== sectionId);
     const updatedSections = sections.filter(s => s.id !== sectionId);
     setSections(updatedSections);
     setConfirmActionKey(null);
@@ -1851,13 +1889,16 @@ export default function DailyActivitiesView({
   };
 
   const handleClearSectionEntries = (sectionId: string) => {
-    const updated = activities.filter(a => !(a.date === selectedDate && a.activityType === sectionId));
+    const updated = latestStateRef.current.activities.filter(
+      a => !(a.date === selectedDate && a.activityType === sectionId)
+    );
     setConfirmActionKey(null);
     triggerDebouncedSave(updated, `Cleared entries for section ${sectionId}`);
   };
 
   // Cell Update with Debounced Auto-Save
   const handleCellUpdate = (id: string, field: keyof DailyActivityRecord, value: any) => {
+    const currentList = latestStateRef.current.activities;
     const isStructLocField =
       field === 'pipeLocation' ||
       field === 'boxCulvertLocation' ||
@@ -1866,13 +1907,13 @@ export default function DailyActivitiesView({
 
     if (isStructLocField) {
       const cleaned = cleanLocationLabel(String(value ?? ''));
-      const target = activities.find(a => a.id === id);
+      const target = currentList.find(a => a.id === id);
       if (target) {
         const sType: SubTableKey =
           field === 'pipeLocation' ? 'pipe' :
           field === 'boxCulvertLocation' ? 'box' :
           field === 'slabCulvertLocation' ? 'slab' : 'bridge';
-        if (cleaned && findDuplicateStructureLocation(activities, sType, cleaned, target.date, id)) {
+        if (cleaned && findDuplicateStructureLocation(currentList, sType, cleaned, target.date, id)) {
           showNotice(
             'warning',
             `Duplicate location blocked: "${cleaned}" already exists on ${target.date}. Every location must be unique.`,
@@ -1880,7 +1921,7 @@ export default function DailyActivitiesView({
           );
           return;
         }
-        const updated = activities.map(a =>
+        const updated = currentList.map(a =>
           a.id === id
             ? { ...a, [field]: cleaned, startStationKm: cleaned, updatedAt: new Date().toISOString() }
             : a
@@ -1890,7 +1931,7 @@ export default function DailyActivitiesView({
       }
     }
 
-    const updated = activities.map(a => {
+    const updated = currentList.map(a => {
       if (a.id === id) {
         const newAct = { ...a, [field]: value, updatedAt: new Date().toISOString() };
         if (field === 'status') {
@@ -1899,14 +1940,26 @@ export default function DailyActivitiesView({
         if (field === 'isComplete') {
           newAct.status = value ? 'Completed' : 'Pending';
         }
-        if (field === 'metricM' && (['1', '2', '6', '7', '8', '9', '10', '11', '12', '18'].includes(a.activityType))) {
-           newAct.metricKm = (parseFloat(value) || 0) / 1000;
+        if (field === 'metricM') {
+          const numM = parseFloat(value) || 0;
+          if (['1', '2', '6', '7', '8', '9', '10', '11', '12', '18'].includes(a.activityType)) {
+            newAct.metricKm = numM / 1000;
+            newAct.quantityExecuted = numM / 1000;
+          } else if (a.activityType === '13') {
+            newAct.pcsThisDay = numM;
+            newAct.quantityExecuted = numM;
+          }
         }
-        if (field === 'metricKm' && (['1', '2', '10', '11', '12'].includes(a.activityType))) {
-           newAct.metricM = (parseFloat(value) || 0) * 1000;
-        }
-        if (field === 'metricKm' && (['3.1', '3.2', '4', '5'].includes(a.activityType))) {
-           newAct.metricM3 = parseFloat(value) || 0;
+        if (field === 'metricKm') {
+          const numKm = parseFloat(value) || 0;
+          newAct.quantityExecuted = numKm;
+          if (['1', '2', '10', '11', '12'].includes(a.activityType)) {
+            newAct.metricM = numKm * 1000;
+          } else if (['3.1', '3.2', '4', '5'].includes(a.activityType)) {
+            newAct.metricM3 = numKm;
+          } else if (a.activityType === '13') {
+            newAct.pcsThisDay = numKm;
+          }
         }
         return newAct;
       }
@@ -2007,7 +2060,7 @@ export default function DailyActivitiesView({
       unit: getDefaultUnit(targetSec.id),
       status: 'In Progress'
     });
-    const updatedList = [...activities, newAct];
+    const updatedList = [...latestStateRef.current.activities, newAct];
     if (isNoWorkDay) setIsNoWorkDay(false);
     triggerDebouncedSave(updatedList, `Added activity row to Sec ${targetSec.id}`);
     setInlineQuickDesc('');
@@ -2047,7 +2100,9 @@ export default function DailyActivitiesView({
       status: quickLogStatus
     });
 
-    const updatedList = [...activities, newAct];
+    const updatedList = [...latestStateRef.current.activities, newAct];
+    setActivities(updatedList);
+    latestStateRef.current.activities = updatedList;
     if (quickLogDate === selectedDate && isNoWorkDay) {
       setIsNoWorkDay(false);
     }
@@ -2117,7 +2172,7 @@ export default function DailyActivitiesView({
 
   const handleApplyBulkStatus = () => {
     if (selectedRowIds.length === 0) return;
-    const updated = activities.map(a => {
+    const updated = latestStateRef.current.activities.map(a => {
       if (selectedRowIds.includes(a.id)) {
         return {
           ...a,
@@ -2134,7 +2189,7 @@ export default function DailyActivitiesView({
 
   const handleApplyBulkSide = () => {
     if (selectedRowIds.length === 0) return;
-    const updated = activities.map(a => {
+    const updated = latestStateRef.current.activities.map(a => {
       if (selectedRowIds.includes(a.id)) {
         return { ...a, side: bulkSideValue, updatedAt: new Date().toISOString() };
       }
@@ -2145,7 +2200,7 @@ export default function DailyActivitiesView({
 
   const handleApplyBulkUnit = () => {
     if (selectedRowIds.length === 0) return;
-    const updated = activities.map(a => {
+    const updated = latestStateRef.current.activities.map(a => {
       if (selectedRowIds.includes(a.id)) {
         return { ...a, unit: bulkUnitValue, updatedAt: new Date().toISOString() };
       }
@@ -2157,10 +2212,17 @@ export default function DailyActivitiesView({
   const handleApplyBulkQuantity = () => {
     const val = parseFloat(bulkQuantityValue);
     if (isNaN(val) || selectedRowIds.length === 0) return;
-    const updated = activities.map(a => {
+    const updated = latestStateRef.current.activities.map(a => {
       if (selectedRowIds.includes(a.id)) {
-        let newAct = { ...a, metricKm: val, metricM: val * 1000, metricM3: val, updatedAt: new Date().toISOString() };
-        return newAct;
+        return {
+          ...a,
+          metricKm: val,
+          metricM: ['1', '2', '10', '11', '12'].includes(a.activityType) ? val * 1000 : val,
+          metricM3: val,
+          pcsThisDay: a.activityType === '13' ? val : a.pcsThisDay,
+          quantityExecuted: val,
+          updatedAt: new Date().toISOString()
+        };
       }
       return a;
     });
@@ -2170,7 +2232,7 @@ export default function DailyActivitiesView({
 
   const handleBulkDelete = () => {
     if (selectedRowIds.length === 0) return;
-    const updated = activities.filter(a => !selectedRowIds.includes(a.id));
+    const updated = latestStateRef.current.activities.filter(a => !selectedRowIds.includes(a.id));
     setSelectedRowIds([]);
     setConfirmActionKey(null);
     triggerDebouncedSave(updated, 'Bulk deleted activity records');
@@ -2310,9 +2372,13 @@ export default function DailyActivitiesView({
   };
 
   const handleExportCSV = () => {
-    const headers = ['Section ID', 'Activity Name', 'Description', 'From Station', 'To Station', 'Side', 'Unit', 'Daily Qty', 'Previous Total', 'Daily Executed', 'To Date Progress (%)', 'Remarks & Observations', 'Completion Status', 'QC Status'];
+    const headers = ['Section ID', 'Activity Name', 'Description', 'From Station', 'To Station', 'Side', 'Unit', 'Daily Qty', 'Previous Total', 'Daily Executed', 'To Date Cumulative', 'Remarks & Observations', 'Status', 'QC Status'];
     const rows = currentActivities.map(a => {
+      const isStruct = ['14', '14.1', '14.2', '15', '16', '17'].includes(a.activityType);
+      let prevTotal = 0;
+      let dailyExec = 0;
       let toDate = 0;
+
       if (a.activityType === '14') {
         const exc = a.pipeExcavationPct ?? 100;
         const mas = a.pipeMasonryPct ?? 100;
@@ -2320,6 +2386,8 @@ export default function DailyActivitiesView({
         const ins = a.pipeInstallationPct ?? 100;
         const bck = a.pipeBackfillPct ?? 100;
         toDate = Math.round((exc + mas + paw + ins + bck) / 5);
+        prevTotal = a.pipePreviousPct || 0;
+        dailyExec = a.pipeDailyProgressPct || 0;
       } else if (a.activityType === '15') {
         const exc = a.boxExcavationPct ?? 100;
         const btm = a.boxBottomSlabPct ?? 100;
@@ -2328,6 +2396,8 @@ export default function DailyActivitiesView({
         const wng = a.boxWingwallsPct ?? 100;
         const bck = a.boxBackfillPct ?? 100;
         toDate = Math.round((exc + btm + wll + top + wng + bck) / 6);
+        prevTotal = a.pipePreviousPct || 0;
+        dailyExec = a.pipeDailyProgressPct || 0;
       } else if (a.activityType === '16') {
         const exc = a.slabExcavationPct ?? 100;
         const abt = a.slabAbutmentPct ?? 100;
@@ -2336,6 +2406,8 @@ export default function DailyActivitiesView({
         const ptc = a.slabPitchingPct ?? 100;
         const bck = a.slabBackfillPct ?? 100;
         toDate = Math.round((exc + abt + dck + wng + ptc + bck) / 6);
+        prevTotal = a.pipePreviousPct || 0;
+        dailyExec = a.pipeDailyProgressPct || 0;
       } else if (a.activityType === '17') {
         const fnd = a.bridgeFoundationPct ?? 100;
         const abt = a.bridgeAbutmentPct ?? 100;
@@ -2344,24 +2416,34 @@ export default function DailyActivitiesView({
         const slb = a.bridgeSlabPct ?? 100;
         const app = a.bridgeApproachPct ?? 100;
         toDate = Math.round((fnd + abt + per + gdr + slb + app) / 6);
+        prevTotal = a.bridgePrevious || 0;
+        dailyExec = a.bridgeDailyProgress || 0;
       } else {
-        toDate = a.pipeToDatePct || 0;
+        const totals = getSectionCumulativeTotals(a.activityType);
+        prevTotal = Number(totals.previous.toFixed(2));
+        dailyExec = Number(
+          (a.activityType === '13'
+            ? (Number(a.pcsThisDay) || Number(a.metricKm) || 0)
+            : (Number(a.metricKm) || Number(a.metricM3) || 0)
+          ).toFixed(2)
+        );
+        toDate = Number((prevTotal + dailyExec).toFixed(2));
       }
 
       return [
         `"${a.activityType || ''}"`,
-        `"${a.activityName || ''}"`,
+        `"${(a.activityName || sections.find(s => s.id === a.activityType)?.name || '').replace(/"/g, '""')}"`,
         `"${(a.description || '').replace(/"/g, '""')}"`,
         `"${a.startStationKm || a.pipeLocation || a.boxCulvertLocation || a.slabCulvertLocation || a.bridgeLocation || ''}"`,
         `"${a.endStationKm || ''}"`,
         `"${a.side || 'Full Width'}"`,
-        `"${a.unit || 'No.'}"`,
-        a.metricKm ?? a.metricM3 ?? 0,
-        a.pipePreviousPct || 0,
-        a.pipeDailyProgressPct || 0,
+        `"${a.unit || getDefaultUnit(a.activityType)}"`,
+        isStruct ? (a.quantityExecuted ?? a.metricKm ?? 0) : (a.metricM || a.layerProgress || a.pcsThisDay || 0),
+        prevTotal,
+        dailyExec,
         toDate,
         `"${(a.remarks || '').replace(/"/g, '""')}"`,
-        `"${a.isComplete ? 'Complete' : 'Pending'}"`,
+        `"${getEffectiveTaskStatus(a)}"`,
         `"${a.qcStatus || 'Approved'}"`
       ].join(',');
     });
@@ -2432,6 +2514,17 @@ export default function DailyActivitiesView({
   };
 
   const handleLoadTemplate = (tpl: ActivityTemplate) => {
+    if (!tpl.activities || tpl.activities.length === 0) {
+      setConfirmActionKey(null);
+      setIsTemplateModalOpen(false);
+      showNotice(
+        'warning',
+        `Template "${tpl.name}" has no preset items yet. Log today's activities and save them as a custom template.`,
+        4000
+      );
+      return;
+    }
+
     const tplActivities: DailyActivityRecord[] = tpl.activities.map((item, idx) => ({
       id: 'tpl_act_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).substr(2, 4),
       date: selectedDate,
@@ -2477,19 +2570,18 @@ export default function DailyActivitiesView({
       unit: item.unit || 'No.',
       metricKm: item.metricKm || 0,
       qcStatus: 'Approved',
-      status: 'Approved',
+      status: item.status || 'Pending',
       weatherCondition: weather,
       workingHours: 8.0,
       createdAt: new Date().toISOString()
     }));
 
-    const existingOtherDate = activities.filter(a => a.date !== selectedDate);
-    const updatedList = [...existingOtherDate, ...tplActivities];
+    const updatedList = [...latestStateRef.current.activities, ...tplActivities];
     setIsNoWorkDay(false);
     setConfirmActionKey(null);
-    triggerDebouncedSave(updatedList, `Loaded template "${tpl.name}"`);
+    triggerDebouncedSave(updatedList, `Appended template "${tpl.name}"`);
     setIsTemplateModalOpen(false);
-    showNotice('success', `Loaded template "${tpl.name}" into ${selectedDate}.`, 3500);
+    showNotice('success', `Added ${tplActivities.length} items from template "${tpl.name}" to ${selectedDate}.`, 3500);
   };
 
   const handleSaveCurrentAsTemplate = () => {
@@ -2721,10 +2813,10 @@ export default function DailyActivitiesView({
                   </button>
                 </div>
 
-                {selectedDate !== new Date().toISOString().split('T')[0] && (
+                {selectedDate !== toLocalDateStr() && (
                   <button
                     type="button"
-                    onClick={() => handleSelectDate(new Date().toISOString().split('T')[0])}
+                    onClick={() => handleSelectDate(toLocalDateStr())}
                     className="text-xs bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-2.5 py-1.5 rounded-lg font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Today
@@ -3252,11 +3344,8 @@ export default function DailyActivitiesView({
                   >
                     <option value="Completed">Completed</option>
                     <option value="In Progress">In Progress</option>
-                    <option value="Delayed">Delayed</option>
                     <option value="Pending">Pending</option>
-                    <option value="Approved">Approved</option>
-                    <option value="Inspected / Verified">Inspected</option>
-                    <option value="Rejected">Rejected</option>
+                    <option value="Delayed">Delayed</option>
                   </select>
                   <button
                     type="button"
@@ -3458,7 +3547,7 @@ export default function DailyActivitiesView({
                       <button
                         type="button"
                         onClick={() => {
-                          const updated = activities.filter(a => a.date !== selectedDate);
+                          const updated = latestStateRef.current.activities.filter(a => a.date !== selectedDate);
                           setConfirmActionKey(null);
                           triggerDebouncedSave(updated, 'Cleared all activities for the day');
                         }}
@@ -3730,12 +3819,14 @@ export default function DailyActivitiesView({
 
                     return (
                       <React.Fragment key={`sec_${sec.id}_${secIdx}`}>
-                        {/* Section Header Row with DELETE & ADD ENTRY controls */}
-                        <tr className="bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/50 dark:hover:bg-slate-800/70 transition font-medium group">
-                          {isBulkEditMode && <td className="p-2 border-r border-slate-200 dark:border-slate-700 print:hidden"></td>}
-                          <td className="p-2 border-r border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-bold" colSpan={secActivities.length > 0 ? 1 : 5}>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate">{sec.customLabel || sec.id}. {sec.name}</span>
+                        {/* Section Header Row (single full-width banner without column dividers) */}
+                        <tr className="bg-slate-100/80 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 transition font-medium group">
+                          <td
+                            colSpan={(isBulkEditMode ? 1 : 0) + WORK_REG_COL_META.length + (!isReadonly ? 1 : 0)}
+                            className="px-3 py-2 text-slate-900 dark:text-slate-100 font-bold"
+                          >
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span className="whitespace-nowrap">{sec.customLabel || sec.id}. {sec.name}</span>
                               {!isReadonly && (
                                 <div className="flex items-center gap-1.5 opacity-90 group-hover:opacity-100 transition print:hidden shrink-0">
                                   <button
@@ -3776,19 +3867,13 @@ export default function DailyActivitiesView({
                                   )}
                                 </div>
                               )}
+                              {secActivities.length === 0 && (
+                                <span className="text-[11px] font-normal italic text-slate-400 dark:text-slate-500">
+                                  · No work executed today
+                                </span>
+                              )}
                             </div>
                           </td>
-
-                          {secActivities.length === 0 ? (
-                            <>
-                              <td className="p-2 text-center text-slate-400 dark:text-slate-500 italic" colSpan={6}>
-                                No work executed today
-                              </td>
-                              {!isReadonly && <td className="p-2 border-l border-slate-200 dark:border-slate-700 print:hidden"></td>}
-                            </>
-                          ) : (
-                            <td colSpan={isReadonly ? 10 : 11} className="p-0"></td>
-                          )}
                         </tr>
 
                         {/* Section Entry Rows */}
@@ -3905,7 +3990,7 @@ export default function DailyActivitiesView({
                                   <input
                                     type="number"
                                     disabled={isReadonly}
-                                    value={act.metricKm || act.metricM3 || act.bridgeDailyProgress || 0}
+                                    value={sec.id === '13' ? (act.pcsThisDay ?? act.metricKm ?? 0) : (act.metricKm || act.metricM3 || act.bridgeDailyProgress || 0)}
                                     onChange={e => handleCellUpdate(act.id, 'metricKm', parseFloat(e.target.value) || 0)}
                                     className="w-full min-w-0 flex-1 text-center bg-transparent px-1 py-0.5 text-xs font-bold text-blue-700 dark:text-blue-400 tabular-nums outline-none focus:bg-white dark:focus:bg-slate-900 rounded"
                                   />
@@ -3913,7 +3998,7 @@ export default function DailyActivitiesView({
                                 </div>
                               </td>
                               <td className="p-2 border-r border-slate-200 dark:border-slate-700 text-center font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-                                {(totals.previous + (Number(act.metricKm) || Number(act.metricM3) || 0)).toFixed(2)} {currentUnit}
+                                {(totals.previous + (sec.id === '13' ? (Number(act.pcsThisDay) || Number(act.metricKm) || 0) : (Number(act.metricKm) || Number(act.metricM3) || 0))).toFixed(2)} {currentUnit}
                               </td>
 
                               {/* REMARKS & OBSERVATIONS INPUT CELL */}
@@ -4073,14 +4158,15 @@ export default function DailyActivitiesView({
                             <td className="p-1.5 text-center border-r border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 font-bold tabular-nums">
                               {totals.cumulative.toFixed(2)} {defaultUnit}
                             </td>
-                            {!isReadonly && <td colSpan={2} className="p-1.5 print:hidden"></td>}
+                            <td colSpan={2} className={`p-1.5 ${!isReadonly ? 'border-r border-slate-200 dark:border-slate-700' : ''}`}></td>
+                            {!isReadonly && <td className="p-1.5 print:hidden"></td>}
                           </tr>
                         )}
                       </React.Fragment>
                     );
                   }) : (
                     <tr>
-                      <td colSpan={12} className="p-4 text-center text-slate-500 dark:text-slate-400 space-y-2">
+                      <td colSpan={(isBulkEditMode ? 1 : 0) + WORK_REG_COL_META.length + (!isReadonly ? 1 : 0)} className="p-4 text-center text-slate-500 dark:text-slate-400 space-y-2">
                         <p className="font-semibold text-xs">All activity sections have been deleted.</p>
                         <button
                           type="button"
@@ -4109,7 +4195,7 @@ export default function DailyActivitiesView({
                         return matched.length === 0;
                       }) && (
                       <tr>
-                        <td colSpan={12} className="p-6 text-center text-slate-500 dark:text-slate-400 space-y-2 print:hidden">
+                        <td colSpan={(isBulkEditMode ? 1 : 0) + WORK_REG_COL_META.length + (!isReadonly ? 1 : 0)} className="p-6 text-center text-slate-500 dark:text-slate-400 space-y-2 print:hidden">
                           <p className="font-semibold text-xs text-slate-700 dark:text-slate-200">
                             No roadwork entries match the selected filters
                             {workRegisterStatusFilter !== 'ALL' ? ` (Status: ${workRegisterStatusFilter})` : ''}.
@@ -5138,32 +5224,16 @@ export default function DailyActivitiesView({
                                     );
                                     setProductionList(list);
                                     latestStateRef.current = { ...latestStateRef.current, productionList: list };
-                                    const nowIso = new Date().toISOString();
-                                    const entry = {
-                                      date: selectedDate,
-                                      weather,
-                                      shift,
-                                      dailyNotes,
-                                      isNoWorkDay,
-                                      noWorkReason,
-                                      noWorkNotes,
-                                      laborSummary: laborSummary.map(l => ({ category: l.category, count: Number(l.count) || 0 })),
-                                      equipmentFleet,
-                                      materialsList,
-                                      productionList: list,
-                                      siteChallenges,
-                                      tomorrowPlans,
-                                      updatedAt: nowIso,
-                                      updatedBy: currentUserObj?.username || currentUserObj?.email || 'Construction Manager'
-                                    };
-                                    onUpdateProject(
+                                    commitDailySync(
+                                      { productionList: list },
+                                      undefined,
+                                      `Created and linked Logistics production item for ${prod.itemProduced || prod.facilityName}`,
                                       {
-                                        dailySiteLogs: { ...(project.dailySiteLogs || {}), [selectedDate]: entry },
                                         monthlyResourceRecords: created.monthlyResourceRecords,
                                         materialProduction: created.materialProduction
-                                      },
-                                      `Created and linked Logistics production item for ${prod.itemProduced || prod.facilityName}`
+                                      }
                                     );
+                                    showNotice('success', `Pushed "${prod.itemProduced || prod.facilityName}" to Logistics & Resources.`, 3500);
                                   }}
                                   className="text-[9px] font-bold text-purple-700 dark:text-purple-300 hover:underline px-0.5 cursor-pointer"
                                 >
@@ -5176,7 +5246,7 @@ export default function DailyActivitiesView({
                         <td className="p-1.5 border-r border-slate-200 dark:border-slate-700 text-center">
                           <input
                             type="number"
-                            value={prod.operatingHours || 8}
+                            value={prod.operatingHours ?? 8}
                             disabled={isReadonly}
                             onChange={e => {
                               const list = productionList.map((item, i) => i === idx ? { ...item, operatingHours: parseFloat(e.target.value) || 0 } : item);
@@ -5974,7 +6044,7 @@ export default function DailyActivitiesView({
                 <span className="text-slate-500 dark:text-slate-400 text-[11px]">Quick Jump:</span>
                 <button
                   type="button"
-                  onClick={() => setPrintTargetDate(new Date().toISOString().split('T')[0])}
+                  onClick={() => setPrintTargetDate(toLocalDateStr())}
                   className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
                 >
                   Today
@@ -5984,7 +6054,7 @@ export default function DailyActivitiesView({
                   onClick={() => {
                     const d = new Date();
                     d.setDate(d.getDate() - 1);
-                    setPrintTargetDate(d.toISOString().split('T')[0]);
+                    setPrintTargetDate(toLocalDateStr(d));
                   }}
                   className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
                 >
@@ -5995,7 +6065,7 @@ export default function DailyActivitiesView({
                   onClick={() => {
                     const d = new Date();
                     d.setDate(d.getDate() - 7);
-                    setPrintTargetDate(d.toISOString().split('T')[0]);
+                    setPrintTargetDate(toLocalDateStr(d));
                   }}
                   className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
                 >
@@ -6320,7 +6390,7 @@ export default function DailyActivitiesView({
             equipmentList: safeAssignedList,
             updatedAt: new Date().toISOString()
           };
-          const updatedList = [...activities];
+          const updatedList = [...latestStateRef.current.activities];
           const idx = updatedList.findIndex(a => a.id === updatedAct.id);
           if (idx > -1) {
             updatedList[idx] = updatedAct;
