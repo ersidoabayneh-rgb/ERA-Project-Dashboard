@@ -745,13 +745,48 @@ export default function DailyActivitiesView({
   const [workRegisterStatusFilter, setWorkRegisterStatusFilter] = useState<string>('ALL');
   const [showPartyEditor, setShowPartyEditor] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Floating Quick Log Modal States
+  const showNotice = useCallback((type: 'success' | 'warning', text: string, durationMs = 3600) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setFeedbackNotice({ type, text });
+    feedbackTimerRef.current = setTimeout(() => {
+      setFeedbackNotice(null);
+      feedbackTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Quick Log Modal States
   const [isQuickLogModalOpen, setIsQuickLogModalOpen] = useState(false);
   const [quickLogDate, setQuickLogDate] = useState<string>(selectedDate);
+  const [quickLogSectionId, setQuickLogSectionId] = useState<string>('1');
   const [quickLogDesc, setQuickLogDesc] = useState<string>('');
-  const [quickLogIsComplete, setQuickLogIsComplete] = useState<boolean>(false);
+  const [quickLogStationFrom, setQuickLogStationFrom] = useState<string>('');
+  const [quickLogStationTo, setQuickLogStationTo] = useState<string>('');
+  const [quickLogSide, setQuickLogSide] = useState<string>('Full Width');
+  const [quickLogQty, setQuickLogQty] = useState<string>('');
+  const [quickLogUnit, setQuickLogUnit] = useState<string>('km');
+  const [quickLogStatus, setQuickLogStatus] = useState<'Pending' | 'In Progress' | 'Completed' | 'Delayed'>('In Progress');
   const [quickLogError, setQuickLogError] = useState<string | null>(null);
+
+  // Inline Quick-Add Strip States (Work Register)
+  const [inlineQuickSectionId, setInlineQuickSectionId] = useState<string>('1');
+  const [inlineQuickDesc, setInlineQuickDesc] = useState<string>('');
+  const [inlineQuickFrom, setInlineQuickFrom] = useState<string>('');
+  const [inlineQuickTo, setInlineQuickTo] = useState<string>('');
+  const [inlineQuickQty, setInlineQuickQty] = useState<string>('');
 
   // Real-time Sync Status: 'saved' | 'saving' | 'idle'
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'idle'>('saved');
@@ -866,6 +901,51 @@ export default function DailyActivitiesView({
   const [isAddSectionOpen, setIsAddSectionOpen] = useState(false);
   const [newSectionCode, setNewSectionCode] = useState('');
   const [newSectionName, setNewSectionName] = useState('');
+
+  // Reset transient filters, selections, and open dialogs when switching projects
+  useEffect(() => {
+    setActiveTab('register');
+    setSearchQuery('');
+    setWorkRegisterActivityFilter('ALL');
+    setWorkRegisterStatusFilter('ALL');
+    setIsBulkEditMode(false);
+    setSelectedRowIds([]);
+    setConfirmActionKey(null);
+    setEditingActivity(null);
+    setIsResourceModalOpen(false);
+    setIsAddSectionOpen(false);
+    setIsTemplateModalOpen(false);
+    setIsPrintSpecificDayOpen(false);
+    setIsQuickLogModalOpen(false);
+  }, [project.id]);
+
+  // Close topmost open modal on Escape key
+  useEffect(() => {
+    const anyModalOpen =
+      isQuickLogModalOpen ||
+      isResourceModalOpen ||
+      isAddSectionOpen ||
+      isTemplateModalOpen ||
+      isPrintSpecificDayOpen;
+    if (!anyModalOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isQuickLogModalOpen) setIsQuickLogModalOpen(false);
+      else if (isResourceModalOpen) setIsResourceModalOpen(false);
+      else if (isAddSectionOpen) setIsAddSectionOpen(false);
+      else if (isTemplateModalOpen) setIsTemplateModalOpen(false);
+      else if (isPrintSpecificDayOpen) setIsPrintSpecificDayOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    isQuickLogModalOpen,
+    isResourceModalOpen,
+    isAddSectionOpen,
+    isTemplateModalOpen,
+    isPrintSpecificDayOpen
+  ]);
 
   // Standstill / No Work Day State
   const [isNoWorkDay, setIsNoWorkDay] = useState<boolean>(initialHydration.isNoWorkDay);
@@ -1274,11 +1354,11 @@ export default function DailyActivitiesView({
   const handleSaveAndSyncNow = () => {
     if (isReadonly) return;
     commitDailySync(undefined, pendingActivitiesRef.current, `Saved Daily Site Log & Notes for ${selectedDate}`);
-    setFeedbackNotice({
-      type: 'success',
-      text: `Daily Activities, Labor, Materials & Daily Notes for ${selectedDate} saved and synced to Comprehensive Analysis and Monthly Cumulative.`
-    });
-    setTimeout(() => setFeedbackNotice(null), 4000);
+    showNotice(
+      'success',
+      `Daily report for ${selectedDate} saved and synced to Comprehensive Analysis & Monthly Cumulative.`,
+      4000
+    );
   };
 
   // Switch selected date while flushing pending edits from previous date first
@@ -1594,11 +1674,11 @@ export default function DailyActivitiesView({
     if (structKey) {
       const cleanedPreset = cleanLocationLabel(locationPreset);
       if (cleanedPreset && findDuplicateStructureLocation(activities, structKey, cleanedPreset, selectedDate)) {
-        setFeedbackNotice({
-          type: 'warning',
-          text: `Duplicate location blocked: "${cleanedPreset}" already exists on ${selectedDate}. Every location must be unique.`
-        });
-        setTimeout(() => setFeedbackNotice(null), 4000);
+        showNotice(
+          'warning',
+          `Duplicate location blocked: "${cleanedPreset}" already exists on ${selectedDate}. Every location must be unique.`,
+          4000
+        );
         return;
       }
       if (isPipe) {
@@ -1704,11 +1784,6 @@ export default function DailyActivitiesView({
     const updatedList = [...activities, newAct];
     if (isNoWorkDay) setIsNoWorkDay(false);
     triggerDebouncedSave(updatedList, `Added row to section ${sectionId}`);
-    // Prompt user to assign registered equipment by Plate Number for the new activity
-    setEditingActivity({ ...newAct });
-    setModalEquipPlate('');
-    setModalEquipSubActivity(stage || newAct.description || '');
-    setIsResourceModalOpen(true);
   };
 
   const handleDeleteRow = (id: string) => {
@@ -1748,8 +1823,7 @@ export default function DailyActivitiesView({
     } catch {}
     setConfirmActionKey(null);
     setIsAddSectionOpen(false);
-    setFeedbackNotice({ type: 'success', text: `Restored all ${WORK_SECTIONS.length} standard ERA activity sections.` });
-    setTimeout(() => setFeedbackNotice(null), 3500);
+    showNotice('success', `Restored all ${WORK_SECTIONS.length} standard ERA activity sections.`, 3500);
   };
 
   const handleMoveSectionUp = (index: number) => {
@@ -1799,11 +1873,11 @@ export default function DailyActivitiesView({
           field === 'boxCulvertLocation' ? 'box' :
           field === 'slabCulvertLocation' ? 'slab' : 'bridge';
         if (cleaned && findDuplicateStructureLocation(activities, sType, cleaned, target.date, id)) {
-          setFeedbackNotice({
-            type: 'warning',
-            text: `Duplicate location blocked: "${cleaned}" already exists on ${target.date}. Every location must be unique.`
-          });
-          setTimeout(() => setFeedbackNotice(null), 4000);
+          showNotice(
+            'warning',
+            `Duplicate location blocked: "${cleaned}" already exists on ${target.date}. Every location must be unique.`,
+            4000
+          );
           return;
         }
         const updated = activities.map(a =>
@@ -1841,12 +1915,106 @@ export default function DailyActivitiesView({
     triggerDebouncedSave(updated, `Updated ${field}`);
   };
 
+  const roadworkSections = useMemo(
+    () => sections.filter(s => !s.isSpecial && !['14', '15', '16', '17', '14.1', '14.2'].includes(s.id)),
+    [sections]
+  );
+
+  useEffect(() => {
+    if (roadworkSections.length > 0 && !roadworkSections.some(s => s.id === inlineQuickSectionId)) {
+      setInlineQuickSectionId(roadworkSections[0].id);
+    }
+  }, [roadworkSections, inlineQuickSectionId]);
+
   const handleOpenQuickLogModal = () => {
+    const preferredSection =
+      (workRegisterActivityFilter !== 'ALL'
+        ? roadworkSections.find(s => s.id === workRegisterActivityFilter)
+        : undefined) ||
+      roadworkSections[0] ||
+      sections[0] ||
+      WORK_SECTIONS[0];
+
     setQuickLogDate(selectedDate);
+    setQuickLogSectionId(preferredSection.id);
+    setQuickLogUnit(getDefaultUnit(preferredSection.id));
     setQuickLogDesc('');
-    setQuickLogIsComplete(false);
+    setQuickLogStationFrom('');
+    setQuickLogStationTo('');
+    setQuickLogSide('Full Width');
+    setQuickLogQty('');
+    setQuickLogStatus('In Progress');
     setQuickLogError(null);
     setIsQuickLogModalOpen(true);
+  };
+
+  const buildActivityForSection = (params: {
+    date: string;
+    sectionId: string;
+    description: string;
+    startStationKm?: string;
+    endStationKm?: string;
+    side?: string;
+    qtyValue?: number;
+    unit?: string;
+    status?: 'Pending' | 'In Progress' | 'Completed' | 'Delayed';
+  }): DailyActivityRecord => {
+    const targetSec = sections.find(s => s.id === params.sectionId) || WORK_SECTIONS.find(s => s.id === params.sectionId) || WORK_SECTIONS[0];
+    const qty = Number.isFinite(params.qtyValue) ? Number(params.qtyValue) : 0;
+    const isLinearLength = ['1', '2', '10', '11', '12'].includes(targetSec.id);
+    const isVolume = ['3.1', '3.2', '4', '5'].includes(targetSec.id);
+    const isPiece = targetSec.id === '13';
+    const nextStatus = params.status || 'In Progress';
+
+    return {
+      id: 'act_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+      date: params.date,
+      activityType: targetSec.id,
+      activityName: targetSec.name,
+      description: params.description,
+      startStationKm: (params.startStationKm || '').trim(),
+      endStationKm: (params.endStationKm || '').trim(),
+      side: params.side || 'Full Width',
+      unit: params.unit || getDefaultUnit(targetSec.id),
+      metricKm: isVolume ? qty : qty,
+      metricM: isLinearLength ? qty * 1000 : qty,
+      metricM3: isVolume ? qty : undefined,
+      pcsThisDay: isPiece ? qty : undefined,
+      quantityExecuted: qty,
+      qcStatus: 'Approved',
+      status: nextStatus,
+      isComplete: nextStatus === 'Completed',
+      weatherCondition: weather,
+      workingHours: 8.0,
+      createdAt: new Date().toISOString(),
+      equipmentList: []
+    };
+  };
+
+  const handleInlineQuickAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isReadonly) return;
+    const secId = inlineQuickSectionId || roadworkSections[0]?.id || '1';
+    const targetSec = sections.find(s => s.id === secId) || WORK_SECTIONS[0];
+    const qtyVal = parseFloat(inlineQuickQty) || 0;
+    const newAct = buildActivityForSection({
+      date: selectedDate,
+      sectionId: targetSec.id,
+      description: inlineQuickDesc.trim() || targetSec.name,
+      startStationKm: inlineQuickFrom,
+      endStationKm: inlineQuickTo,
+      qtyValue: qtyVal,
+      unit: getDefaultUnit(targetSec.id),
+      status: 'In Progress'
+    });
+    const updatedList = [...activities, newAct];
+    if (isNoWorkDay) setIsNoWorkDay(false);
+    triggerDebouncedSave(updatedList, `Added activity row to Sec ${targetSec.id}`);
+    setInlineQuickDesc('');
+    setInlineQuickFrom('');
+    setInlineQuickTo('');
+    setInlineQuickQty('');
+    showNotice('success', `Added entry to ${targetSec.customLabel || targetSec.id}. ${targetSec.name}.`, 3000);
   };
 
   const handleSubmitQuickLog = (e: React.FormEvent) => {
@@ -1857,57 +2025,50 @@ export default function DailyActivitiesView({
       return;
     }
     if (!trimmedDesc) {
-      setQuickLogError('Please enter a task description.');
+      setQuickLogError('Please enter a work description.');
       return;
     }
 
     const targetSection =
-      (workRegisterActivityFilter !== 'ALL'
-        ? sections.find(s => s.id === workRegisterActivityFilter && !s.isSpecial && !['14', '15', '16', '17', '14.1', '14.2'].includes(s.id))
-        : undefined) ||
-      sections.find(s => !s.isSpecial && !['14', '15', '16', '17', '14.1', '14.2'].includes(s.id)) ||
+      sections.find(s => s.id === quickLogSectionId) ||
+      roadworkSections[0] ||
       WORK_SECTIONS[0];
 
-    const newAct: DailyActivityRecord = {
-      id: 'act_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+    const qtyVal = parseFloat(quickLogQty) || 0;
+    const newAct = buildActivityForSection({
       date: quickLogDate,
-      activityType: targetSection.id,
-      activityName: targetSection.name,
+      sectionId: targetSection.id,
       description: trimmedDesc,
-      startStationKm: '',
-      endStationKm: '',
-      side: 'Full Width',
-      unit: getDefaultUnit(targetSection.id),
-      metricKm: 0,
-      quantityExecuted: 0,
-      qcStatus: 'Approved',
-      status: quickLogIsComplete ? 'Completed' : 'Pending',
-      isComplete: quickLogIsComplete,
-      weatherCondition: weather,
-      workingHours: 8.0,
-      createdAt: new Date().toISOString(),
-      equipmentList: []
-    };
+      startStationKm: quickLogStationFrom,
+      endStationKm: quickLogStationTo,
+      side: quickLogSide,
+      qtyValue: qtyVal,
+      unit: quickLogUnit || getDefaultUnit(targetSection.id),
+      status: quickLogStatus
+    });
 
     const updatedList = [...activities, newAct];
     if (quickLogDate === selectedDate && isNoWorkDay) {
       setIsNoWorkDay(false);
     }
     if (quickLogDate !== selectedDate) {
-      commitDailySync(undefined, updatedList, `Quick logged activity for ${quickLogDate}`);
+      commitDailySync(undefined, updatedList, `Logged activity for ${quickLogDate}`);
       setSelectedDate(quickLogDate);
     } else {
-      triggerDebouncedSave(updatedList, `Quick logged activity for ${quickLogDate}`);
+      triggerDebouncedSave(updatedList, `Logged activity for ${quickLogDate}`);
     }
 
     setIsQuickLogModalOpen(false);
     setQuickLogDesc('');
+    setQuickLogStationFrom('');
+    setQuickLogStationTo('');
+    setQuickLogQty('');
     setQuickLogError(null);
-    setFeedbackNotice({
-      type: 'success',
-      text: `Quick logged "${trimmedDesc}" (${quickLogIsComplete ? 'Complete' : 'Pending'}) for ${quickLogDate}.`
-    });
-    setTimeout(() => setFeedbackNotice(null), 3500);
+    showNotice(
+      'success',
+      `Logged "${trimmedDesc}" under ${targetSection.customLabel || targetSection.id}. ${targetSection.name} for ${quickLogDate}.`,
+      3500
+    );
   };
 
   const handleAddCustomSection = () => {
@@ -2086,11 +2247,7 @@ export default function DailyActivitiesView({
       });
     }
 
-    setFeedbackNotice({
-      type: 'success',
-      text: `Downloaded Daily Progress Report (PDF) for ${targetDate}.`
-    });
-    setTimeout(() => setFeedbackNotice(null), 3500);
+    showNotice('success', `Downloaded Daily Progress Report (PDF) for ${targetDate}.`, 3500);
   };
 
   // Sync non-working equipment counts (Standby / Breakdown / Maintenance) from Fleet table into Idle Register
@@ -2138,22 +2295,18 @@ export default function DailyActivitiesView({
     });
 
     if (additions.length === 0) {
-      setFeedbackNotice({
-        type: 'warning',
-        text: 'All standby, breakdown, or maintenance fleet units are already listed in the Idle Equipment Register.'
-      });
-      setTimeout(() => setFeedbackNotice(null), 3500);
+      showNotice(
+        'warning',
+        'All standby, breakdown, or maintenance fleet units are already listed in the Idle Equipment Register.',
+        3500
+      );
       return;
     }
 
     const next = [...idleEquipmentList, ...additions];
     setIdleEquipmentList(next);
     scheduleResourceSync({ idleEquipmentList: next }, `Synced ${additions.length} idle equipment entries from Fleet`);
-    setFeedbackNotice({
-      type: 'success',
-      text: `Added ${additions.length} idle equipment record(s) from Fleet Deployment.`
-    });
-    setTimeout(() => setFeedbackNotice(null), 3500);
+    showNotice('success', `Added ${additions.length} idle equipment record(s) from Fleet Deployment.`, 3500);
   };
 
   const handleExportCSV = () => {
@@ -2253,14 +2406,29 @@ export default function DailyActivitiesView({
       });
     }
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + csvLines.join('\n');
-    const encodedUri = encodeURI(csvContent);
+    if (dailyNotes.trim() || siteChallenges.length > 0 || tomorrowPlans.length > 0) {
+      csvLines.push('');
+      csvLines.push('DAILY NOTES, CHALLENGES & TOMORROW PLAN');
+      if (dailyNotes.trim()) {
+        csvLines.push(`"Daily Manager Notes","${dailyNotes.replace(/"/g, '""')}"`);
+      }
+      siteChallenges.forEach((c, i) => {
+        csvLines.push(`"Challenge ${i + 1}","${(c || '').replace(/"/g, '""')}"`);
+      });
+      tomorrowPlans.forEach((p, i) => {
+        csvLines.push(`"Tomorrow Plan ${i + 1}","${(p.area || '').replace(/"/g, '""')} — ${(p.description || '').replace(/"/g, '""')} (Target: ${p.target} ${p.unit || ''})"`);
+      });
+    }
+
+    const blob = new Blob(['\ufeff' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `ERA_Daily_Progress_Report_${selectedDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleLoadTemplate = (tpl: ActivityTemplate) => {
@@ -2321,15 +2489,13 @@ export default function DailyActivitiesView({
     setConfirmActionKey(null);
     triggerDebouncedSave(updatedList, `Loaded template "${tpl.name}"`);
     setIsTemplateModalOpen(false);
-    setFeedbackNotice({ type: 'success', text: `Loaded template "${tpl.name}" into ${selectedDate}.` });
-    setTimeout(() => setFeedbackNotice(null), 3500);
+    showNotice('success', `Loaded template "${tpl.name}" into ${selectedDate}.`, 3500);
   };
 
   const handleSaveCurrentAsTemplate = () => {
     if (!newTemplateName.trim()) return;
     if (currentActivities.length === 0) {
-      setFeedbackNotice({ type: 'warning', text: 'No activities recorded on this date to save as a template.' });
-      setTimeout(() => setFeedbackNotice(null), 4000);
+      showNotice('warning', 'No activities recorded on this date to save as a template.', 4000);
       return;
     }
     const newTpl: ActivityTemplate = {
@@ -2345,8 +2511,7 @@ export default function DailyActivitiesView({
     } catch {}
     setNewTemplateName('');
     setNewTemplateDesc('');
-    setFeedbackNotice({ type: 'success', text: `Template "${newTpl.name}" saved for reuse.` });
-    setTimeout(() => setFeedbackNotice(null), 4000);
+    showNotice('success', `Template "${newTpl.name}" saved for reuse.`, 4000);
   };
 
   const handleDeleteTemplate = (tplId: string) => {
@@ -2358,13 +2523,21 @@ export default function DailyActivitiesView({
     } catch {}
   };
 
+  const showEmptyGuide =
+    !isNoWorkDay &&
+    currentActivities.length === 0 &&
+    showActiveOnly &&
+    workRegisterActivityFilter === 'ALL' &&
+    workRegisterStatusFilter === 'ALL' &&
+    !searchQuery.trim();
+
   return (
     <div
       data-zoomed={isViewZoomed ? 'true' : 'false'}
       className={`${isViewZoomed ? 'daily-scroll-scope' : 'daily-fit-scope'} min-h-screen w-full max-w-full min-w-0 overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans p-4 md:p-6 print:p-0 print:bg-white print:text-slate-900 relative`}
     >
 
-      <div className="max-w-7xl w-full min-w-0 mx-auto space-y-5">
+      <div className="max-w-7xl w-full min-w-0 mx-auto space-y-4">
 
         {/* PRINT-ONLY OFFICIAL HEADER WITH MINIMIZED LOGO (ON HEADER ONLY) */}
         <div className="hidden print:block mb-4 border-b-2 border-slate-900 pb-3 print:break-inside-avoid">
@@ -2409,106 +2582,124 @@ export default function DailyActivitiesView({
           </div>
         </div>
 
-        {/* UNIFIED DAILY ACTIVITIES HEADER, DATE NAVIGATOR & SITE PARTIES CONTAINER */}
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm divide-y divide-slate-200 dark:divide-slate-800 print:border-none print:shadow-none">
-          {/* 1. TOP HEADER & ACTION BAR */}
-          <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+        {/* UNIFIED DAILY WORKSPACE HEADER, REPORTING CONTEXT & HAIRLINE KPI STRIP */}
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden divide-y divide-slate-200 dark:divide-slate-800 print:border-none">
+          {/* 1. HEADER & PRIMARY ACTIONS */}
+          <div className="px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
-                <ClipboardList className="w-5 h-5" />
+              <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
+                <ClipboardList className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-2.5 flex-wrap">
                   <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
                     Daily Activities &amp; Site Log
                   </h1>
+                  <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
                   {saveStatus === 'saving' ? (
-                    <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
-                      <RefreshCw className="w-3 h-3 animate-spin" /> Saving
+                    <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium inline-flex items-center gap-1">
+                      <RefreshCw className="w-3 h-3 animate-spin" /> Saving…
                     </span>
                   ) : (
-                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium inline-flex items-center gap-1">
                       <Check className="w-3 h-3" /> Synced{lastSyncedAt ? ` · ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {project.name || 'Road Project'}
+                  {project.contractor ? ` · ${project.contractor}` : ''}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {!isReadonly && (
-                <button
-                  type="button"
-                  onClick={handleSaveAndSyncNow}
-                  className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3.5 py-2 font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Save Daily Site Log & Daily Notes and sync immediately to Comprehensive Analysis & Monthly Cumulative"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Save &amp; Sync</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleOpenQuickLogModal}
+                    className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3.5 py-2 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    title="Log a new daily construction activity with section, station, and quantity"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Log Activity</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveAndSyncNow}
+                    className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    title="Save Daily Site Log & Daily Notes and sync immediately to Comprehensive Analysis & Monthly Cumulative"
+                  >
+                    <Save className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Save &amp; Sync</span>
+                  </button>
+                </>
               )}
 
-              <button
-                onClick={handleExportCSV}
-                className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-medium flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                title="Export Current Day Activities as CSV"
-              >
-                <DownloadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Export CSV</span>
-              </button>
-
-              <button
-                onClick={() => setIsTemplateModalOpen(true)}
-                className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-medium flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                title="Save and Load Daily Activity Templates"
-              >
-                <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Templates ({templates.length})</span>
-              </button>
-
-              <button
-                onClick={() => handleDownloadDprPdf(selectedDate)}
-                className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                title="Download Official Daily Progress Report (A4 PDF Format)"
-              >
-                <FileDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                <span>Export DPR PDF</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setPrintTargetDate(selectedDate);
-                  setIsPrintSpecificDayOpen(true);
-                }}
-                className="bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 text-white rounded-lg px-3.5 py-2 font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
-                title="Print / Export Daily Progress Report (PDF)"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print DPR</span>
-              </button>
+              <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setIsTemplateModalOpen(true)}
+                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md px-2.5 py-1.5 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Load or save reusable daily activity templates"
+                >
+                  <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>Templates ({templates.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md px-2.5 py-1.5 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Export Current Day Report as CSV"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadDprPdf(selectedDate)}
+                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md px-2.5 py-1.5 font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Download Official Daily Progress Report (A4 PDF)"
+                >
+                  <FileDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                  <span>DPR PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintTargetDate(selectedDate);
+                    setIsPrintSpecificDayOpen(true);
+                  }}
+                  className="hover:bg-white dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-md px-2.5 py-1.5 font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Print or choose another date for Daily Progress Report"
+                >
+                  <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                  <span>Print</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* 2. DATE NAVIGATOR + RECENT LOGGED DATES STRIP */}
-          <div className="px-4 py-3.5 space-y-3 print:hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <button
-                onClick={() => handleDateNav(-1)}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-xs font-semibold transition border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Switch to Previous Day"
-              >
-                <ChevronLeft className="w-4 h-4 text-slate-500" />
-                <span>Previous Day</span>
-              </button>
-
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <div className="flex items-center gap-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-1.5">
-                  <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <div className="flex flex-col text-left">
-                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider leading-none mb-0.5">
+          {/* 2. STREAMLINED DATE NAVIGATOR, STATUS, WEATHER & SHIFT CONTEXT */}
+          <div className="px-4 py-3 sm:px-5 space-y-2.5 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {/* Date Navigation Group */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => handleDateNav(-1)}
+                    className="p-2 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer border-r border-slate-200 dark:border-slate-700"
+                    title="Previous Day"
+                    aria-label="Previous Day"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <label className="flex items-center gap-2 px-3 py-1.5 cursor-pointer">
+                    <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 hidden sm:inline whitespace-nowrap">
                       {formatDisplayDate(selectedDate)}
                     </span>
                     <input
@@ -2516,88 +2707,88 @@ export default function DailyActivitiesView({
                       value={selectedDate}
                       onChange={e => handleSelectDate(e.target.value)}
                       className="text-xs font-bold text-slate-900 dark:text-white bg-transparent outline-none cursor-pointer tabular-nums"
-                      title="Click to open calendar date picker"
+                      aria-label="Select reporting date"
                     />
-                  </div>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleDateNav(1)}
+                    className="p-2 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer border-l border-slate-200 dark:border-slate-700"
+                    title="Next Day"
+                    aria-label="Next Day"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
                 </div>
 
                 {selectedDate !== new Date().toISOString().split('T')[0] && (
                   <button
+                    type="button"
                     onClick={() => handleSelectDate(new Date().toISOString().split('T')[0])}
-                    className="text-xs bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-3 py-2 rounded-lg font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
-                    title="Jump directly to today's date"
+                    className="text-xs bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-2.5 py-1.5 rounded-lg font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Today
                   </button>
                 )}
 
-                <button
-                  onClick={() => {
-                    const next = !isNoWorkDay;
-                    setIsNoWorkDay(next);
-                    scheduleResourceSync({ isNoWorkDay: next }, next ? 'Marked Standstill Day' : 'Resumed Active Workday');
-                  }}
-                  className={`px-3 py-2 rounded-lg text-xs font-semibold transition border whitespace-nowrap shrink-0 cursor-pointer ${
-                    isNoWorkDay
-                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
-                      : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                  }`}
-                >
-                  {isNoWorkDay ? 'Standstill Day (Click to Resume)' : 'Active Workday'}
-                </button>
+                {loggedDatesSummary.length > 0 && (
+                  <select
+                    value={loggedDatesSummary.some(d => d.date === selectedDate) ? selectedDate : ''}
+                    onChange={e => {
+                      if (e.target.value) handleSelectDate(e.target.value);
+                    }}
+                    aria-label="Jump to a recently logged date"
+                    className="text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200 font-medium outline-none cursor-pointer"
+                  >
+                    <option value="">Recent logged dates ({loggedDatesSummary.length})…</option>
+                    {loggedDatesSummary.slice(0, 20).map(item => (
+                      <option key={item.date} value={item.date}>
+                        {item.date} ({item.count} {item.count === 1 ? 'entry' : 'entries'})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
-              <button
-                onClick={() => handleDateNav(1)}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-xs font-semibold transition border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Switch to Next Day"
-              >
-                <span>Next Day</span>
-                <ChevronRight className="w-4 h-4 text-slate-500" />
-              </button>
-            </div>
+              {/* Site Conditions & Parties Controls */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isNoWorkDay) {
+                        setIsNoWorkDay(false);
+                        scheduleResourceSync({ isNoWorkDay: false }, 'Resumed Active Workday');
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition whitespace-nowrap cursor-pointer ${
+                      !isNoWorkDay
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 border border-slate-200 dark:border-slate-700'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Active Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isNoWorkDay) {
+                        setIsNoWorkDay(true);
+                        scheduleResourceSync({ isNoWorkDay: true }, 'Marked Standstill Day');
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition whitespace-nowrap cursor-pointer ${
+                      isNoWorkDay
+                        ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Standstill
+                  </button>
+                </div>
 
-            {loggedDatesSummary.length > 0 && (
-              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 overflow-x-auto text-[11px]">
-                <span className="text-slate-500 dark:text-slate-400 font-semibold shrink-0">
-                  Recent Dates:
-                </span>
-                {loggedDatesSummary.slice(0, 6).map(item => {
-                  const isSelected = item.date === selectedDate;
-                  return (
-                    <button
-                      key={item.date}
-                      onClick={() => handleSelectDate(item.date)}
-                      className={`px-2.5 py-1 rounded-md border font-medium tabular-nums shrink-0 transition cursor-pointer ${
-                        isSelected
-                          ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
-                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {item.date} ({item.count})
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* 4. COMPACT PROJECT PARTIES, WEATHER & SHIFT BAR (COLLAPSIBLE PARTY INPUTS) */}
-          <div>
-            <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs print:hidden">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300 min-w-0">
-                <span className="truncate">
-                  Contractor: <strong className="text-slate-800 dark:text-slate-100">{project.contractor || '—'}</strong>
-                </span>
-                <span className="text-slate-300 dark:text-slate-700 hidden md:inline">|</span>
-                <span className="truncate hidden md:inline">
-                  {consultantRoleLabel}: <strong className="text-slate-800 dark:text-slate-100">{project.consultant || project.supervisionConsultant?.firmName || '—'}</strong>
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1.5">
-                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
+                  <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   <select
                     value={weather}
                     onChange={e => {
@@ -2605,7 +2796,7 @@ export default function DailyActivitiesView({
                       setWeather(val);
                       scheduleResourceSync({ weather: val }, `Updated site weather to ${val}`);
                     }}
-                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 font-semibold text-slate-800 dark:text-slate-100 outline-none cursor-pointer text-xs"
+                    className="bg-transparent font-semibold text-slate-800 dark:text-slate-100 outline-none cursor-pointer text-xs"
                     aria-label="Site Weather"
                   >
                     <option value="Sunny">Sunny</option>
@@ -2622,7 +2813,7 @@ export default function DailyActivitiesView({
                     setShift(val);
                     scheduleResourceSync({ shift: val }, `Updated site shift to ${val}`);
                   }}
-                  className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 font-semibold text-slate-800 dark:text-slate-100 outline-none cursor-pointer text-xs"
+                  className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 font-semibold text-slate-800 dark:text-slate-100 outline-none cursor-pointer text-xs"
                   aria-label="Work Shift"
                 >
                   <option value="Day Shift (Standard)">Day Shift</option>
@@ -2633,27 +2824,28 @@ export default function DailyActivitiesView({
                 <button
                   type="button"
                   onClick={() => setShowPartyEditor(!showPartyEditor)}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition"
                 >
-                  <span>{showPartyEditor ? 'Hide Parties' : 'Edit Parties'}</span>
+                  <span>{showPartyEditor ? 'Hide Parties' : 'Parties'}</span>
                   {showPartyEditor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
               </div>
             </div>
 
-            <div className={`${showPartyEditor ? 'grid border-t border-slate-100 dark:border-slate-800' : 'hidden print:grid'} p-3.5 bg-slate-50/70 dark:bg-slate-800/50 grid-cols-1 md:grid-cols-2 gap-3 text-xs`}>
+            {/* Collapsible Project Parties Editor */}
+            <div className={`${showPartyEditor ? 'grid pt-2.5 border-t border-slate-100 dark:border-slate-800' : 'hidden print:grid'} grid-cols-1 md:grid-cols-2 gap-2.5 text-xs`}>
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-500 dark:text-slate-400 w-36 font-medium text-[11px]">Employer / Client:</span>
+                  <span className="text-slate-500 dark:text-slate-400 w-32 font-medium text-[11px]">Employer / Client:</span>
                   <input
                     value={project.client || ''}
                     onChange={e => onUpdateProject({ client: e.target.value }, 'Updated Client')}
                     placeholder="Ethiopian Road Administration (ERA)"
-                    className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-slate-100 font-medium text-xs outline-none focus:border-blue-500"
+                    className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-slate-100 font-medium text-xs outline-none focus:border-blue-500"
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-500 dark:text-slate-400 w-36 font-medium text-[11px]">{consultantRoleLabel}:</span>
+                  <span className="text-slate-500 dark:text-slate-400 w-32 font-medium text-[11px]">{consultantRoleLabel}:</span>
                   <input
                     value={project.consultant || project.supervisionConsultant?.firmName || ''}
                     onChange={e => onUpdateProject({
@@ -2661,7 +2853,7 @@ export default function DailyActivitiesView({
                       supervisionConsultant: project.supervisionConsultant ? { ...project.supervisionConsultant, firmName: e.target.value } : undefined
                     }, 'Updated Consultant')}
                     placeholder="Supervision Consultant Firm"
-                    className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-slate-100 font-medium text-xs outline-none focus:border-blue-500"
+                    className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-slate-100 font-medium text-xs outline-none focus:border-blue-500"
                   />
                 </div>
               </div>
@@ -2673,7 +2865,7 @@ export default function DailyActivitiesView({
                     value={project.contractor || ''}
                     onChange={e => onUpdateProject({ contractor: e.target.value }, 'Updated Contractor')}
                     placeholder="Contractor Name"
-                    className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-slate-100 font-medium text-xs outline-none focus:border-blue-500"
+                    className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-800 dark:text-slate-100 font-medium text-xs outline-none focus:border-blue-500"
                   />
                 </div>
                 <div className="flex items-center gap-2">
@@ -2682,11 +2874,131 @@ export default function DailyActivitiesView({
                     value={project.name || ''}
                     onChange={e => onUpdateProject({ name: e.target.value }, 'Updated Project Name')}
                     placeholder="Road Project Name"
-                    className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-white font-bold text-xs outline-none focus:border-blue-500"
+                    className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-white font-semibold text-xs outline-none focus:border-blue-500"
                   />
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* 3. HAIRLINE-DIVIDED 4-METRIC DAILY SNAPSHOT STRIP */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/40 dark:bg-slate-900/40 print:grid-cols-4">
+            {/* Metric 1: Daily Km Accomplishment */}
+            <div className="px-4 py-3 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="daily-km-accomplishment-input" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Daily Km Output
+                </label>
+                {!isReadonly && dailyKmAccomplishment.trim() !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDailyKmAccomplishment('');
+                      scheduleResourceSync(
+                        { dailyKmAccomplishment: '' },
+                        `Cleared Daily Km Accomplishment for ${selectedDate}`
+                      );
+                    }}
+                    className="text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 print:hidden cursor-pointer"
+                    title="Clear daily Km entry"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/15">
+                <input
+                  ref={dailyKmInputRef}
+                  id="daily-km-accomplishment-input"
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  disabled={isReadonly}
+                  value={dailyKmAccomplishment}
+                  onChange={e => {
+                    const val = e.target.value;
+                    if (val !== '' && Number(val) < 0) return;
+                    setDailyKmAccomplishment(val);
+                    scheduleResourceSync(
+                      { dailyKmAccomplishment: val },
+                      `Updated Daily Km Accomplishment for ${selectedDate}`
+                    );
+                  }}
+                  placeholder="0.000"
+                  className="w-full min-w-0 bg-transparent text-sm font-bold text-slate-900 dark:text-white tabular-nums outline-none placeholder-slate-400 disabled:opacity-70"
+                />
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pl-2 border-l border-slate-200 dark:border-slate-700 shrink-0">
+                  km
+                </span>
+              </div>
+            </div>
+
+            {/* Metric 2: Work Logged Today */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('register')}
+              className="text-left px-4 py-3 hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition flex flex-col justify-between gap-1 cursor-pointer"
+            >
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                <ClipboardList className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                Work Logged Today
+              </span>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+                  {currentActivities.length} {currentActivities.length === 1 ? 'entry' : 'entries'}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {summaryStats.activeSectionsToday} active sections
+                </span>
+              </div>
+            </button>
+
+            {/* Metric 3: Crew, Fleet & Plants */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('resources')}
+              className="text-left px-4 py-3 hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition flex flex-col justify-between gap-1 cursor-pointer"
+            >
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                Crew, Fleet &amp; Idle
+              </span>
+              <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+                  {summaryStats.totalLaborCount} crew
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {summaryStats.activeEquipment} active ·{' '}
+                  <span className={summaryStats.registeredIdleUnits > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
+                    {summaryStats.registeredIdleUnits} idle
+                  </span>
+                  {' · '}{summaryStats.totalProductionUnits} plants
+                </span>
+              </div>
+            </button>
+
+            {/* Metric 4: Safety & HSE Compliance */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('safety')}
+              className="text-left px-4 py-3 hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition flex flex-col justify-between gap-1 cursor-pointer"
+            >
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                <ShieldAlert className={`w-3.5 h-3.5 ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                Safety &amp; HSE Status
+              </span>
+              <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                <span className={`text-base font-bold tabular-nums ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                  {summaryStats.safetyIncidentCount === 0
+                    ? 'Zero Incidents'
+                    : `${summaryStats.safetyIncidentCount} Incident${summaryStats.safetyIncidentCount > 1 ? 's' : ''}`}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Toolbox: {toolboxTalkConducted ? `Yes (${toolboxAttendees})` : 'Pending'}
+                </span>
+              </div>
+            </button>
           </div>
         </div>
 
@@ -2698,7 +3010,7 @@ export default function DailyActivitiesView({
               : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
           }`}>
             <span className="font-medium">{feedbackNotice.text}</span>
-            <button onClick={() => setFeedbackNotice(null)} className="p-0.5 hover:opacity-70">
+            <button type="button" onClick={() => setFeedbackNotice(null)} className="p-0.5 hover:opacity-70 cursor-pointer" aria-label="Dismiss notice">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -2706,7 +3018,7 @@ export default function DailyActivitiesView({
 
         {/* STANDSTILL / NO WORK DAY BANNER IF TOGGLED */}
         {isNoWorkDay && (
-          <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 shadow-sm space-y-3">
+          <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 space-y-3">
             <div className="flex flex-col md:flex-row justify-between md:items-center gap-2">
               <div className="flex items-center gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
@@ -2719,11 +3031,12 @@ export default function DailyActivitiesView({
               </div>
 
               <button
+                type="button"
                 onClick={() => {
                   setIsNoWorkDay(false);
                   scheduleResourceSync({ isNoWorkDay: false }, 'Switched to Active Workday');
                 }}
-                className="text-xs bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-100/50 px-3 py-1.5 rounded-lg font-medium transition self-start md:self-auto"
+                className="text-xs bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-100/50 px-3 py-1.5 rounded-lg font-medium transition self-start md:self-auto cursor-pointer"
               >
                 Switch to Active Workday
               </button>
@@ -2763,221 +3076,97 @@ export default function DailyActivitiesView({
           </div>
         )}
 
-        {/* TODAY'S SNAPSHOT STRIP (4 SPACIOUS SUMMARY CARDS) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:grid-cols-4">
-          {/* Card 1: Daily Km Accomplishment */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Daily Km Output
-              </span>
-              {!isReadonly && dailyKmAccomplishment.trim() !== '' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDailyKmAccomplishment('');
-                    scheduleResourceSync(
-                      { dailyKmAccomplishment: '' },
-                      `Cleared Daily Km Accomplishment for ${selectedDate}`
-                    );
-                  }}
-                  className="text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 print:hidden cursor-pointer"
-                  title="Clear daily Km entry"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-            <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/15">
-              <input
-                ref={dailyKmInputRef}
-                id="daily-km-accomplishment-input"
-                type="number"
-                min="0"
-                step="0.001"
-                disabled={isReadonly}
-                value={dailyKmAccomplishment}
-                onChange={e => {
-                  const val = e.target.value;
-                  if (val !== '' && Number(val) < 0) return;
-                  setDailyKmAccomplishment(val);
-                  scheduleResourceSync(
-                    { dailyKmAccomplishment: val },
-                    `Updated Daily Km Accomplishment for ${selectedDate}`
-                  );
-                }}
-                placeholder="0.000"
-                className="w-full min-w-0 bg-transparent text-base font-bold text-slate-900 dark:text-white tabular-nums outline-none placeholder-slate-400 disabled:opacity-70"
-              />
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 pl-2 border-l border-slate-200 dark:border-slate-700 shrink-0">
-                km
-              </span>
-            </div>
-          </div>
-
-          {/* Card 2: Work Logged Today */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('register')}
-            className="text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 hover:border-blue-300 dark:hover:border-blue-700 transition flex flex-col justify-between gap-2 cursor-pointer"
-          >
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <ClipboardList className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              Work Logged Today
-            </span>
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                {currentActivities.length} {currentActivities.length === 1 ? 'entry' : 'entries'}
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {summaryStats.activeSectionsToday} active sections
-              </span>
-            </div>
-          </button>
-
-          {/* Card 3: Crew, Fleet & Idle Equipment */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('resources')}
-            className="text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 hover:border-indigo-300 dark:hover:border-indigo-700 transition flex flex-col justify-between gap-2 cursor-pointer"
-          >
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              Crew, Fleet &amp; Idle
-            </span>
-            <div className="flex items-baseline justify-between gap-2 flex-wrap">
-              <span className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                {summaryStats.totalLaborCount} crew
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {summaryStats.activeEquipment} active ·{' '}
-                <span className={summaryStats.registeredIdleUnits > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
-                  {summaryStats.registeredIdleUnits} idle
-                </span>
-                {' · '}{summaryStats.totalProductionUnits} plants
-              </span>
-            </div>
-          </button>
-
-          {/* Card 4: Safety & HSE Compliance */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('safety')}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-4 transition flex flex-col justify-between gap-2 cursor-pointer ${
-              summaryStats.safetyIncidentCount > 0
-                ? 'border-rose-300 dark:border-rose-800 hover:border-rose-400'
-                : 'border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
-            }`}
-          >
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <ShieldAlert className={`w-3.5 h-3.5 ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
-              Safety &amp; HSE Status
-            </span>
-            <div className="flex items-baseline justify-between gap-2 flex-wrap">
-              <span className={`text-lg font-bold tabular-nums ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
-                {summaryStats.safetyIncidentCount === 0
-                  ? 'Zero Incidents'
-                  : `${summaryStats.safetyIncidentCount} Incident${summaryStats.safetyIncidentCount > 1 ? 's' : ''}`}
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                Toolbox: {toolboxTalkConducted ? `Yes (${toolboxAttendees})` : 'Pending'}
-              </span>
-            </div>
-          </button>
-        </div>
-
         {/* NAVIGATION TABS & WORKSPACE CONTROLS */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pt-1 pb-3 print:hidden">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('register')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                activeTab === 'register' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              <span>Work Log</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('resources')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                activeTab === 'resources' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>Crew, Fleet &amp; Idle</span>
-              {summaryStats.registeredIdleUnits > 0 && (
-                <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
-                  activeTab === 'resources' ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                }`}>
-                  {summaryStats.registeredIdleUnits} idle
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('safety')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                activeTab === 'safety' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <ShieldAlert className={`w-3.5 h-3.5 ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-400' : ''}`} />
-              <span>Safety &amp; Incidents</span>
-              {summaryStats.safetyIncidentCount > 0 && (
-                <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
-                  activeTab === 'safety' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                }`}>
-                  {summaryStats.safetyIncidentCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('challenges')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                activeTab === 'challenges' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>Notes, Issues &amp; Plan</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('summary')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                activeTab === 'summary' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <CalendarDays className="w-3.5 h-3.5" />
-              <span>Summary &amp; Calendar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('all')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                activeTab === 'all' ? 'bg-slate-900 dark:bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              Full Sheet
-            </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2.5 print:hidden">
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Daily Report Sections">
+            {[
+              {
+                id: 'register' as const,
+                label: 'Work Log',
+                count: currentActivities.length > 0 ? String(currentActivities.length) : null,
+                icon: <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+              },
+              {
+                id: 'resources' as const,
+                label: 'Crew, Fleet & Materials',
+                count: summaryStats.registeredIdleUnits > 0 ? `${summaryStats.registeredIdleUnits} idle` : null,
+                countTone: 'amber' as const,
+                icon: <Users className="w-3.5 h-3.5 shrink-0" />
+              },
+              {
+                id: 'safety' as const,
+                label: 'Safety & HSE',
+                count: summaryStats.safetyIncidentCount > 0 ? String(summaryStats.safetyIncidentCount) : null,
+                countTone: 'rose' as const,
+                icon: <ShieldAlert className={`w-3.5 h-3.5 shrink-0 ${summaryStats.safetyIncidentCount > 0 ? 'text-rose-500' : ''}`} />
+              },
+              {
+                id: 'challenges' as const,
+                label: 'Notes & Tomorrow Plan',
+                count: (siteChallenges.length + tomorrowPlans.length) > 0 ? String(siteChallenges.length + tomorrowPlans.length) : null,
+                icon: <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              },
+              {
+                id: 'summary' as const,
+                label: 'Summary & Calendar',
+                count: null,
+                icon: <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+              },
+              {
+                id: 'all' as const,
+                label: 'Full Sheet',
+                count: null,
+                icon: null
+              }
+            ].map(tab => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {tab.count && (
+                    <span className={`text-[10px] font-mono tabular-nums ${
+                      isActive
+                        ? 'text-white/80'
+                        : tab.countTone === 'rose'
+                          ? 'text-rose-600 dark:text-rose-400 font-bold'
+                          : tab.countTone === 'amber'
+                            ? 'text-amber-600 dark:text-amber-400 font-bold'
+                            : 'text-slate-400 dark:text-slate-500'
+                    }`}>
+                      ({tab.count})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(activeTab === 'all' || activeTab === 'register') && (
               <>
                 <button
                   type="button"
                   onClick={() => setShowActiveOnly(!showActiveOnly)}
-                  className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition cursor-pointer ${
+                  className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
                     showActiveOnly
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      : 'bg-blue-600 text-white border-blue-600'
                   }`}
+                  title="Toggle between showing only sections with work today vs all activity sections"
                 >
-                  {showActiveOnly ? 'Active Sections Only' : `Showing All ${sections.length} Sections`}
+                  {showActiveOnly ? `Active Sections Only` : `Showing All ${sections.length} Sections`}
                 </button>
 
                 <button
@@ -2989,7 +3178,7 @@ export default function DailyActivitiesView({
                       setConfirmActionKey(null);
                     }
                   }}
-                  className={`text-xs px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  className={`text-xs px-2.5 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer ${
                     isBulkEditMode
                       ? 'bg-amber-500 text-white border-amber-600'
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -3005,7 +3194,7 @@ export default function DailyActivitiesView({
               <button
                 type="button"
                 onClick={() => setIsAddSectionOpen(true)}
-                className="text-xs text-blue-700 dark:text-blue-300 hover:text-blue-900 font-semibold flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-950 border border-blue-200 dark:border-blue-800 transition cursor-pointer"
+                className="text-xs text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 font-semibold inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Manage Sections</span>
@@ -3323,22 +3512,85 @@ export default function DailyActivitiesView({
               </div>
             )}
 
+            {/* 1-LINE INLINE QUICK-ADD BAR (ADD TO ANY ROADWORK SECTION DIRECTLY) */}
+            {!isReadonly && roadworkSections.length > 0 && (
+              <form
+                onSubmit={handleInlineQuickAdd}
+                className="px-4 py-2.5 bg-slate-50/60 dark:bg-slate-800/30 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(180px,1.2fr)_minmax(180px,1.5fr)_minmax(150px,1fr)_96px_auto] items-center gap-2 text-xs print:hidden"
+              >
+                <select
+                  value={inlineQuickSectionId}
+                  onChange={e => setInlineQuickSectionId(e.target.value)}
+                  aria-label="Activity Section for quick add"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
+                >
+                  {roadworkSections.map(s => (
+                    <option key={`inline-sec-${s.id}`} value={s.id}>
+                      {s.customLabel || s.id}. {s.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={inlineQuickDesc}
+                  onChange={e => setInlineQuickDesc(e.target.value)}
+                  placeholder="Work description (optional)…"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                />
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
+                  <input
+                    type="text"
+                    value={inlineQuickFrom}
+                    onChange={e => setInlineQuickFrom(e.target.value)}
+                    placeholder="From 210+000"
+                    aria-label="From station"
+                    className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                  />
+                  <span className="text-slate-400 font-semibold">–</span>
+                  <input
+                    type="text"
+                    value={inlineQuickTo}
+                    onChange={e => setInlineQuickTo(e.target.value)}
+                    placeholder="To 210+200"
+                    aria-label="To station"
+                    className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                  />
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={inlineQuickQty}
+                  onChange={e => setInlineQuickQty(e.target.value)}
+                  placeholder={`Qty (${getDefaultUnit(inlineQuickSectionId)})`}
+                  aria-label="Quantity executed"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500"
+                />
+                <button
+                  type="submit"
+                  className="bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 text-white rounded-lg px-3 py-1.5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Row</span>
+                </button>
+              </form>
+            )}
+
             {/* GUIDED EMPTY STATE WHEN NO WORK LOGGED TODAY IN ACTIVE-ONLY MODE */}
-            {!isNoWorkDay && currentActivities.length === 0 && showActiveOnly && workRegisterActivityFilter === 'ALL' && workRegisterStatusFilter === 'ALL' && !searchQuery.trim() && (
+            {showEmptyGuide && (
               <div className="p-8 text-center space-y-4 border-b border-slate-200 dark:border-slate-800 print:hidden">
                 <div className="space-y-1 max-w-lg mx-auto">
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">
                     No roadwork logged for {formatDisplayDate(selectedDate)}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Use the Quick Log button, pick a section below to start an entry row, or reveal all sections.
+                    Use the quick-add bar above, pick a common section below, or load a template.
                   </p>
                 </div>
 
                 {!isReadonly && (
                   <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl mx-auto">
-                    {sections
-                      .filter(sec => !sec.isSpecial && !['14', '15', '16', '17', '14.1', '14.2'].includes(sec.id))
+                    {roadworkSections
                       .slice(0, 6)
                       .map(sec => (
                         <button
@@ -3373,7 +3625,7 @@ export default function DailyActivitiesView({
               </div>
             )}
 
-            <div ref={workRegScrollRef} className={`overflow-x-auto ${!isNoWorkDay && currentActivities.length === 0 && showActiveOnly && workRegisterActivityFilter === 'ALL' && !searchQuery.trim() ? 'hidden print:block' : ''}`}>
+            <div ref={workRegScrollRef} className={`overflow-x-auto ${showEmptyGuide ? 'hidden print:block' : ''}`}>
               <table
                 className="min-w-full table-fixed text-xs text-left border-collapse"
                 style={{ width: `${totalWorkRegTableWidth}px` }}
@@ -3880,7 +4132,7 @@ export default function DailyActivitiesView({
                 </tbody>
               </table>
             </div>
-            {!(!isNoWorkDay && currentActivities.length === 0 && showActiveOnly && workRegisterActivityFilter === 'ALL' && !searchQuery.trim()) && (
+            {!showEmptyGuide && (
               <HorizontalScrollBar targetRef={workRegScrollRef} label="work register" />
             )}
           </div>
@@ -3918,15 +4170,16 @@ export default function DailyActivitiesView({
         {/* 2. CREW, FLEET & PLANT (LABOR ROSTER, EQUIPMENT FLEET, MATERIALS TRACKER & PLANT PRODUCTION) */}
         <div className={(activeTab === 'all' || activeTab === 'resources') ? 'space-y-4' : 'hidden print:block space-y-4'}>
           {/* 2.1 Daily Labor Deployment Table */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-slate-100/70 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">
                   Daily Labor Deployment (Site Workforce Roster)
                 </h3>
-                <span className="text-[11px] font-mono font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded tabular-nums">
-                  Total Crew: {summaryStats.totalLaborCount}
+                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
+                <span className="text-xs font-mono font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                  {summaryStats.totalLaborCount} Total Crew
                 </span>
               </div>
               {!isReadonly && (
@@ -4091,19 +4344,20 @@ export default function DailyActivitiesView({
           />
 
           {/* 2.2b Idle & Non-Working Equipment Register */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-amber-50/70 dark:bg-amber-950/30 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Wrench className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">
                   Idle &amp; Non-Working Equipment Register
                 </h3>
-                <span className={`text-[11px] font-mono font-semibold px-2 py-0.5 rounded border tabular-nums ${
+                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
+                <span className={`text-xs font-mono font-semibold tabular-nums ${
                   summaryStats.registeredIdleUnits > 0
-                    ? 'text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800'
-                    : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-emerald-700 dark:text-emerald-400'
                 }`}>
-                  {summaryStats.registeredIdleUnits} Idle Units · {summaryStats.totalIdleHours.toFixed(1)} Total Idle Hrs
+                  {summaryStats.registeredIdleUnits} Idle Units · {summaryStats.totalIdleHours.toFixed(1)}h Lost
                 </span>
               </div>
               {!isReadonly && (
@@ -4358,14 +4612,15 @@ export default function DailyActivitiesView({
           </div>
 
           {/* 2.3 Site Materials Tracker */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-slate-100/70 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Package className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
-                  Site Materials Tracker (Daily Receipts &amp; Consumption)
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">
+                  Site Materials Tracker (Receipts &amp; Usage)
                 </h3>
-                <span className="text-[11px] font-mono font-semibold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 px-2 py-0.5 rounded tabular-nums">
+                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
+                <span className="text-xs font-mono font-medium text-slate-600 dark:text-slate-300 tabular-nums">
                   {materialsList.length} Items · Received: {summaryStats.totalMaterialReceived.toLocaleString()} · Used: {summaryStats.totalMaterialUsed.toLocaleString()}
                 </span>
               </div>
@@ -4562,16 +4817,17 @@ export default function DailyActivitiesView({
           </div>
 
           {/* 2.4 Site & Industrial Production Table (Linked with Logistics & Resources) */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-slate-100/70 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Factory className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
-                  Site &amp; Industrial Production (Batching, Crushing &amp; Precast Plants)
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">
+                  Site &amp; Industrial Production
                 </h3>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60">
+                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                   <Link2 className="w-3 h-3" />
-                  Linked: Logistics ({logisticsProductionContext.targetRecord?.monthName || logisticsProductionContext.monthKey})
+                  Synced to Logistics ({logisticsProductionContext.targetRecord?.monthName || logisticsProductionContext.monthKey})
                 </span>
               </div>
               {!isReadonly && (
@@ -4582,11 +4838,11 @@ export default function DailyActivitiesView({
                       const synced = reconcileProductionListWithLogistics(productionList, project, selectedDate, { appendMissingLogisticsProduction: true });
                       setProductionList(synced);
                       scheduleResourceSync({ productionList: synced }, 'Synced Site & Industrial Production Table from Logistics & Resources');
-                      setFeedbackNotice({
-                        type: 'success',
-                        text: `Site & Industrial Production Table synced with Logistics & Resources (${logisticsProductionContext.productionItems.length} production plants).`
-                      });
-                      setTimeout(() => setFeedbackNotice(null), 3500);
+                      showNotice(
+                        'success',
+                        `Site & Industrial Production synced with Logistics (${logisticsProductionContext.productionItems.length} production plants).`,
+                        3500
+                      );
                     }}
                     className="text-xs text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 font-semibold flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 transition cursor-pointer"
                     title="Pull and synchronize production items, targets, and cumulative totals from Logistics & Resources"
@@ -4870,7 +5126,11 @@ export default function DailyActivitiesView({
                                       currentUserObj?.email || currentUserObj?.username
                                     );
                                     if (created.newLogisticsId === '__locked__') {
-                                      alert('🔒 This month\'s Logistics, Material Production & Supply record is approved and locked by Directorate Admin. Only Master Admin can revert the lock to edit format before adding new linked items.');
+                                      showNotice(
+                                        'warning',
+                                        "This month's Logistics & Material Production record is approved and locked by Directorate Admin. Only Master Admin can unlock it before adding new linked items.",
+                                        5000
+                                      );
                                       return;
                                     }
                                     const list = productionList.map((item, i) =>
@@ -4974,21 +5234,22 @@ export default function DailyActivitiesView({
         {/* 3. ROAD CONSTRUCTION SAFETY, TOOLBOX TALK & INCIDENT REPORTING FORMAT */}
         <div className={(activeTab === 'all' || activeTab === 'safety') ? 'space-y-5' : 'hidden print:block space-y-5'}>
           {/* 3.1 Daily HSE Compliance & Pre-Shift Toolbox Talk */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <ShieldAlert className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
-                  Daily Road Construction HSE &amp; Pre-Shift Toolbox Talk Compliance
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">
+                  Daily HSE Compliance &amp; Toolbox Talk
                 </h3>
+                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
+                <span className={`text-xs font-mono font-semibold tabular-nums ${
+                  toolboxTalkConducted
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
+                }`}>
+                  {toolboxTalkConducted ? `Conducted (${toolboxAttendees} crew)` : 'Pending'}
+                </span>
               </div>
-              <span className={`text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded border ${
-                toolboxTalkConducted
-                  ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800'
-                  : 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800'
-              }`}>
-                {toolboxTalkConducted ? `Conducted (${toolboxAttendees} Personnel)` : 'Toolbox Talk Not Yet Logged'}
-              </span>
             </div>
 
             <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 text-xs">
@@ -5067,21 +5328,22 @@ export default function DailyActivitiesView({
           </div>
 
           {/* 3.2 Safety Incident & Near-Miss Reporting Format */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div className="p-3 bg-rose-50/70 dark:bg-rose-950/30 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-2">
               <div className="flex items-center gap-2 flex-wrap">
-                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
-                  Safety Incident &amp; Near-Miss Reporting Register
+                <AlertTriangle className={`w-4 h-4 ${safetyIncidents.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">
+                  Safety Incident &amp; Near-Miss Register
                 </h3>
-                <span className={`text-[11px] font-mono font-semibold px-2 py-0.5 rounded border tabular-nums ${
+                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
+                <span className={`text-xs font-mono font-semibold tabular-nums ${
                   safetyIncidents.length > 0
-                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800'
-                    : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800'
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
                 }`}>
                   {safetyIncidents.length > 0
-                    ? `${safetyIncidents.length} Incident${safetyIncidents.length > 1 ? 's' : ''} Reported`
-                    : 'Zero Incidents (Safe Operations)'}
+                    ? `${safetyIncidents.length} Reported`
+                    : 'Zero Incidents'}
                 </span>
               </div>
               {!isReadonly && (
@@ -5347,12 +5609,12 @@ export default function DailyActivitiesView({
         {/* 4. NOTES, FIELD CHALLENGES & WORK PLAN FOR TOMORROW */}
         <div className={(activeTab === 'all' || activeTab === 'challenges') ? 'space-y-5' : 'hidden print:block space-y-5'}>
           {/* Daily Notes — Construction Manager Field Context */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-4 py-3 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <MessageSquare className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
                 <div className="min-w-0">
-                  <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wide">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white tracking-wide">
                     Daily Notes — Construction Manager Field Context
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -5387,11 +5649,11 @@ export default function DailyActivitiesView({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Problems & Field Challenges */}
-            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
               <div className="p-3 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800 flex justify-between items-center gap-2">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                  <h3 className="text-xs font-bold text-amber-900 dark:text-amber-200 uppercase">Problems &amp; Field Challenges</h3>
+                  <h3 className="text-xs font-bold text-amber-900 dark:text-amber-200 tracking-wide">Problems &amp; Field Challenges</h3>
                 </div>
                 {!isReadonly && (
                   <div className="flex items-center gap-2 print:hidden">
@@ -5480,11 +5742,11 @@ export default function DailyActivitiesView({
             </div>
 
             {/* Work Plan for Tomorrow */}
-            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-              <div className="p-3 bg-slate-100/70 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center gap-2">
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center gap-2">
                 <div className="flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                  <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase">Work Plan for Tomorrow</h3>
+                  <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 tracking-wide">Work Plan for Tomorrow</h3>
                 </div>
                 {!isReadonly && (
                   <div className="flex items-center gap-2 print:hidden">
@@ -5649,7 +5911,7 @@ export default function DailyActivitiesView({
         )}
 
         {/* 5. SIGNATURES & ENDORSEMENT */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-xs">
           <div className="space-y-1.5">
             <span className="text-slate-500 dark:text-slate-400 font-medium uppercase text-[11px] block">Prepared By:</span>
             <div className="font-bold text-slate-900 dark:text-white">Site Engineer / Contractor Representative</div>
@@ -5670,14 +5932,28 @@ export default function DailyActivitiesView({
 
       {/* MODAL 1: PRINT SPECIFIC DAY DIALOG */}
       {isPrintSpecificDayOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-700">
-            <div className="p-4 border-b border-slate-800 bg-slate-900 text-white flex justify-between items-center">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden animate-in fade-in"
+          onClick={() => setIsPrintSpecificDayOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="print-day-modal-title"
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white flex justify-between items-center">
               <div className="flex items-center gap-2">
-                <Printer className="w-5 h-5 text-blue-400" />
-                <h3 className="text-sm font-bold">Print Daily Activities for Specific Day</h3>
+                <Printer className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                <h3 id="print-day-modal-title" className="text-sm font-bold">Print Daily Activities for Specific Day</h3>
               </div>
-              <button type="button" onClick={() => setIsPrintSpecificDayOpen(false)} className="p-1 hover:bg-white/10 rounded cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setIsPrintSpecificDayOpen(false)}
+                aria-label="Close print dialog"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 rounded cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5789,16 +6065,30 @@ export default function DailyActivitiesView({
 
       {/* MODAL 2: ADD / MANAGE ACTIVITIES (ADD FROM STANDARD OR CUSTOM) */}
       {isAddSectionOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-700">
-            <div className="p-4 border-b border-slate-800 bg-slate-900 text-white flex justify-between items-center">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden animate-in fade-in"
+          onClick={() => setIsAddSectionOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manage-sections-modal-title"
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white flex justify-between items-center">
               <div>
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <Plus className="w-4 h-4 text-blue-400" /> Add &amp; Manage Activity Sections
+                <h3 id="manage-sections-modal-title" className="text-sm font-bold flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Add &amp; Manage Activity Sections
                 </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">Add from standard ERA activities or create a custom section</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Add from standard ERA activities or create a custom section</p>
               </div>
-              <button type="button" onClick={() => setIsAddSectionOpen(false)} className="p-1 hover:bg-white/10 rounded cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setIsAddSectionOpen(false)}
+                aria-label="Close manage sections dialog"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 rounded cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -6111,14 +6401,23 @@ export default function DailyActivitiesView({
         };
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm print:hidden">
-            <div className="bg-white dark:bg-slate-900 rounded-xl max-w-2xl w-full shadow-xl overflow-hidden border border-slate-200 dark:border-slate-700">
-              <div className="p-4 border-b border-slate-800 bg-slate-900 text-white flex justify-between items-center">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden"
+            onClick={() => setIsResourceModalOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="assign-equipment-modal-title"
+              className="bg-white dark:bg-slate-900 rounded-xl max-w-2xl w-full shadow-xl overflow-hidden border border-slate-200 dark:border-slate-700"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white flex justify-between items-center">
                 <div>
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Truck className="w-4 h-4 text-blue-400" /> Assign Registered Equipment to Activity
+                  <h3 id="assign-equipment-modal-title" className="text-sm font-bold flex items-center gap-2">
+                    <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Assign Registered Equipment to Activity
                   </h3>
-                  <p className="text-[11px] text-slate-300 mt-0.5">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     Sec {editingActivity.activityType} · {editingActivity.activityName || 'Activity'}
                     {actLocation ? ` · ${actLocation}` : ''} · {selectedDate}
                   </p>
@@ -6126,7 +6425,8 @@ export default function DailyActivitiesView({
                 <button
                   type="button"
                   onClick={() => setIsResourceModalOpen(false)}
-                  className="p-1 hover:bg-white/10 rounded cursor-pointer"
+                  aria-label="Close equipment assignment dialog"
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 rounded cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -6344,16 +6644,30 @@ export default function DailyActivitiesView({
 
       {/* MODAL: DAILY ACTIVITY TEMPLATES */}
       {isTemplateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-700">
-            <div className="p-4 border-b border-slate-800 bg-slate-900 text-white flex justify-between items-center">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm print:hidden animate-in fade-in"
+          onClick={() => setIsTemplateModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="templates-modal-title"
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white flex justify-between items-center">
               <div>
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-blue-400" /> Daily Activity Templates
+                <h3 id="templates-modal-title" className="text-sm font-bold flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Daily Activity Templates
                 </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">Pre-fill common construction activities or save your current day&apos;s layout</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Pre-fill common construction activities or save your current day&apos;s layout</p>
               </div>
-              <button type="button" onClick={() => setIsTemplateModalOpen(false)} className="p-1 hover:bg-white/10 rounded cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setIsTemplateModalOpen(false)}
+                aria-label="Close templates dialog"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 rounded cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -6501,50 +6815,44 @@ export default function DailyActivitiesView({
         </div>
       )}
 
-      {/* FLOATING QUICK LOG BUTTON */}
-      {!isReadonly && (
-        <button
-          type="button"
-          onClick={handleOpenQuickLogModal}
-          className="fixed bottom-6 right-6 z-40 print:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-bold text-xs sm:text-sm shadow-lg hover:shadow-xl ring-4 ring-white/80 dark:ring-slate-900/80 transition cursor-pointer"
-          aria-label="Quick Log Activity"
-        >
-          <Plus className="w-4 h-4 stroke-[2.5]" />
-          <span>Quick Log</span>
-        </button>
-      )}
-
-      {/* SIMPLIFIED QUICK LOG MODAL */}
+      {/* QUICK LOG ACTIVITY MODAL */}
       {isQuickLogModalOpen && !isReadonly && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
           onClick={() => setIsQuickLogModalOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl w-full max-w-md overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-log-modal-title"
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl w-full max-w-lg overflow-hidden"
             onClick={e => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
                   <Plus className="w-4 h-4 stroke-[2.5]" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Quick Log Activity</h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Add a daily work entry in seconds</p>
+                  <h3 id="quick-log-modal-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                    Log Daily Field Activity
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Record section, station chainage, quantity, and status in one step
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsQuickLogModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700 transition cursor-pointer"
                 aria-label="Close Quick Log modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitQuickLog} className="p-5 space-y-4">
+            <form onSubmit={handleSubmitQuickLog} className="p-5 space-y-3.5 text-xs">
               {quickLogError && (
                 <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -6552,70 +6860,189 @@ export default function DailyActivitiesView({
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="quick-log-date"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  Date
-                </label>
-                <input
-                  id="quick-log-date"
-                  type="date"
-                  value={quickLogDate}
-                  onChange={e => {
-                    setQuickLogDate(e.target.value);
-                    if (quickLogError) setQuickLogError(null);
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="quick-log-date"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Report Date
+                  </label>
+                  <input
+                    id="quick-log-date"
+                    type="date"
+                    value={quickLogDate}
+                    onChange={e => {
+                      setQuickLogDate(e.target.value);
+                      if (quickLogError) setQuickLogError(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+
+                <div className="sm:col-span-7">
+                  <label
+                    htmlFor="quick-log-section"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Work Section
+                  </label>
+                  <select
+                    id="quick-log-section"
+                    value={quickLogSectionId}
+                    onChange={e => {
+                      const nextId = e.target.value;
+                      setQuickLogSectionId(nextId);
+                      setQuickLogUnit(getDefaultUnit(nextId));
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  >
+                    {sections.map(sec => (
+                      <option key={sec.id} value={sec.id}>
+                        {sec.customLabel || sec.id}. {sec.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
                 <label
                   htmlFor="quick-log-description"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  Task Description
+                  Work Description
                 </label>
                 <textarea
                   id="quick-log-description"
-                  rows={3}
+                  rows={2}
                   autoFocus
                   value={quickLogDesc}
                   onChange={e => {
                     setQuickLogDesc(e.target.value);
                     if (quickLogError) setQuickLogError(null);
                   }}
-                  placeholder="Describe the work completed or underway..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 resize-none"
+                  placeholder="Describe the field work executed or inspected (e.g., Subgrade compaction layer 3, pipe culvert bedding)..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 resize-none"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-100">Status</span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {quickLogIsComplete ? 'Completed task' : 'Pending / in progress'}
-                  </span>
+                  <label
+                    htmlFor="quick-log-station-from"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Station From
+                  </label>
+                  <input
+                    id="quick-log-station-from"
+                    type="text"
+                    value={quickLogStationFrom}
+                    onChange={e => setQuickLogStationFrom(e.target.value)}
+                    placeholder="Km 0+000"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  />
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={quickLogIsComplete}
-                  onClick={() => setQuickLogIsComplete(prev => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    quickLogIsComplete
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {quickLogIsComplete ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : <Square className="w-3.5 h-3.5" />}
-                  <span>{quickLogIsComplete ? 'Complete' : 'Pending'}</span>
-                </button>
+                <div>
+                  <label
+                    htmlFor="quick-log-station-to"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Station To
+                  </label>
+                  <input
+                    id="quick-log-station-to"
+                    type="text"
+                    value={quickLogStationTo}
+                    onChange={e => setQuickLogStationTo(e.target.value)}
+                    placeholder="Km 0+500"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="quick-log-side"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Side / Offset
+                  </label>
+                  <select
+                    id="quick-log-side"
+                    value={quickLogSide}
+                    onChange={e => setQuickLogSide(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  >
+                    <option value="Full Width">Full Width</option>
+                    <option value="LHS">LHS</option>
+                    <option value="RHS">RHS</option>
+                    <option value="CL">CL</option>
+                  </select>
+                </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="quick-log-qty"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Quantity
+                  </label>
+                  <input
+                    id="quick-log-qty"
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={quickLogQty}
+                    onChange={e => setQuickLogQty(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="quick-log-unit"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Unit
+                  </label>
+                  <select
+                    id="quick-log-unit"
+                    value={quickLogUnit}
+                    onChange={e => setQuickLogUnit(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  >
+                    {!MEASUREMENT_UNITS.includes(quickLogUnit) && quickLogUnit && (
+                      <option value={quickLogUnit}>{quickLogUnit}</option>
+                    )}
+                    {MEASUREMENT_UNITS.map(u => (
+                      <option key={u} value={u}>{u}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="quick-log-status"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Status
+                  </label>
+                  <select
+                    id="quick-log-status"
+                    value={quickLogStatus}
+                    onChange={e => setQuickLogStatus(e.target.value as 'Pending' | 'In Progress' | 'Completed' | 'Delayed')}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  >
+                    <option value="In Progress">In Progress</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Delayed">Delayed</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setIsQuickLogModalOpen(false)}
@@ -6625,7 +7052,7 @@ export default function DailyActivitiesView({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-xs transition cursor-pointer inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Add Activity</span>
